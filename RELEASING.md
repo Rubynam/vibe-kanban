@@ -39,9 +39,6 @@ is read-only now but still serving. Leave it alone so they keep working.
    - `VK_SHARED_API_BASE` (`https://api.vibekanban.com`)
    - `VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY` (the log viewer needs it)
 
-   `VK_SHARED_RELAY_API_BASE` is left unset: the relay is sunset with the rest
-   of the remote features, and the app then just reports relay as unavailable.
-
    Releases never include analytics or crash reporting. `build` clears every
    `POSTHOG_*` and `SENTRY_*` variable before compiling, whatever `.env` or your
    shell says. It then fails if a PostHog project key (`phc_…`) or a Sentry DSN

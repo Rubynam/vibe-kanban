@@ -1,3 +1,8 @@
+//! Thin wrapper over axum's `WebSocketUpgrade`/`WebSocket`.
+//!
+//! The names are kept from when relayed connections were signed, so the
+//! WebSocket handlers did not need to change when relay was removed.
+
 use std::{
     borrow::Cow,
     pin::Pin,
@@ -6,74 +11,28 @@ use std::{
 
 use axum::{
     extract::{
-        FromRef, FromRequestParts,
+        FromRequestParts,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::request::Parts,
     response::IntoResponse,
 };
-use deployment::Deployment;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use relay_control::signing::{RelaySigningService, RequestSignature};
-use relay_ws::{SignedAxumSocket, signed_axum_websocket};
-
-use crate::{DeploymentImpl, middleware::RelayRequestSignatureContext};
-
-struct RelaySigningContext {
-    request_signature: RequestSignature,
-    signing: RelaySigningService,
-}
-
-enum SigningMode {
-    LocalPlain,
-    RelaySigned(RelaySigningContext),
-    RelayMissingSession,
-}
 
 pub struct SignedWsUpgrade {
     ws: WebSocketUpgrade,
-    signing_mode: SigningMode,
 }
 
 impl<S> FromRequestParts<S> for SignedWsUpgrade
 where
     S: Send + Sync,
-    DeploymentImpl: FromRef<S>,
 {
     type Rejection = axum::extract::ws::rejection::WebSocketUpgradeRejection;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let ws = WebSocketUpgrade::from_request_parts(parts, state).await?;
-        let deployment = DeploymentImpl::from_ref(state);
-        let relay_ctx = parts
-            .extensions
-            .get::<RelayRequestSignatureContext>()
-            .cloned();
-
-        let signing_mode = if let Some(ctx) = relay_ctx {
-            let peer_verify_key = deployment
-                .relay_signing()
-                .get_session_peer_key(ctx.signing_session_id)
-                .await;
-            if peer_verify_key.is_some() {
-                SigningMode::RelaySigned(RelaySigningContext {
-                    request_signature: ctx,
-                    signing: deployment.relay_signing().clone(),
-                })
-            } else {
-                SigningMode::RelayMissingSession
-            }
-        } else {
-            SigningMode::LocalPlain
-        };
-
-        Ok(Self { ws, signing_mode })
+        Ok(Self { ws })
     }
-}
-
-enum WebSocketInner {
-    Plain(Box<WebSocket>),
-    Signed(Box<SignedAxumSocket>),
 }
 
 impl SignedWsUpgrade {
@@ -91,70 +50,35 @@ impl SignedWsUpgrade {
         F: FnOnce(MaybeSignedWebSocket) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ()> + Send + 'static,
     {
-        let relay_signing = match self.signing_mode {
-            SigningMode::RelaySigned(params) => Some(params),
-            SigningMode::LocalPlain => None,
-            SigningMode::RelayMissingSession => {
-                tracing::warn!(
-                    "Rejecting relayed WebSocket upgrade: signing session expired or missing"
-                );
-                return axum::http::StatusCode::UNAUTHORIZED.into_response();
-            }
-        };
-
         self.ws.on_upgrade(move |socket| async move {
-            let inner = match relay_signing {
-                Some(ctx) => {
-                    match signed_axum_websocket(&ctx.signing, &ctx.request_signature, socket).await
-                    {
-                        Ok(signed) => WebSocketInner::Signed(Box::new(signed)),
-                        Err(e) => {
-                            tracing::warn!(
-                                session_id = %ctx.request_signature.signing_session_id,
-                                error = %e,
-                                "Failed to create signed WebSocket"
-                            );
-                            return;
-                        }
-                    }
-                }
-                None => WebSocketInner::Plain(Box::new(socket)),
-            };
-            callback(MaybeSignedWebSocket { inner }).await;
+            callback(MaybeSignedWebSocket { inner: socket }).await;
         })
     }
 }
 
 pub struct MaybeSignedWebSocket {
-    inner: WebSocketInner,
+    inner: WebSocket,
 }
 
 impl MaybeSignedWebSocket {
     pub async fn send(&mut self, message: Message) -> anyhow::Result<()> {
-        match &mut self.inner {
-            WebSocketInner::Plain(ws) => SinkExt::send(ws, message)
-                .await
-                .map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => ws.send(message).await,
-        }
+        SinkExt::send(&mut self.inner, message)
+            .await
+            .map_err(anyhow::Error::from)
     }
 
     pub async fn recv(&mut self) -> anyhow::Result<Option<Message>> {
-        match &mut self.inner {
-            WebSocketInner::Plain(ws) => match ws.next().await {
-                Some(Ok(msg)) => Ok(Some(msg)),
-                Some(Err(e)) => Err(anyhow::Error::from(e)),
-                None => Ok(None),
-            },
-            WebSocketInner::Signed(ws) => ws.recv().await,
+        match self.inner.next().await {
+            Some(Ok(msg)) => Ok(Some(msg)),
+            Some(Err(e)) => Err(anyhow::Error::from(e)),
+            None => Ok(None),
         }
     }
 
     pub async fn close(&mut self) -> anyhow::Result<()> {
-        match &mut self.inner {
-            WebSocketInner::Plain(ws) => SinkExt::close(ws).await.map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => ws.close().await,
-        }
+        SinkExt::close(&mut self.inner)
+            .await
+            .map_err(anyhow::Error::from)
     }
 }
 
@@ -162,13 +86,9 @@ impl Stream for MaybeSignedWebSocket {
     type Item = Result<Message, anyhow::Error>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        match &mut this.inner {
-            WebSocketInner::Plain(ws) => Pin::new(ws)
-                .poll_next(cx)
-                .map(|opt| opt.map(|r| r.map_err(anyhow::Error::from))),
-            WebSocketInner::Signed(ws) => Pin::new(ws).poll_next(cx),
-        }
+        Pin::new(&mut self.get_mut().inner)
+            .poll_next(cx)
+            .map(|opt| opt.map(|r| r.map_err(anyhow::Error::from)))
     }
 }
 
@@ -176,34 +96,84 @@ impl Sink<Message> for MaybeSignedWebSocket {
     type Error = anyhow::Error;
 
     fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        match &mut this.inner {
-            WebSocketInner::Plain(ws) => Pin::new(ws).poll_ready(cx).map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => Pin::new(ws).poll_ready(cx),
-        }
+        Pin::new(&mut self.get_mut().inner)
+            .poll_ready(cx)
+            .map_err(anyhow::Error::from)
     }
 
     fn start_send(self: Pin<&mut Self>, item: Message) -> Result<(), Self::Error> {
-        let this = self.get_mut();
-        match &mut this.inner {
-            WebSocketInner::Plain(ws) => Pin::new(ws).start_send(item).map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => Pin::new(ws).start_send(item),
-        }
+        Pin::new(&mut self.get_mut().inner)
+            .start_send(item)
+            .map_err(anyhow::Error::from)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        match &mut this.inner {
-            WebSocketInner::Plain(ws) => Pin::new(ws).poll_flush(cx).map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => Pin::new(ws).poll_flush(cx),
-        }
+        Pin::new(&mut self.get_mut().inner)
+            .poll_flush(cx)
+            .map_err(anyhow::Error::from)
     }
 
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        let this = self.get_mut();
-        match &mut this.inner {
-            WebSocketInner::Plain(ws) => Pin::new(ws).poll_close(cx).map_err(anyhow::Error::from),
-            WebSocketInner::Signed(ws) => Pin::new(ws).poll_close(cx),
+        Pin::new(&mut self.get_mut().inner)
+            .poll_close(cx)
+            .map_err(anyhow::Error::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{Router, routing::get};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
+
+    use super::*;
+
+    async fn echo(ws: SignedWsUpgrade) -> impl IntoResponse {
+        ws.on_upgrade(|mut socket| async move {
+            while let Ok(Some(msg)) = socket.recv().await {
+                match msg {
+                    Message::Text(_) | Message::Binary(_) => {
+                        if socket.send(msg).await.is_err() {
+                            break;
+                        }
+                    }
+                    Message::Close(_) => {
+                        let _ = socket.close().await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn local_ws_echoes_and_closes_cleanly() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route("/ws", get(echo));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let (mut client, _) = connect_async(format!("ws://{addr}/ws")).await.unwrap();
+
+        client
+            .send(ClientMessage::Text("hello".into()))
+            .await
+            .unwrap();
+        let reply = client.next().await.unwrap().unwrap();
+        assert_eq!(reply, ClientMessage::Text("hello".into()));
+
+        client.close(None).await.unwrap();
+        // The server answers the close handshake; the stream then ends without error.
+        while let Some(frame) = client.next().await {
+            match frame.unwrap() {
+                ClientMessage::Close(_) => {}
+                other => panic!("unexpected frame after close: {other:?}"),
+            }
         }
+
+        server.abort();
     }
 }

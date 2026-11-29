@@ -1,10 +1,5 @@
-localhost:3001, relay.localhost:3001, *.relay.localhost:3001 {
+localhost:3001 {
     tls internal
-
-    @relay host relay.localhost *.relay.localhost
-    handle @relay {
-        reverse_proxy 127.0.0.1:8082
-    }
 
     @app expression `{http.request.host} == "localhost:3001" || {http.request.host} == "localhost"`
     handle @app {

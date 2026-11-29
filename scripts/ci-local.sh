@@ -65,13 +65,11 @@ job_frontend() {
   NODE_OPTIONS=--max-old-space-size=8192 \
   npx concurrently \
     --kill-others-on-fail \
-    --names "local:lint,local:fmt,local:build,remote:fmt,remote:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy" \
+    --names "local:lint,local:fmt,local:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy" \
     --timings \
     "cd packages/local-web && npm run lint" \
     "cd packages/local-web && npm run format:check" \
     "cd packages/local-web && npm run build" \
-    "cd packages/remote-web && npm run format:check" \
-    "cd packages/remote-web && npm run build" \
     "cd packages/ui && npm run check" \
     "cd packages/ui && npm run lint" \
     "cd packages/ui && npm run format:check" \
@@ -113,11 +111,8 @@ job_backend_remote() {
   log_job "backend-remote-checks" "remote crates fmt, clippy, types, sqlx"
   echo -e "${YELLOW}  ! Note: requires SSH access to private deps (VK_PRIVATE_DEPLOY_KEY)${RESET}"
   run_step "Check remote Cargo.lock (remote)"       bash -c 'cargo metadata --locked --format-version 1 --manifest-path crates/remote/Cargo.toml > /dev/null'        || failed=1
-  run_step "Check remote Cargo.lock (relay-tunnel)" bash -c 'cargo metadata --locked --format-version 1 --manifest-path crates/relay-tunnel/Cargo.toml > /dev/null'   || failed=1
   run_step "cargo fmt check (remote)"       cargo fmt --all --manifest-path crates/remote/Cargo.toml -- --check                                                        || failed=1
-  run_step "cargo fmt check (relay-tunnel)" cargo fmt --all --manifest-path crates/relay-tunnel/Cargo.toml -- --check                                                  || failed=1
   run_step "cargo clippy (remote)"       cargo clippy --all-targets --manifest-path crates/remote/Cargo.toml -- -D warnings                                            || failed=1
-  run_step "cargo clippy (relay-tunnel)" cargo clippy --all-targets --manifest-path crates/relay-tunnel/Cargo.toml -- -D warnings                                      || failed=1
   run_step "Check remote generated TS types" npm run remote:generate-types:check || failed=1
   run_step "Remote SQLx offline check"       npm run remote:prepare-db:check      || failed=1
   return $failed
@@ -181,7 +176,6 @@ file_touches_frontend() {
   local f="$1"
   [[ "$f" == packages/local-web/* ]] ||
   [[ "$f" == packages/web-core/* ]] ||
-  [[ "$f" == packages/remote-web/* ]] ||
   [[ "$f" == packages/ui/* ]] ||
   [[ "$f" == shared/* ]] ||
   [[ "$f" == scripts/check-i18n.sh ]] ||
@@ -198,7 +192,6 @@ file_touches_backend() {
   local f="$1"
   # backend-remote crates are excluded from the main backend group
   [[ "$f" == crates/remote/* ]] && return 1
-  [[ "$f" == crates/relay-tunnel/* ]] && return 1
   [[ "$f" == crates/* ]] ||
   [[ "$f" == Cargo.toml ]] ||
   [[ "$f" == Cargo.lock ]] ||
@@ -214,8 +207,6 @@ file_touches_backend() {
 file_touches_backend_remote() {
   local f="$1"
   [[ "$f" == crates/remote/* ]] ||
-  [[ "$f" == crates/relay-tunnel/* ]] ||
-  [[ "$f" == crates/relay-tunnel-core/* ]] ||
   [[ "$f" == crates/ws-bridge/* ]] ||
   [[ "$f" == crates/api-types/* ]] ||
   [[ "$f" == crates/relay-types/* ]] ||

@@ -44,7 +44,6 @@ jobs:
             frontend:
               - 'packages/local-web/**'
               - 'packages/web-core/**'
-              - 'packages/remote-web/**'
               - 'packages/ui/**'
               - 'shared/**'
               - 'scripts/check-i18n.sh'
@@ -62,27 +61,16 @@ jobs:
               - 'crates/client-info/**'
               - 'crates/db/**'
               - 'crates/deployment/**'
-              - 'crates/desktop-bridge/**'
-              - 'crates/embedded-ssh/**'
               - 'crates/executors/**'
               - 'crates/git/**'
               - 'crates/git-host/**'
               - 'crates/local-deployment/**'
               - 'crates/mcp/**'
               - 'crates/preview-proxy/**'
-              - 'crates/relay-client/**'
-              - 'crates/relay-control/**'
-              - 'crates/relay-hosts/**'
-              - 'crates/relay-protocol/**'
-              - 'crates/relay-tunnel-core/**'
               - 'crates/relay-types/**'
-              - 'crates/relay-webrtc/**'
-              - 'crates/relay-ws/**'
-              - 'crates/remote-info/**'
               - 'crates/review/**'
               - 'crates/server/**'
               - 'crates/services/**'
-              - 'crates/trusted-key-auth/**'
               - 'crates/utils/**'
               - 'crates/workspace-manager/**'
               - 'crates/worktree-manager/**'
@@ -100,8 +88,6 @@ jobs:
               - '.github/actions/**'
             backend-remote:
               - 'crates/remote/**'
-              - 'crates/relay-tunnel/**'
-              - 'crates/relay-tunnel-core/**'
               - 'crates/ws-bridge/**'
               - 'crates/api-types/**'
               - 'crates/relay-types/**'
@@ -122,27 +108,16 @@ jobs:
               - 'crates/client-info/**'
               - 'crates/db/**'
               - 'crates/deployment/**'
-              - 'crates/desktop-bridge/**'
-              - 'crates/embedded-ssh/**'
               - 'crates/executors/**'
               - 'crates/git/**'
               - 'crates/git-host/**'
               - 'crates/local-deployment/**'
               - 'crates/mcp/**'
               - 'crates/preview-proxy/**'
-              - 'crates/relay-client/**'
-              - 'crates/relay-control/**'
-              - 'crates/relay-hosts/**'
-              - 'crates/relay-protocol/**'
-              - 'crates/relay-tunnel-core/**'
               - 'crates/relay-types/**'
-              - 'crates/relay-webrtc/**'
-              - 'crates/relay-ws/**'
-              - 'crates/remote-info/**'
               - 'crates/review/**'
               - 'crates/server/**'
               - 'crates/services/**'
-              - 'crates/trusted-key-auth/**'
               - 'crates/utils/**'
               - 'crates/workspace-manager/**'
               - 'crates/worktree-manager/**'
@@ -178,13 +153,11 @@ jobs:
         run: |
           npx concurrently \
             --kill-others-on-fail \
-            --names "local:lint,local:fmt,local:build,remote:fmt,remote:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy" \
+            --names "local:lint,local:fmt,local:build,ui:check,ui:lint,ui:fmt,core:check,core:fmt,i18n,i18n:unused,legacy" \
             --timings \
             "cd packages/local-web && npm run lint" \
             "cd packages/local-web && npm run format:check" \
             "cd packages/local-web && npm run build" \
-            "cd packages/remote-web && npm run format:check" \
-            "cd packages/remote-web && npm run build" \
             "cd packages/ui && npm run check" \
             "cd packages/ui && npm run lint" \
             "cd packages/ui && npm run format:check" \
@@ -248,17 +221,14 @@ jobs:
       - name: Check remote Cargo.lock is consistent
         run: |
           cargo metadata --locked --format-version 1 --manifest-path crates/remote/Cargo.toml > /dev/null
-          cargo metadata --locked --format-version 1 --manifest-path crates/relay-tunnel/Cargo.toml > /dev/null
 
       - name: Check formatting
         run: |
           cargo fmt --all --manifest-path crates/remote/Cargo.toml -- --check
-          cargo fmt --all --manifest-path crates/relay-tunnel/Cargo.toml -- --check
 
       - name: Run Clippy
         run: |
           cargo clippy --all-targets --manifest-path crates/remote/Cargo.toml -- -D warnings
-          cargo clippy --all-targets --manifest-path crates/relay-tunnel/Cargo.toml -- -D warnings
 
       - name: Check generated types
         run: npm run remote:generate-types:check

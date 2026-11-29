@@ -31,9 +31,7 @@ IMAGE="vibe-kanban-release-cross"
 PLATFORMS=(macos-arm64 macos-x64 linux-x64 linux-arm64 windows-x64 windows-arm64)
 BINARIES=(vibe-kanban vibe-kanban-mcp vibe-kanban-review)
 REQUIRED_ENV=(VK_SHARED_API_BASE VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY)
-# Relay is sunset along with the other remote features; builds without it
-# just report relay as unavailable.
-OPTIONAL_ENV=(VITE_VK_SHARED_API_BASE VK_SHARED_RELAY_API_BASE)
+OPTIONAL_ENV=(VITE_VK_SHARED_API_BASE)
 # Releases never include analytics or crash reporting. These are cleared
 # before every build so nothing from .env or the shell can switch them on.
 ANALYTICS_ENV=(POSTHOG_API_KEY POSTHOG_API_ENDPOINT SENTRY_DSN SENTRY_DSN_REMOTE
@@ -139,7 +137,7 @@ load_env() {
 
   echo "Build settings:"
   echo "  VK_SHARED_API_BASE=$VK_SHARED_API_BASE"
-  for name in VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY VK_SHARED_RELAY_API_BASE; do
+  for name in VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY; do
     if [[ -n "${!name:-}" ]]; then
       echo "  $name: set"
     else

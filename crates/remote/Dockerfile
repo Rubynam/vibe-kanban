@@ -2,36 +2,6 @@
 
 ARG APP_NAME=remote
 ARG FEATURES=""
-ARG VITE_RELAY_API_BASE_URL=""
-ARG VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY=""
-
-FROM node:20-alpine AS fe-builder
-ARG VITE_RELAY_API_BASE_URL
-ARG VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY
-WORKDIR /repo
-ENV VITE_RELAY_API_BASE_URL=${VITE_RELAY_API_BASE_URL}
-ENV VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY=${VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY}
-
-RUN corepack enable
-
-COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
-COPY packages/local-web/package.json packages/local-web/package.json
-COPY packages/remote-web/package.json packages/remote-web/package.json
-COPY packages/ui/package.json packages/ui/package.json
-COPY packages/web-core/package.json packages/web-core/package.json
-COPY patches/ patches/
-
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
-    pnpm install --frozen-lockfile
-
-COPY packages/remote-web/ packages/remote-web/
-COPY packages/local-web/tailwind.new.config.js packages/local-web/tailwind.new.config.js
-COPY packages/public/ packages/public/
-COPY packages/ui/ packages/ui/
-COPY packages/web-core/ packages/web-core/
-COPY shared/ shared/
-
-RUN pnpm -C packages/remote-web build
 
 FROM rust:1.93-slim-bookworm AS builder
 ARG APP_NAME
@@ -63,14 +33,12 @@ COPY Cargo.toml Cargo.lock ./
 # Copy workspace member manifests so Cargo can resolve workspace-shared deps
 # without invalidating the build on every unrelated source change.
 COPY crates/server/Cargo.toml crates/server/Cargo.toml
-COPY crates/trusted-key-auth/Cargo.toml crates/trusted-key-auth/Cargo.toml
 COPY crates/mcp/Cargo.toml crates/mcp/Cargo.toml
 COPY crates/db/Cargo.toml crates/db/Cargo.toml
 COPY crates/executors/Cargo.toml crates/executors/Cargo.toml
 COPY crates/services/Cargo.toml crates/services/Cargo.toml
 COPY crates/worktree-manager/Cargo.toml crates/worktree-manager/Cargo.toml
 COPY crates/workspace-manager/Cargo.toml crates/workspace-manager/Cargo.toml
-COPY crates/relay-control/Cargo.toml crates/relay-control/Cargo.toml
 COPY crates/server-info/Cargo.toml crates/server-info/Cargo.toml
 COPY crates/git/Cargo.toml crates/git/Cargo.toml
 COPY crates/git-host/Cargo.toml crates/git-host/Cargo.toml
@@ -113,7 +81,6 @@ RUN apt-get update \
 WORKDIR /srv
 
 COPY --from=builder /app/bin/${APP_NAME} /usr/local/bin/${APP_NAME}
-COPY --from=fe-builder /repo/packages/remote-web/dist /srv/static
 
 USER appuser
 

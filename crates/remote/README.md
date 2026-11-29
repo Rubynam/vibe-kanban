@@ -1,6 +1,6 @@
 # Remote Service
 
-The `remote` crate contains the hosted API and web app.
+The `remote` crate contains the hosted API. It no longer ships a web UI.
 
 ## Local Setup
 
@@ -23,8 +23,6 @@ SELF_HOST_LOCAL_AUTH_PASSWORD=
 
 # Optional
 PUBLIC_BASE_URL=http://localhost:3000
-VITE_RELAY_API_BASE_URL=http://localhost:8082
-VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY=
 LOOPS_EMAIL_API_KEY=
 
 # Loops transactional email template IDs (optional — defaults are the upstream templates).
@@ -48,7 +46,7 @@ From the repo root:
 pnpm run remote:dev
 ```
 
-Full stack with relay and local attachment storage:
+Full stack with local attachment storage:
 
 ```bash
 pnpm run remote:dev:full
@@ -69,17 +67,10 @@ This starts:
 
 Default endpoints:
 
-- Remote web UI/API: `http://localhost:3000`
+- Remote API: `http://localhost:3000`
 - Postgres: `postgres://remote:remote@localhost:5433/remote`
 
 ## Optional Profiles
-
-Enable relay support:
-
-```bash
-cd crates/remote
-docker compose --env-file .env.remote --profile relay up --build
-```
 
 Enable local attachment storage with Azurite:
 
@@ -87,17 +78,6 @@ Enable local attachment storage with Azurite:
 cd crates/remote
 docker compose --env-file .env.remote --profile attachments up --build
 ```
-
-Enable both:
-
-```bash
-cd crates/remote
-docker compose --env-file .env.remote --profile relay --profile attachments up --build
-```
-
-Additional endpoint with the `relay` profile:
-
-- Relay API: `http://localhost:8082`
 
 ## Local HTTPS with Caddy (Optional)
 
@@ -125,31 +105,18 @@ The first time Caddy runs it installs a local CA certificate — you may be prom
 
 This gives you:
 
-- `https://localhost:3001` → remote web UI/API
-- `https://relay.localhost:3001` → relay API (requires `relay` profile)
+- `https://localhost:3001` → remote API
 
 Update your OAuth callback URLs accordingly:
 
 - **GitHub**: `https://localhost:3001/v1/oauth/github/callback`
 - **Google**: `https://localhost:3001/v1/oauth/google/callback`
 
-### Test relay tunnel end-to-end
-
-```bash
-export VK_SHARED_API_BASE=https://localhost:3001
-export VK_SHARED_RELAY_API_BASE=https://relay.localhost:3001
-
-pnpm run dev
-```
-
-Quick checks:
+Quick check:
 
 ```bash
 curl -sk https://localhost:3001/v1/health
-curl -sk https://relay.localhost:3001/health
 ```
-
-If the relay health endpoint returns HTML instead of `{"status":"ok"}`, your Caddy host routing is incorrect.
 
 ## Desktop App
 

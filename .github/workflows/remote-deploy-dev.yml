@@ -6,7 +6,6 @@ on:
       - main 
     paths:
       - crates/remote/**
-      - packages/remote-web/**
   workflow_dispatch:
 
 jobs:

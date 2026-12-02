@@ -79,10 +79,6 @@ GITHUB_OAUTH_CLIENT_SECRET=your_github_client_secret
 GOOGLE_OAUTH_CLIENT_ID=
 GOOGLE_OAUTH_CLIENT_SECRET=
 
-# Relay (required for relay/tunnel features)
-# For plain HTTP local dev:
-VITE_RELAY_API_BASE_URL=http://localhost:8082
-
 # Email invitations (optional — leave empty to disable)
 LOOPS_EMAIL_API_KEY=
 
@@ -118,7 +114,6 @@ This starts:
 - **PostgreSQL** on port 5433 (external) / 5432 (internal)
 - **ElectricSQL** on port 3000 (internal only, used by Remote Server for real-time sync)
 - **Remote Server** on port 3000 (external) / 8081 (internal)
-- **Relay Server** on port 8082 (external and internal)
 
 <Warning>
 The remote server binds to `127.0.0.1:3000` only - it's not accessible from other machines. For production, use a reverse proxy.
@@ -129,11 +124,15 @@ Wait until you see health checks passing:
 remote-server-1  | INFO remote: Server listening on 0.0.0.0:8081
 ```
 
-## Step 5: Access the Web Interface
+## Step 5: Check the API
 
-Open [http://localhost:3000](http://localhost:3000) in your browser. You should see the Vibe Kanban Cloud login page.
+The remote server no longer ships a web UI. Check that the API is healthy:
 
-Sign in with your configured OAuth provider (GitHub or Google).
+```bash
+curl -s http://localhost:3000/v1/health
+```
+
+The command returns the remote server's health JSON. You sign in with your configured OAuth provider (GitHub or Google) from the desktop client.
 
 ## Step 6: Connect the Desktop Client (Optional)
 
@@ -149,21 +148,9 @@ pnpm run dev
 
 The desktop client will now connect to your local Cloud instance instead of the hosted version.
 
-To test relay/tunnel mode end-to-end, add:
+## Step 7: Optional Local HTTPS + Caddy
 
-```bash
-export VK_SHARED_API_BASE=https://localhost:3001
-export VK_SHARED_RELAY_API_BASE=https://relay.localhost:3001
-export VK_TUNNEL=1
-```
-
-This mode requires local HTTPS + Caddy routing (next step).
-
-## Step 7: Optional Local HTTPS + Caddy (required for tunnel-mode testing)
-
-Use the checked-in `Caddyfile.example` in the repository root. It routes:
-- `localhost:3001` -> remote server (`127.0.0.1:3000`)
-- `relay.localhost:3001` and `*.relay.localhost:3001` -> relay server (`127.0.0.1:8082`)
+Use the checked-in `Caddyfile.example` in the repository root. It routes `localhost:3001` to the remote server (`127.0.0.1:3000`).
 
 ```bash
 caddy run --config Caddyfile.example
@@ -233,18 +220,6 @@ ports:
 ```
 
 Update your OAuth callback URLs accordingly.
-</Accordion>
-
-<Accordion title="Relay health endpoint returns HTML instead of JSON">
-**Problem:** `curl -sk https://relay.localhost:3001/health` returns HTML, and relay/tunnel fails.
-
-**Cause:** Caddy routed relay hostnames to the remote app (`:3000`) instead of relay server (`:8082`).
-
-**Solution:**
-1. Use host-specific routing for `relay.localhost` and `*.relay.localhost`
-2. Verify:
-   - `curl -sk https://relay.localhost:3001/health` returns `{"status":"ok"}`
-   - `curl -sk https://localhost:3001/v1/health` returns remote server health JSON
 </Accordion>
 </AccordionGroup>
 

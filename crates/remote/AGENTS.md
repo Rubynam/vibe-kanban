@@ -115,13 +115,9 @@ This generates both the Axum router and TypeScript type metadata (via `HasJsonPa
 - **OAuth** (`auth/provider.rs`): GitHub and Google. At least one must be configured. Empty env vars are treated as disabled.
 - **Membership**: All resource routes check organisation/project membership before DB access. Use `RequestContext` from the middleware to get user info.
 
-## Frontend (`packages/remote-web/`)
+## Frontend
 
-- React 18 + React Router 7 + Vite + Tailwind
-- Built during Docker image creation, served from `/srv/static`
-- Uses `VITE_APP_BASE_URL` and `VITE_API_BASE_URL` (baked in at build time)
-- OAuth uses PKCE flow (`pkce.ts`)
-- ElectricSQL shapes consumed via the proxy at `/shape/*`
+The `packages/remote-web` frontend has been retired. The Docker image ships the API server only; `/srv/static` is empty, so non-API paths return 404.
 
 ## Database
 

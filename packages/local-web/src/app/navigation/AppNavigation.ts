@@ -44,37 +44,15 @@ function resolveLocalDestinationFromPath(path: string): AppDestination | null {
       return { kind: 'workspaces' };
     case '/_app/export':
       return { kind: 'export' };
-    case '/_app/hosts/$hostId/workspaces': {
-      const hostId = getPathParam(routeParams, 'hostId');
-      return hostId ? { kind: 'workspaces', hostId } : null;
-    }
     case '/_app/workspaces_/create':
       return { kind: 'workspaces-create' };
-    case '/_app/hosts/$hostId/workspaces_/create': {
-      const hostId = getPathParam(routeParams, 'hostId');
-      return hostId ? { kind: 'workspaces-create', hostId } : null;
-    }
     case '/_app/workspaces_/$workspaceId': {
       const workspaceId = getPathParam(routeParams, 'workspaceId');
       return workspaceId ? { kind: 'workspace', workspaceId } : null;
     }
-    case '/_app/hosts/$hostId/workspaces_/$workspaceId': {
-      const hostId = getPathParam(routeParams, 'hostId');
-      const workspaceId = getPathParam(routeParams, 'workspaceId');
-      return hostId && workspaceId
-        ? { kind: 'workspace', hostId, workspaceId }
-        : null;
-    }
     case '/workspaces/$workspaceId/vscode': {
       const workspaceId = getPathParam(routeParams, 'workspaceId');
       return workspaceId ? { kind: 'workspace-vscode', workspaceId } : null;
-    }
-    case '/hosts/$hostId/workspaces/$workspaceId/vscode': {
-      const hostId = getPathParam(routeParams, 'hostId');
-      const workspaceId = getPathParam(routeParams, 'workspaceId');
-      return hostId && workspaceId
-        ? { kind: 'workspace-vscode', hostId, workspaceId }
-        : null;
     }
     case '/_app/projects/$projectId': {
       const projectId = getPathParam(routeParams, 'projectId');
@@ -188,45 +166,15 @@ function destinationToLocalTarget(
     case 'onboarding-sign-in':
       return { to: '/onboarding/sign-in' } as const;
     case 'workspaces':
-      if (effectiveHostId) {
-        return {
-          to: '/hosts/$hostId/workspaces',
-          params: { hostId: effectiveHostId },
-        } as const;
-      }
       return { to: '/workspaces' } as const;
     case 'workspaces-create':
-      if (effectiveHostId) {
-        return {
-          to: '/hosts/$hostId/workspaces/create',
-          params: { hostId: effectiveHostId },
-        } as const;
-      }
       return { to: '/workspaces/create' } as const;
     case 'workspace':
-      if (effectiveHostId) {
-        return {
-          to: '/hosts/$hostId/workspaces/$workspaceId',
-          params: {
-            hostId: effectiveHostId,
-            workspaceId: destination.workspaceId,
-          },
-        } as const;
-      }
       return {
         to: '/workspaces/$workspaceId',
         params: { workspaceId: destination.workspaceId },
       } as const;
     case 'workspace-vscode':
-      if (effectiveHostId) {
-        return {
-          to: '/hosts/$hostId/workspaces/$workspaceId/vscode',
-          params: {
-            hostId: effectiveHostId,
-            workspaceId: destination.workspaceId,
-          },
-        } as const;
-      }
       return {
         to: '/workspaces/$workspaceId/vscode',
         params: { workspaceId: destination.workspaceId },

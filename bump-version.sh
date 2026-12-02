@@ -30,7 +30,7 @@ cargo set-version "$NEW_VERSION"
 
 # set-version leaves the lock files at the old version of our own crates.
 # Resolving offline rewrites just those entries.
-for manifest in Cargo.toml crates/remote/Cargo.toml crates/relay-tunnel/Cargo.toml; do
+for manifest in Cargo.toml crates/remote/Cargo.toml; do
   [ -f "$manifest" ] || continue
   cargo metadata --manifest-path "$manifest" --format-version 1 --offline >/dev/null \
     || echo "warning: could not update the lock file for $manifest"
@@ -47,6 +47,5 @@ node -e "
 git add package.json Cargo.lock pnpm-lock.yaml npx-cli/package.json npx-cli/package-lock.json packages/local-web/package.json crates/tauri-app/tauri.conf.json
 git add $(find . -name Cargo.toml)
 [ -f crates/remote/Cargo.lock ] && git add crates/remote/Cargo.lock || true
-[ -f crates/relay-tunnel/Cargo.lock ] && git add crates/relay-tunnel/Cargo.lock || true
 git commit -m "chore: bump version to $NEW_VERSION"
 git tag -a "$NEW_TAG" -m "Release $NEW_TAG"

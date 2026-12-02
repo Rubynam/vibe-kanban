@@ -1,14 +1,14 @@
 import { ReactNode, useCallback, useMemo } from 'react';
 import { UserSystemContext } from '@/shared/hooks/useUserSystem';
 import { useUserSystemController } from '@/shared/hooks/useUserSystemController';
-import { useSettingsMachineClient } from './SettingsHostContext';
+import { localMachineClient } from '@/shared/lib/machineClient';
 
 export function SettingsMachineUserSystemProvider({
   children,
 }: {
   children: ReactNode;
 }) {
-  const machineClient = useSettingsMachineClient();
+  const machineClient = localMachineClient;
   const queryKey = useMemo(() => {
     if (machineClient?.target.kind === 'local') {
       return ['user-system', 'local'] as const;

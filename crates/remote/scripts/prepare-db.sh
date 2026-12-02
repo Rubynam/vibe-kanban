@@ -39,10 +39,6 @@ if [ "$CHECK_MODE" = "--check" ]; then
   echo "➤ Checking SQLx data for remote (offline mode)..."
   SQLX_OFFLINE=true cargo sqlx prepare --check
 
-  RELAY_TUNNEL_DIR="$(cd "$REMOTE_DIR/../../crates/relay-tunnel" && pwd)"
-  echo "➤ Checking SQLx data for relay-tunnel (offline mode)..."
-  (cd "$RELAY_TUNNEL_DIR" && SQLX_OFFLINE=true cargo sqlx prepare --check)
-
   echo "✅ sqlx check complete"
   exit 0
 fi
@@ -78,10 +74,6 @@ fi
 
 echo "➤ Preparing SQLx data for remote..."
 cargo sqlx prepare
-
-RELAY_TUNNEL_DIR="$(cd "$REMOTE_DIR/../../crates/relay-tunnel" && pwd)"
-echo "➤ Preparing SQLx data for relay-tunnel..."
-(cd "$RELAY_TUNNEL_DIR" && cargo sqlx prepare)
 
 echo "➤ Stopping Postgres..."
 pg_ctl -D "$DATA_DIR" -m fast -w stop > /dev/null

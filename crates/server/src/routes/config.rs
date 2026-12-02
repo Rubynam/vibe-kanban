@@ -37,7 +37,6 @@ use crate::{
     DeploymentImpl,
     error::ApiError,
     middleware::signed_ws::{MaybeSignedWebSocket, SignedWsUpgrade},
-    runtime::relay_registration,
 };
 
 pub fn router() -> Router<DeploymentImpl> {
@@ -170,7 +169,7 @@ async fn get_user_system_info(
             }
             caps
         },
-        shared_api_base: deployment.remote_info().get_api_base(),
+        shared_api_base: deployment.shared_api_base(),
         preview_proxy_port: deployment.client_info().get_preview_proxy_port(),
     };
 
@@ -242,20 +241,6 @@ async fn track_config_events(deployment: &DeploymentImpl, old: &Config, new: &Co
 
 async fn handle_config_events(deployment: &DeploymentImpl, old: &Config, new: &Config) {
     track_config_events(deployment, old, new).await;
-
-    let old_host_nickname = relay_registration::clean_host_nickname(old, deployment.user_id());
-    let new_host_nickname = relay_registration::clean_host_nickname(new, deployment.user_id());
-
-    match (old.relay_enabled, new.relay_enabled) {
-        (false, true) => relay_registration::spawn_relay(deployment).await,
-        (true, false) => relay_registration::stop_relay(deployment).await,
-        (true, true) => {
-            if old_host_nickname != new_host_nickname {
-                relay_registration::spawn_relay(deployment).await;
-            }
-        }
-        (false, false) => (),
-    }
 }
 
 async fn get_sound(Path(sound): Path<SoundFile>) -> Result<Response, ApiError> {
@@ -673,4 +658,28 @@ async fn handle_executor_discovered_options_ws(
         .send(LogMsg::Finished.to_ws_message_unchecked())
         .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use services::services::config::{Config, load_config_from_file};
+
+    #[tokio::test]
+    async fn config_with_former_relay_fields_still_loads() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value["relay_enabled"] = serde_json::Value::Bool(true);
+        value["host_nickname"] = serde_json::Value::String("my-host".to_string());
+        value["git_branch_prefix"] = serde_json::Value::String("relay-test".to_string());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let config = load_config_from_file(&path).await;
+
+        // Loaded from the file rather than falling back to the default.
+        assert_eq!(config.git_branch_prefix, "relay-test");
+        assert!(config.relay_enabled);
+        assert_eq!(config.host_nickname.as_deref(), Some("my-host"));
+    }
 }

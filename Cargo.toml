@@ -2,37 +2,26 @@
 resolver = "3"
 members = [
     "crates/api-types",
-    "crates/relay-client",
     "crates/server",
     "crates/relay-types",
-    "crates/trusted-key-auth",
     "crates/mcp",
     "crates/db",
     "crates/executors",
     "crates/services",
     "crates/worktree-manager",
     "crates/workspace-manager",
-    "crates/relay-control",
-    "crates/relay-protocol",
-    "crates/relay-ws",
     "crates/ws-bridge",
-    "crates/relay-hosts",
     "crates/client-info",
-    "crates/remote-info",
     "crates/utils",
     "crates/git",
     "crates/git-host",
     "crates/local-deployment",
     "crates/deployment",
     "crates/review",
-    "crates/embedded-ssh",
-    "crates/desktop-bridge",
     "crates/tauri-app",
     "crates/preview-proxy",
-    "crates/relay-tunnel-core",
-    "crates/relay-webrtc",
 ]
-exclude = ["crates/remote", "crates/relay-tunnel"]
+exclude = ["crates/remote"]
 
 [workspace.dependencies]
 tokio = { version = "1.0", features = ["full"] }

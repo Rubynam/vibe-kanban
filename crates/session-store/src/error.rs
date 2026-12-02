@@ -1,0 +1,136 @@
+//! The single error vocabulary of session-store and its JSON envelope.
+//!
+//! Every error response has the shape
+//! `{"error":{"code":"snake_case","message":"…"}}`.
+
+use axum::{
+    Json,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde::Serialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ApiError {
+    #[error("{0}")]
+    IllegalTransition(String),
+    #[error("{0}")]
+    EmbedderUnsupported(String),
+    #[error("{0}")]
+    ForbiddenScope(String),
+    #[error("request body exceeds the size limit")]
+    PayloadTooLarge,
+    #[error("rate limit exceeded")]
+    RateLimited,
+    #[error("storage is full and nothing can be evicted")]
+    StorageFull,
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Unauthorized(String),
+    /// The inner message is logged, never returned to the caller.
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl ApiError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::IllegalTransition(_) => StatusCode::CONFLICT,
+            Self::EmbedderUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::ForbiddenScope(_) => StatusCode::FORBIDDEN,
+            Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::IllegalTransition(_) => "illegal_transition",
+            Self::EmbedderUnsupported(_) => "embedder_unsupported",
+            Self::ForbiddenScope(_) => "forbidden_scope",
+            Self::PayloadTooLarge => "payload_too_large",
+            Self::RateLimited => "rate_limited",
+            Self::StorageFull => "storage_full",
+            Self::NotFound(_) => "not_found",
+            Self::Unauthorized(_) => "unauthorized",
+            Self::Internal(_) => "internal",
+        }
+    }
+
+    fn public_message(&self) -> String {
+        match self {
+            Self::Internal(_) => "internal server error".to_string(),
+            other => other.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct Envelope<'a> {
+    error: EnvelopeBody<'a>,
+}
+
+#[derive(Debug, Serialize)]
+struct EnvelopeBody<'a> {
+    code: &'a str,
+    message: String,
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        if let Self::Internal(detail) = &self {
+            tracing::error!(code = "internal", detail = %detail, "internal error");
+        }
+        let body = Envelope {
+            error: EnvelopeBody {
+                code: self.code(),
+                message: self.public_message(),
+            },
+        };
+        (self.status(), Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_and_statuses_match_the_spine() {
+        let cases = [
+            (
+                ApiError::IllegalTransition("x".into()),
+                409,
+                "illegal_transition",
+            ),
+            (
+                ApiError::EmbedderUnsupported("x".into()),
+                422,
+                "embedder_unsupported",
+            ),
+            (ApiError::ForbiddenScope("x".into()), 403, "forbidden_scope"),
+            (ApiError::PayloadTooLarge, 413, "payload_too_large"),
+            (ApiError::RateLimited, 429, "rate_limited"),
+            (ApiError::StorageFull, 507, "storage_full"),
+            (ApiError::NotFound("x".into()), 404, "not_found"),
+            (ApiError::Unauthorized("x".into()), 401, "unauthorized"),
+            (ApiError::Internal("x".into()), 500, "internal"),
+        ];
+        for (err, status, code) in cases {
+            assert_eq!(err.status().as_u16(), status);
+            assert_eq!(err.code(), code);
+        }
+    }
+
+    #[test]
+    fn internal_detail_is_not_exposed() {
+        let err = ApiError::Internal("secret detail".into());
+        assert_eq!(err.public_message(), "internal server error");
+    }
+}

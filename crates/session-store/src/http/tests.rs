@@ -1,0 +1,108 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+use crate::config_file::TenancyConfig;
+
+const MAX_BYTES: u64 = 536_870_912;
+
+fn app() -> (Router, String) {
+    let state = AppState::new(TenancyConfig::default(), MAX_BYTES);
+    let id = state.store_instance_id.to_string();
+    (router(state), id)
+}
+
+async fn send(app: &Router, req: Request<Body>) -> (StatusCode, String, Value) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let instance = res
+        .headers()
+        .get(&STORE_INSTANCE_HEADER)
+        .expect("every response carries X-Store-Instance")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, instance, body)
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::get(uri).body(Body::empty()).unwrap()
+}
+
+#[tokio::test]
+async fn healthz_is_ok() {
+    let (app, id) = app();
+    let (status, instance, body) = send(&app, get("/healthz")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(instance, id);
+    assert_eq!(body, json!({"status": "ok"}));
+}
+
+#[tokio::test]
+async fn readyz_reports_instance_and_caps() {
+    let (app, id) = app();
+    let (status, instance, body) = send(&app, get("/readyz")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(instance, id);
+    assert_eq!(
+        body,
+        json!({
+            "status": "ok",
+            "store_instance_id": id,
+            "memory_bytes": 0,
+            "max_bytes": MAX_BYTES,
+            "backfill_seen": false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn unknown_route_is_not_found_envelope() {
+    let (app, id) = app();
+    let (status, instance, body) = send(&app, get("/nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(instance, id);
+    assert_eq!(body["error"]["code"], "not_found");
+    assert!(body["error"]["message"].is_string());
+}
+
+#[tokio::test]
+async fn oversized_body_is_payload_too_large_envelope() {
+    let (app, id) = app();
+    let req = Request::post("/healthz")
+        .header(header::CONTENT_LENGTH, MAX_BODY_BYTES + 1)
+        .body(Body::from(vec![b'a'; MAX_BODY_BYTES + 1]))
+        .unwrap();
+    let (status, instance, body) = send(&app, req).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(instance, id);
+    assert_eq!(body["error"]["code"], "payload_too_large");
+}
+
+#[tokio::test]
+async fn instance_id_is_stable_within_a_process() {
+    let (app, id) = app();
+    for uri in ["/healthz", "/readyz", "/nope", "/healthz"] {
+        let (_, instance, _) = send(&app, get(uri)).await;
+        assert_eq!(instance, id, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn each_boot_mints_a_new_instance_id() {
+    let (a, id_a) = app();
+    let (b, id_b) = app();
+    assert_ne!(id_a, id_b);
+    let (_, _, ready_a) = send(&a, get("/readyz")).await;
+    let (_, _, ready_b) = send(&b, get("/readyz")).await;
+    assert_ne!(ready_a["store_instance_id"], ready_b["store_instance_id"]);
+    assert_eq!(uuid::Uuid::parse_str(&id_a).unwrap().get_version_num(), 4);
+}

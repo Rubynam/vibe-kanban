@@ -1,0 +1,27 @@
+# Example static tenancy config for session-store (spec 02).
+# Point SESSION_STORE_CONFIG at this file for local development.
+#
+# Token `sha256` values are the lowercase hex SHA-256 of the full `sst_…`
+# token string. Generate one with:
+#   printf '%s' 'sst_your_token_here' | shasum -a 256
+# Never put the token itself in this file.
+
+[[orgs]]
+id = "00000000-0000-4000-8000-000000000001"
+name = "Dev Org"
+
+[[members]]
+org_id = "00000000-0000-4000-8000-000000000001"
+provider = "github"
+provider_user_id = "1"
+role = "admin" # admin | member
+
+# Local server token. Dev-only token: sst_dev_local_server_token
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a1"
+name = "dev local server"
+org_id = "00000000-0000-4000-8000-000000000001"
+kind = "local_server" # local_server | personal
+sha256 = "5a1e4fa273657d9b29ecdf986b0acfbdd2895ece08d5f6f255c2afee3903a224"
+all_projects = true
+project_ids = []

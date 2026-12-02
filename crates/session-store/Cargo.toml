@@ -1,0 +1,37 @@
+[package]
+name = "session-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "session-store-server"
+path = "src/bin/server.rs"
+
+[[bin]]
+name = "session-store-generate-types"
+path = "src/bin/generate_types.rs"
+
+[dependencies]
+axum = { version = "0.8.4", features = ["macros"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["preserve_order"] }
+thiserror = "2.0.12"
+tokio = { version = "1.0", features = ["full"] }
+toml = "0.8"
+tower = "0.5"
+tower-http = { version = "0.5", features = ["limit", "set-header"] }
+tracing = "0.1.43"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+# Own workspace: excluded from the root workspace, with its own lockfile.
+[workspace]

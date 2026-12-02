@@ -17,6 +17,8 @@ path = "src/bin/generate_types.rs"
 
 [dependencies]
 axum = { version = "0.8.4", features = ["macros"] }
+chrono = { version = "0.4.44", features = ["serde"] }
+rust-stemmers = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 thiserror = "2.0.12"
@@ -26,7 +28,8 @@ tower = "0.5"
 tower-http = { version = "0.5", features = ["limit", "set-header"] }
 tracing = "0.1.43"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
-uuid = { version = "1", features = ["serde", "v4"] }
+unicode-normalization = "0.1.25"
+uuid = { version = "1", features = ["serde", "v4", "v5"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

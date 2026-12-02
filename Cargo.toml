@@ -21,7 +21,7 @@ members = [
     "crates/tauri-app",
     "crates/preview-proxy",
 ]
-exclude = ["crates/remote"]
+exclude = ["crates/remote", "crates/session-store"]
 
 [workspace.dependencies]
 tokio = { version = "1.0", features = ["full"] }

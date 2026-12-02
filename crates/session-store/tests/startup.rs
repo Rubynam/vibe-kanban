@@ -1,0 +1,177 @@
+//! Runs the real `session-store-server` binary to check fatal startup paths
+//! and that two boots get different `store_instance_id`s.
+
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_session-store-server");
+
+fn example_config() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("session-store.example.toml")
+}
+
+fn command(envs: &[(&str, &str)]) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.env_clear()
+        .env("RUST_LOG", "info")
+        .envs(envs.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn run_to_exit(envs: &[(&str, &str)]) -> Output {
+    let mut child = command(envs).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("process did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn logs(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+#[test]
+fn embedder_var_is_fatal() {
+    let cfg = example_config();
+    let out = run_to_exit(&[
+        ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+        ("SESSION_STORE_EMBEDDER_MODEL", "x"),
+    ]);
+    assert!(!out.status.success());
+    assert!(logs(&out).contains("embedder_unsupported"));
+}
+
+#[test]
+fn missing_config_var_is_fatal() {
+    let out = run_to_exit(&[]);
+    assert!(!out.status.success());
+    assert!(logs(&out).contains("SESSION_STORE_CONFIG"));
+    assert!(logs(&out).contains("invalid_config"));
+}
+
+#[test]
+fn unreadable_config_file_is_fatal() {
+    let out = run_to_exit(&[("SESSION_STORE_CONFIG", "/no/such/session-store.toml")]);
+    assert!(!out.status.success());
+    assert!(logs(&out).contains("/no/such/session-store.toml"));
+    assert!(logs(&out).contains("invalid_config"));
+}
+
+#[test]
+fn invalid_config_file_is_fatal() {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(
+        file,
+        "[[orgs]]\nid = \"11111111-1111-4111-8111-111111111111\"\nname = \"a\"\n\
+         [[orgs]]\nid = \"11111111-1111-4111-8111-111111111111\"\nname = \"b\""
+    )
+    .unwrap();
+    let out = run_to_exit(&[("SESSION_STORE_CONFIG", file.path().to_str().unwrap())]);
+    assert!(!out.status.success());
+    assert!(logs(&out).contains("orgs[1]"));
+    assert!(logs(&out).contains("invalid_config"));
+}
+
+#[test]
+fn invalid_max_bytes_is_fatal() {
+    let cfg = example_config();
+    for raw in ["abc", "0"] {
+        let out = run_to_exit(&[
+            ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+            ("SESSION_STORE_MAX_BYTES", raw),
+        ]);
+        assert!(!out.status.success(), "{raw}");
+        assert!(logs(&out).contains("SESSION_STORE_MAX_BYTES"));
+        assert!(logs(&out).contains("invalid_config"));
+    }
+}
+
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn free_addr() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap().to_string()
+}
+
+/// Boots the server and returns the `X-Store-Instance` header and the
+/// `store_instance_id` from `/readyz`.
+fn boot_and_read_instance() -> (String, String) {
+    let addr = free_addr();
+    let cfg = example_config();
+    let _server = Server(
+        command(&[
+            ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+            ("SESSION_STORE_LISTEN_ADDR", &addr),
+            ("SESSION_STORE_EMBEDDER_MODEL", ""),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap(),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let raw = loop {
+        if let Ok(mut stream) = TcpStream::connect(&addr) {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            stream
+                .write_all(b"GET /readyz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).unwrap();
+            break buf;
+        }
+        assert!(Instant::now() < deadline, "server did not start");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+    let header = raw
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .strip_prefix("x-store-instance: ")
+                .map(|v| v.trim().to_string())
+        })
+        .expect("X-Store-Instance header");
+    let body = raw.split("\r\n\r\n").nth(1).unwrap();
+    let json: serde_json::Value = serde_json::from_str(body).unwrap();
+    let id = json["store_instance_id"].as_str().unwrap().to_string();
+    (header, id)
+}
+
+#[test]
+fn two_boots_have_different_instance_ids() {
+    let (header_a, id_a) = boot_and_read_instance();
+    let (header_b, id_b) = boot_and_read_instance();
+    assert_eq!(header_a, id_a);
+    assert_eq!(header_b, id_b);
+    assert_ne!(id_a, id_b);
+}

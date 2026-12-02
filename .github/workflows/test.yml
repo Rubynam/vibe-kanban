@@ -34,6 +34,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       backend: ${{ steps.filter.outputs.backend }}
       backend-remote: ${{ steps.filter.outputs['backend-remote'] }}
+      backend-session-store: ${{ steps.filter.outputs['backend-session-store'] }}
       tauri: ${{ steps.filter.outputs.tauri }}
     steps:
       - uses: actions/checkout@v6
@@ -86,6 +87,10 @@ jobs:
               - '.cargo/**'
               - '.github/workflows/test.yml'
               - '.github/actions/**'
+            backend-session-store:
+              - 'crates/session-store/**'
+              - 'rust-toolchain.toml'
+              - '.github/workflows/test.yml'
             backend-remote:
               - 'crates/remote/**'
               - 'crates/ws-bridge/**'
@@ -235,6 +240,39 @@ jobs:
 
       - name: Sqlx checks
         run: npm run remote:prepare-db:check
+
+  backend-session-store-checks:
+    needs: changes
+    if: always() && (needs.changes.outputs['backend-session-store'] == 'true' || needs.changes.result == 'skipped')
+    runs-on: *runner_label
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: ./.github/actions/cargo-checks-common-setup
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+          cache-key: backend-session-store-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
+
+      - name: Check session-store Cargo.lock is consistent
+        run: |
+          cargo metadata --locked --format-version 1 --manifest-path crates/session-store/Cargo.toml > /dev/null
+
+      - name: Check formatting
+        run: |
+          cargo fmt --all --manifest-path crates/session-store/Cargo.toml -- --check
+
+      - name: Run Clippy
+        run: |
+          cargo clippy --all-targets --manifest-path crates/session-store/Cargo.toml -- -D warnings
+
+      - name: Run tests
+        run: |
+          cargo test --manifest-path crates/session-store/Cargo.toml
 
   backend-clippy:
     needs: changes

@@ -1,0 +1,22 @@
+# Spec 02 deployment: a single session-store service, no database containers.
+# Session data lives in process RAM only; the local server refills it after
+# a restart (CAP-2).
+#
+#   cd crates/session-store && SESSION_STORE_CONFIG_FILE=/path/to/config.toml docker compose up --build
+
+services:
+  session-store:
+    build:
+      context: ../..
+      dockerfile: crates/session-store/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${SESSION_STORE_PORT:-8090}:8090"
+    environment:
+      SESSION_STORE_LISTEN_ADDR: 0.0.0.0:8090
+      SESSION_STORE_CONFIG: /etc/session-store/session-store.toml
+      SESSION_STORE_MAX_BYTES: ${SESSION_STORE_MAX_BYTES:-}
+      SESSION_STORE_MAX_SESSIONS: ${SESSION_STORE_MAX_SESSIONS:-}
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - ${SESSION_STORE_CONFIG_FILE:?set SESSION_STORE_CONFIG_FILE to your config file}:/etc/session-store/session-store.toml:ro

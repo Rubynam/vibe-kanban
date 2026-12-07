@@ -1,11 +1,13 @@
 //! session-store, spec 02 (RAM-only) variant.
 
 pub mod adapters;
+pub mod auth;
 pub mod config;
 pub mod config_file;
 pub mod domain;
 pub mod error;
 pub mod http;
+pub mod mcp;
 pub mod ports;
 pub mod services;
 pub mod state;
@@ -13,7 +15,11 @@ pub mod state;
 use std::net::SocketAddr;
 
 use thiserror::Error;
-use tracing_subscriber::EnvFilter;
+use tracing::{Level, Metadata, Subscriber};
+use tracing_subscriber::{
+    EnvFilter, Layer, filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 
 use crate::{
     config::{ConfigError, SessionStoreConfig},
@@ -47,13 +53,29 @@ impl StartupError {
     }
 }
 
-/// JSON logs, filtered by `RUST_LOG` (default `info`).
+/// `false` for events that can carry session content: below `warn`, rmcp logs
+/// whole MCP messages, with query text and snippets, and cancellation reasons.
+fn is_loggable(meta: &Metadata<'_>) -> bool {
+    !meta.target().starts_with("rmcp") || *meta.level() <= Level::WARN
+}
+
+/// JSON logs to `writer`, filtered by `filter` and [`is_loggable`].
+pub fn log_subscriber<W>(writer: W, filter: EnvFilter) -> impl Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::registry().with(filter).with(
+        tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(writer)
+            .with_filter(filter_fn(is_loggable)),
+    )
+}
+
+/// JSON logs on stdout, filtered by `RUST_LOG` (default `info`).
 pub fn init_tracing() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt()
-        .json()
-        .with_env_filter(filter)
-        .try_init();
+    let _ = log_subscriber(std::io::stdout, filter).try_init();
 }
 
 /// Loads and validates config, then serves until SIGINT/SIGTERM.

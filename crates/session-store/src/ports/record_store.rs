@@ -14,7 +14,12 @@ use chrono::{DateTime, Utc};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::domain::{Chunk, Mention, Payload, StateTransition, chunk_turn, mentions};
+use crate::{
+    auth::ProjectScope,
+    domain::{
+        Chunk, Mention, Payload, Retention, SessionStatus, StateTransition, chunk_turn, mentions,
+    },
+};
 
 /// The sources are logged, so they must not carry session text.
 #[derive(Debug, Error)]
@@ -140,6 +145,20 @@ pub struct SessionView {
     pub turns: BTreeMap<Uuid, Arc<TurnRecord>>,
 }
 
+/// The sessions of an org that a reader may see. To any other session a
+/// filtered read is blind: it changes nothing in the answer.
+#[derive(Clone)]
+pub struct SessionFilter {
+    pub projects: ProjectScope,
+    pub retention: Arc<dyn Retention>,
+}
+
+impl SessionFilter {
+    pub fn admits(&self, session: &SessionRecord) -> bool {
+        self.projects.contains(session.payload.project_id) && self.retention.keeps(&session.payload)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChunkMention {
     pub session_id: Uuid,
@@ -152,7 +171,8 @@ pub struct ChunkMention {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeywordHit {
     pub key: String,
-    /// Every surface form in the org, sorted.
+    /// Every surface form in the org, sorted. Not filtered, so never show
+    /// these to a caller.
     pub aliases: Vec<String>,
     /// Never empty. In no particular order.
     pub chunks: Vec<ChunkMention>,
@@ -160,10 +180,10 @@ pub struct KeywordHit {
 
 /// Keywords and the sessions that mention them, as of one moment: every
 /// session, turn and part named in `keywords` is in `sessions`.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct KeywordLookup {
     pub revision: u64,
-    /// In the order asked for, without the unknown ones.
+    /// In the order asked for, without those that were not found.
     pub keywords: Vec<KeywordHit>,
     pub sessions: HashMap<Uuid, Arc<SessionView>>,
 }
@@ -175,8 +195,30 @@ pub trait RecordStore: Send + Sync {
 
     async fn session(&self, org_id: Uuid, session_id: Uuid) -> Result<Option<Arc<SessionView>>>;
 
-    /// Looks up canonical keys, such as those of `domain::query_keys`.
-    async fn lookup_keywords(&self, org_id: Uuid, keys: &[String]) -> Result<KeywordLookup>;
+    async fn project(&self, org_id: Uuid, project_id: Uuid) -> Result<Option<ProjectRecord>>;
+
+    /// The sessions `filter` admits, ordered by `status_since` descending, then
+    /// id ascending. `status` limits them to some live statuses. `after` is
+    /// the `status_since` and id of the last session already seen.
+    async fn list_sessions(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<Arc<SessionView>>>;
+
+    /// Looks up canonical keys, such as those of `domain::query_keys`, in the
+    /// sessions `filter` admits. Leaves out keys that more than `max_chunks`
+    /// chunks of those sessions mention.
+    async fn lookup_keywords(
+        &self,
+        org_id: Uuid,
+        keys: &[String],
+        filter: &SessionFilter,
+        max_chunks: Option<usize>,
+    ) -> Result<KeywordLookup>;
 
     /// The number of commits in the org since the store was created.
     async fn revision(&self, org_id: Uuid) -> Result<u64>;

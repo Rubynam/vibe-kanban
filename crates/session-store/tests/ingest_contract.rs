@@ -24,9 +24,9 @@ use session_store::{
         jwt::JwtService, ports::SessionLocator, provider::ProviderRegistry, sst,
     },
     config::SessionStoreConfig,
-    domain::{NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
+    domain::{KeepAll, NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
     http, in_memory_auth,
-    ports::{KeywordLookup, RecordStore, SessionView},
+    ports::{KeywordLookup, RecordStore, SessionFilter, SessionView},
     services::ingest::Ingest,
     state::AppState,
 };
@@ -110,6 +110,13 @@ fn without(mut event: Value, field: &str) -> Value {
 }
 
 // -------------------------------------------------------------- harness
+
+fn everything() -> SessionFilter {
+    SessionFilter {
+        projects: ProjectScope::All,
+        retention: Arc::new(KeepAll),
+    }
+}
 
 struct Server {
     app: Router,
@@ -262,7 +269,10 @@ impl Server {
 
     async fn lookup(&self, org: Uuid, text: &str) -> KeywordLookup {
         let keys = query_keys(text);
-        self.records.lookup_keywords(org, &keys).await.unwrap()
+        self.records
+            .lookup_keywords(org, &keys, &everything(), None)
+            .await
+            .unwrap()
     }
 
     /// The turns of org A that mention `word`.
@@ -854,7 +864,10 @@ async fn readers_never_see_half_a_batch() {
                 let keys = query_keys("walrus penguin");
                 let (mut last, mut seen) = (0, [false; 3]);
                 while !done.load(Ordering::Relaxed) {
-                    let found = records.lookup_keywords(ORG_A, &keys).await.unwrap();
+                    let found = records
+                        .lookup_keywords(ORG_A, &keys, &everything(), None)
+                        .await
+                        .unwrap();
                     assert!(found.revision >= last);
                     last = found.revision;
                     let mut mentioned = 0;

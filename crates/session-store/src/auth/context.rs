@@ -71,6 +71,15 @@ pub enum ProjectScope {
     Only(BTreeSet<Uuid>),
 }
 
+impl ProjectScope {
+    pub fn contains(&self, project_id: Uuid) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.contains(&project_id),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApiTokenKind {

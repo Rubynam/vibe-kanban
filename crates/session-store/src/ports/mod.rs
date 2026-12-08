@@ -4,5 +4,5 @@ pub mod record_store;
 
 pub use record_store::{
     ChunkMention, KeywordHit, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError,
-    RecordTx, SessionRecord, SessionView, StreamPosition, TurnHead, TurnRecord,
+    RecordTx, SessionFilter, SessionRecord, SessionView, StreamPosition, TurnHead, TurnRecord,
 };

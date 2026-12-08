@@ -24,11 +24,12 @@ use crate::{
         AuthError, Authenticator,
         extract::{Authed, AuthedUser, TokensAgent},
         handoff::HandoffError,
-        layer::{require_org_auth, require_user_auth},
+        layer::require_user_auth,
     },
     error::ApiError,
     http::{
         json::ApiJson,
+        org_routes,
         rate_limit::{limit_by_ip, limit_by_token},
     },
     state::AppState,
@@ -50,31 +51,22 @@ pub fn router(state: &AppState) -> Router<AppState> {
     let user = Router::new()
         .route("/me", get(me))
         .route("/oauth/logout", post(logout))
-        .route_layer(middleware::from_fn_with_state(
-            auth.clone(),
-            require_user_auth,
-        ))
+        .route_layer(middleware::from_fn_with_state(auth, require_user_auth))
         .route_layer(middleware::from_fn_with_state(
             limits.clone(),
             limit_by_token,
         ));
 
-    let mut router = public.merge(user);
-    if state.auth.service.issues_agent_tokens() {
-        let org = Router::new()
-            .route("/orgs/{org_id}/tokens/agent", post(issue_agent_token))
-            .route_layer(middleware::from_fn_with_state(auth, require_org_auth))
-            .route_layer(middleware::from_fn_with_state(
-                limits.clone(),
-                limit_by_token,
-            ));
-        router = router.merge(org);
-    }
+    let org = Router::new().route("/orgs/{org_id}/tokens/agent", post(issue_agent_token));
+
     // Responses carry tokens and one-time codes.
-    router.route_layer(SetResponseHeaderLayer::overriding(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    ))
+    public
+        .merge(user)
+        .merge(org_routes(org, state))
+        .route_layer(SetResponseHeaderLayer::overriding(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        ))
 }
 
 impl From<HandoffError> for ApiError {

@@ -43,5 +43,7 @@ name = "dev local server"
 org_id = "00000000-0000-4000-8000-000000000001"
 kind = "local_server" # local_server | personal
 sha256 = "5a1e4fa273657d9b29ecdf986b0acfbdd2895ece08d5f6f255c2afee3903a224"
+# A personal token needs all_projects = true: the store gives projects new ids
+# at every start, so a project_ids list would match nothing.
 all_projects = true
 project_ids = []

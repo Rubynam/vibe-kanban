@@ -1,0 +1,215 @@
+[
+  {
+    "step": "create a project",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "project_upserted",
+          "local_project_id": "00000000-0000-4000-8000-000000000011",
+          "name": "Web",
+          "updated_at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    },
+    "save": {
+      "project": "/body/results/0/project_id"
+    }
+  },
+  {
+    "step": "create a session with a turn",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": "{{project}}",
+          "name": "Tìm kiếm",
+          "executor": "CLAUDE_CODE",
+          "created_at": "2026-12-08T10:00:00Z",
+          "updated_at": "2026-12-08T10:00:00Z"
+        },
+        {
+          "kind": "turn_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "turn_id": "00000000-0000-4000-8000-000000000071",
+          "content_hash": "h1",
+          "prompt": "Thêm tìm kiếm",
+          "summary": null,
+          "created_at": "2026-12-08T10:00:00Z",
+          "updated_at": "2026-12-08T10:00:00Z"
+        },
+        {
+          "kind": "status_changed",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 1,
+          "status": "pending",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "send a status again",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "status_changed",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 1,
+          "status": "pending",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "illegal transition",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "status_changed",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 2,
+          "status": "running",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        },
+        {
+          "kind": "status_changed",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 3,
+          "status": "done",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "resync",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "status_snapshot",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 3,
+          "status": "done",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "mint an agent token",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/tokens/agent",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "session_id": "00000000-0000-4000-8000-000000000051"
+    }
+  },
+  {
+    "step": "move to no project",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_moved",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": null
+        }
+      ]
+    }
+  },
+  {
+    "step": "an event cannot name an org",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_deleted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "org_id": "00000000-0000-4000-8000-00000000000b"
+        }
+      ]
+    }
+  },
+  {
+    "step": "another org",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000b/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_deleted",
+          "session_id": "00000000-0000-4000-8000-000000000051"
+        }
+      ]
+    }
+  },
+  {
+    "step": "delete the session and the project",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_deleted",
+          "session_id": "00000000-0000-4000-8000-000000000051"
+        },
+        {
+          "kind": "project_deleted",
+          "project_id": "{{project}}"
+        }
+      ]
+    }
+  },
+  {
+    "step": "a deleted session is gone",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "status_snapshot",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "stream_epoch": "00000000-0000-4000-8000-0000000000e1",
+          "seq": 4,
+          "status": "running",
+          "active_subagent": null,
+          "at": "2026-12-08T10:00:00Z"
+        }
+      ]
+    }
+  }
+]

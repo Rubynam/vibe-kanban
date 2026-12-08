@@ -1,8 +1,8 @@
 //! Contract tests for the authenticator (spec 04) over the in-memory adapters.
 //! Case ids (`CT-…`) refer to spec 04 `contract-tests.md`; `CT-A-…` to spec 03.
 //!
-//! No test talks to a real provider. Routes that later stories add (ingest,
-//! reads, reindex, token management) are stood in for by handlers that only
+//! No test talks to a real provider. Routes that later stories add (reads,
+//! reindex, token management) are stood in for by handlers that only
 //! state their scope.
 
 use std::{
@@ -26,10 +26,13 @@ use http_body_util::BodyExt;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use session_store::{
-    adapters::in_memory::auth::{MemIdentityStore, StaticTokenStore, user_id},
+    adapters::in_memory::{
+        auth::{MemIdentityStore, StaticTokenStore, user_id},
+        records::InMemoryRecordStore,
+    },
     auth::{
         ApiTokenKind, AuthError, AuthService, Authenticator, Clock, InvalidReason, Resource,
-        extract::{AdminReindex, Authed, SessionsRead, SessionsWrite, TokensManage},
+        extract::{AdminReindex, Authed, SessionsRead, TokensManage},
         jwt::{AgentGrant, JwtService},
         ports::{ApiTokenRow, NewApiToken, SessionLocator, StoreError, TokenStore},
         provider::{
@@ -44,9 +47,12 @@ use session_store::{
     http::{self, rate_limit::RateLimiter},
     in_memory_auth,
     mcp::{self, McpConfig},
-    services::query::{
-        GetRequest, ListPage, ListRequest, QueryError, QueryScope, RelatedPage, RelatedRequest,
-        SearchPage, SearchRequest, SessionDetail, SessionQuery, SessionSummary,
+    services::{
+        ingest::Ingest,
+        query::{
+            GetRequest, ListPage, ListRequest, QueryError, QueryScope, RelatedPage, RelatedRequest,
+            SearchPage, SearchRequest, SessionDetail, SessionQuery, SessionSummary,
+        },
     },
     state::AppState,
 };
@@ -115,7 +121,7 @@ impl AuthorizationProvider for FakeProvider {
     }
 }
 
-/// Session id to (org, project): the record store of story 4, for tests only.
+/// Session id to (org, project): a record store with fixed ids, for tests.
 struct FakeRecords(Mutex<HashMap<Uuid, (Uuid, Uuid)>>);
 
 #[async_trait]
@@ -547,14 +553,11 @@ fn boot(
 ) -> (Router, AppState) {
     let now = now.clone();
     let clock = Clock::from_fn(move || *now.lock().unwrap());
-    let auth = in_memory_auth(cfg, tenancy, providers, Some(records.clone()), clock);
-    let state = AppState::new(auth, 1);
+    let auth = in_memory_auth(cfg, tenancy, providers, records.clone(), clock);
+    let ingest = Ingest::new(Arc::new(InMemoryRecordStore::default()));
+    let state = AppState::new(auth, Arc::new(ingest), 1);
     let authenticator: Arc<dyn Authenticator> = state.auth.service.clone();
     let org = Router::new()
-        .route(
-            "/v1/orgs/{org_id}/events",
-            post(|_: Authed<SessionsWrite>| async {}),
-        )
         .route(
             "/v1/orgs/{org_id}/sessions",
             get(|_: Authed<SessionsRead>| async {}),
@@ -1074,7 +1077,10 @@ async fn scope_matrix() {
     ];
     for (method, uri, expected) in rows {
         for (token, want) in tokens.iter().zip(expected) {
-            let body = json!({"session_id": SA1});
+            let body = match uri.ends_with("/events") {
+                true => json!({"events": []}),
+                false => json!({"session_id": SA1}),
+            };
             let reply = server.call(method.clone(), &uri, token, body).await;
             assert_eq!(reply.status, want, "{uri}: {reply:?}");
             if want == 401 {
@@ -1289,7 +1295,7 @@ async fn store_checks_in_order() {
         let service = AuthService::new(
             Arc::new(MemIdentityStore::new(&server.tenancy, clock.clone())),
             Arc::new(OneToken(token)),
-            Some(server.records.clone()),
+            server.records.clone(),
             jwt.clone(),
             &server.cfg,
             clock.clone(),
@@ -1351,23 +1357,21 @@ async fn store_checks_in_order() {
 
 // ------------------------------------------------- what the binary mounts
 
-/// Without a record store (until story 4) agent tokens are off, and spec 02
-/// never mounts token management.
+/// Spec 02 mounts neither token management nor reindex. Without providers,
+/// nobody can sign in, but API tokens work.
 #[tokio::test]
-async fn routes_without_a_record_store() {
+async fn routes_without_providers() {
     let server = Server::new();
     let providers = ProviderRegistry::default();
+    let records = server.records.clone();
     let clock = Clock::from_fn(t0);
-    let auth = in_memory_auth(&server.cfg, &server.tenancy, providers, None, clock);
-    let agent = server.agent().await;
-    let result = auth.service.authenticate(&agent, Resource::Mcp).await;
-    assert!(matches!(result, Err(AuthError::Unavailable)));
+    let auth = in_memory_auth(&server.cfg, &server.tenancy, providers, records, clock);
 
     let real = Server {
-        app: http::router(AppState::new(auth, 1)),
+        app: http::router(AppState::new(auth, server.state.ingest.clone(), 1)),
         ..server
     };
-    for path in ["tokens/agent", "tokens", "events", "admin/reindex"] {
+    for path in ["tokens", "admin/reindex"] {
         let uri = format!("/v1/orgs/{ORG_A}/{path}");
         let reply = real.post(&uri, &real.local, json!({})).await;
         reply.assert_error(404, "not_found");

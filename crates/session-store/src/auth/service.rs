@@ -28,9 +28,7 @@ const MAX_SESSION_INACTIVITY: Duration = Duration::days(365);
 pub struct AuthService {
     identity: Arc<dyn IdentityStore>,
     tokens: Arc<dyn TokenStore>,
-    /// `None` until a record store exists. Agent tokens are then neither
-    /// issued nor accepted.
-    sessions: Option<Arc<dyn SessionLocator>>,
+    sessions: Arc<dyn SessionLocator>,
     jwt: Arc<JwtService>,
     refresh_overlap_secs: i64,
     clock: Clock,
@@ -40,7 +38,7 @@ impl AuthService {
     pub fn new(
         identity: Arc<dyn IdentityStore>,
         tokens: Arc<dyn TokenStore>,
-        sessions: Option<Arc<dyn SessionLocator>>,
+        sessions: Arc<dyn SessionLocator>,
         jwt: Arc<JwtService>,
         cfg: &AuthConfig,
         clock: Clock,
@@ -53,11 +51,6 @@ impl AuthService {
             refresh_overlap_secs: cfg.refresh_token_overlap_secs,
             clock,
         }
-    }
-
-    /// Whether the agent-token endpoint can be mounted.
-    pub fn issues_agent_tokens(&self) -> bool {
-        self.sessions.is_some()
     }
 
     /// Rotates a refresh token. Replaying an old one revokes its session.
@@ -138,7 +131,7 @@ impl AuthService {
             });
         };
         let org_id = caller.org_id;
-        let Some(project_id) = self.sessions()?.current_project(org_id, session_id).await? else {
+        let Some(project_id) = self.sessions.current_project(org_id, session_id).await? else {
             return Ok(None);
         };
         self.jwt
@@ -149,10 +142,6 @@ impl AuthService {
                 parent_jti,
             })
             .map(Some)
-    }
-
-    fn sessions(&self) -> Result<&dyn SessionLocator, AuthError> {
-        self.sessions.as_deref().ok_or(AuthError::Unavailable)
     }
 
     async fn live_session(&self, sid: Uuid, user_id: Uuid) -> Result<AuthSessionRow, AuthError> {
@@ -224,7 +213,7 @@ impl AuthService {
         self.check_org(org_id).await?;
         // The project claim is ignored: a moved session takes its agent along.
         let project = self
-            .sessions()?
+            .sessions
             .current_project(org_id, claims.session_id)
             .await?
             .ok_or(InvalidReason::SessionGone)?;

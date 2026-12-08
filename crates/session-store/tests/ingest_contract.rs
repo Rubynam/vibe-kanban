@@ -1,0 +1,921 @@
+//! Ingest over HTTP into the in-memory store (spec 02 CAP-1 and CAP-7).
+
+use std::{
+    io::Write,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, header},
+};
+use http_body_util::BodyExt;
+use secrecy::ExposeSecret;
+use serde_json::{Value, json};
+use session_store::{
+    adapters::in_memory::records::InMemoryRecordStore,
+    auth::{
+        AuthContext, AuthError, AuthService, Authenticator, Clock, ProjectScope, Resource,
+        jwt::JwtService, ports::SessionLocator, provider::ProviderRegistry, sst,
+    },
+    config::SessionStoreConfig,
+    domain::{NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
+    http, in_memory_auth,
+    ports::{KeywordLookup, RecordStore, SessionView},
+    services::ingest::Ingest,
+    state::AppState,
+};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ORG_A: Uuid = Uuid::from_u128(0xA);
+const ORG_B: Uuid = Uuid::from_u128(0xB);
+const S1: Uuid = Uuid::from_u128(0x51);
+const S2: Uuid = Uuid::from_u128(0x52);
+const T1: Uuid = Uuid::from_u128(0x71);
+const T2: Uuid = Uuid::from_u128(0x72);
+/// Local project ids.
+const LP1: Uuid = Uuid::from_u128(0x11);
+const LP2: Uuid = Uuid::from_u128(0x12);
+const EPOCH: Uuid = Uuid::from_u128(0xE1);
+/// Exists nowhere.
+const X: Uuid = Uuid::from_u128(0xFFFF);
+
+// --------------------------------------------------------------- events
+
+/// Minute `m` of a fixed hour.
+fn at(m: u32) -> String {
+    format!("2026-12-08T10:{m:02}:00Z")
+}
+
+fn project(local: Uuid, name: &str) -> Value {
+    json!({"kind": "project_upserted", "local_project_id": local, "name": name, "updated_at": at(0)})
+}
+
+fn session(id: Uuid, project: Option<Uuid>) -> Value {
+    json!({
+        "kind": "session_upserted", "session_id": id, "project_id": project, "name": "n",
+        "executor": "CLAUDE_CODE", "created_at": at(0), "updated_at": at(0),
+    })
+}
+
+fn turn(id: Uuid, session: Uuid, prompt: &str, minute: u32) -> Value {
+    json!({
+        "kind": "turn_upserted", "session_id": session, "turn_id": id,
+        "content_hash": sst::sha256_hex(prompt), "prompt": prompt, "summary": null,
+        "created_at": at(0), "updated_at": at(minute),
+    })
+}
+
+fn status(kind: &str, id: Uuid, seq: u64, status: &str) -> Value {
+    json!({
+        "kind": kind, "session_id": id, "stream_epoch": EPOCH, "seq": seq, "status": status,
+        "active_subagent": null, "at": at(seq as u32),
+    })
+}
+
+fn changed(id: Uuid, seq: u64, to: &str) -> Value {
+    status("status_changed", id, seq, to)
+}
+
+fn moved(id: Uuid, project: Option<Uuid>) -> Value {
+    json!({"kind": "session_moved", "session_id": id, "project_id": project})
+}
+
+fn deleted(id: Uuid) -> Value {
+    json!({"kind": "session_deleted", "session_id": id})
+}
+
+fn project_deleted(id: Uuid) -> Value {
+    json!({"kind": "project_deleted", "project_id": id})
+}
+
+fn with(mut event: Value, field: &str, value: Value) -> Value {
+    event[field] = value;
+    event
+}
+
+fn without(mut event: Value, field: &str) -> Value {
+    event.as_object_mut().unwrap().remove(field).unwrap();
+    event
+}
+
+// -------------------------------------------------------------- harness
+
+struct Server {
+    app: Router,
+    records: Arc<InMemoryRecordStore>,
+    auth: Arc<AuthService>,
+    /// Mints valid user tokens for nobody.
+    jwt: JwtService,
+    local_a: String,
+    local_b: String,
+    personal: String,
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: u16,
+    revision: Option<u64>,
+    body: Value,
+}
+
+impl Reply {
+    #[track_caller]
+    fn outcomes(&self) -> Vec<&str> {
+        assert_eq!(self.status, 200, "{self:?}");
+        assert_eq!(self.revision, self.body["revision"].as_u64(), "{self:?}");
+        let results = self.body["results"].as_array().unwrap().iter();
+        results.map(|r| r["outcome"].as_str().unwrap()).collect()
+    }
+
+    #[track_caller]
+    fn project_id(&self) -> Uuid {
+        self.body["results"][0]["project_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[track_caller]
+    fn assert_error(&self, status: u16, code: &str, index: Option<u64>) {
+        assert_eq!(self.status, status, "{self:?}");
+        assert_eq!(self.body["error"]["code"], code);
+        assert_eq!(self.body["error"]["index"].as_u64(), index, "{self:?}");
+    }
+}
+
+impl Server {
+    fn new() -> Self {
+        let [local_a, local_b, personal] =
+            std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
+        let token = |id: u128, org: Uuid, kind: &str, secret: &str| {
+            json!({
+                "id": Uuid::from_u128(id), "name": "t", "org_id": org, "kind": kind,
+                "sha256": sst::sha256_hex(secret), "all_projects": true,
+            })
+        };
+        let tenancy = json!({
+            "orgs": [{"id": ORG_A, "name": "A"}, {"id": ORG_B, "name": "B"}],
+            "tokens": [
+                token(1, ORG_A, "local_server", &local_a),
+                token(2, ORG_B, "local_server", &local_b),
+                token(3, ORG_A, "personal", &personal),
+            ],
+        });
+        let vars = [
+            ("SESSION_STORE_CONFIG", "unused".to_owned()),
+            ("SESSION_STORE_PUBLIC_URL", "http://localhost".to_owned()),
+            ("SESSION_STORE_JWT_SECRET", "A".repeat(44)),
+        ];
+        let cfg = SessionStoreConfig::from_vars(vars.map(|(k, v)| (k.to_owned(), v))).unwrap();
+        let records = Arc::new(InMemoryRecordStore::default());
+        let auth = in_memory_auth(
+            &cfg.auth,
+            &serde_json::from_value(tenancy).unwrap(),
+            ProviderRegistry::default(),
+            records.clone(),
+            Clock::system(),
+        );
+        let service = auth.service.clone();
+        let ingest = Arc::new(Ingest::new(records.clone()));
+        Self {
+            app: http::router(AppState::new(auth, ingest, cfg.max_bytes)),
+            records,
+            auth: service,
+            jwt: JwtService::new(&cfg.auth, Clock::system()),
+            local_a,
+            local_b,
+            personal,
+        }
+    }
+
+    async fn request(&self, method: &str, uri: &str, token: &str, body: Value) -> Reply {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let revision = res.headers().get("x-store-revision");
+        let revision = revision.map(|v| v.to_str().unwrap().parse().unwrap());
+        let status = res.status().as_u16();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Reply {
+            status,
+            revision,
+            body: serde_json::from_slice(&bytes).unwrap(),
+        }
+    }
+
+    async fn post(&self, org: Uuid, token: &str, body: Value) -> Reply {
+        let uri = format!("/v1/orgs/{org}/events");
+        self.request("POST", &uri, token, body).await
+    }
+
+    /// Sends `events` to org A as its local server.
+    async fn send(&self, events: impl Into<Vec<Value>>) -> Reply {
+        let body = json!({"events": events.into()});
+        self.post(ORG_A, &self.local_a, body).await
+    }
+
+    /// Like `send`, for events that must all be applied.
+    #[track_caller]
+    fn apply(&self, events: impl Into<Vec<Value>>) -> impl Future<Output = Reply> {
+        let events = events.into();
+        async move {
+            let reply = self.send(events).await;
+            assert!(
+                reply.outcomes().iter().all(|o| *o == "applied"),
+                "{reply:?}"
+            );
+            reply
+        }
+    }
+
+    async fn new_project(&self, local: Uuid) -> Uuid {
+        self.apply([project(local, "p")]).await.project_id()
+    }
+
+    async fn ready(&self) -> Value {
+        self.request("GET", "/readyz", "", Value::Null).await.body
+    }
+
+    async fn view(&self, id: Uuid) -> Arc<SessionView> {
+        self.find(id).await.expect("the session exists")
+    }
+
+    async fn find(&self, id: Uuid) -> Option<Arc<SessionView>> {
+        self.records.session(ORG_A, id).await.unwrap()
+    }
+
+    async fn lookup(&self, org: Uuid, text: &str) -> KeywordLookup {
+        let keys = query_keys(text);
+        self.records.lookup_keywords(org, &keys).await.unwrap()
+    }
+
+    /// The turns of org A that mention `word`.
+    async fn turns_with(&self, word: &str) -> Vec<Uuid> {
+        let found = self.lookup(ORG_A, word).await;
+        let chunks = found.keywords.iter().flat_map(|k| &k.chunks);
+        chunks.map(|c| c.turn_id).collect()
+    }
+
+    async fn mint(&self, session: Uuid) -> Reply {
+        let uri = format!("/v1/orgs/{ORG_A}/tokens/agent");
+        let body = json!({"session_id": session});
+        self.request("POST", &uri, &self.local_a, body).await
+    }
+
+    async fn agent(&self, token: &str) -> Result<AuthContext, AuthError> {
+        self.auth.authenticate(token, Resource::Mcp).await
+    }
+}
+
+// ------------------------------------------------------------- projects
+
+#[tokio::test]
+async fn the_store_owns_project_ids() {
+    let server = Server::new();
+    let id = server.new_project(LP1).await;
+    assert_ne!(id, LP1);
+    assert_eq!(id.get_version_num(), 7);
+
+    let again = server.send([project(LP1, "p")]).await;
+    assert_eq!(again.outcomes(), ["ignored"]);
+    assert_eq!(again.project_id(), id);
+
+    let renamed = with(project(LP1, "q"), "updated_at", json!(at(5)));
+    assert_eq!(server.apply([renamed]).await.project_id(), id);
+    let old = server.send([project(LP1, "p")]).await;
+    assert_eq!(old.outcomes(), ["ignored"]);
+
+    assert_ne!(server.new_project(LP2).await, id);
+    // A deleted project does not come back under its old id.
+    server.apply([project_deleted(id)]).await;
+    assert_ne!(server.new_project(LP1).await, id);
+}
+
+#[tokio::test]
+async fn sessions_without_a_task_go_to_the_unassigned_project() {
+    let server = Server::new();
+    server.apply([session(S1, None), session(S2, None)]).await;
+    let first = server.view(S1).await;
+    let project_id = first.record.payload.project_id;
+    assert_eq!(project_id.get_version_num(), 7);
+    assert_eq!(first.record.payload.status, SessionStatus::Todo);
+    assert_eq!(first.transitions.len(), 1);
+    assert_eq!(first.transitions[0].from, None);
+    assert_eq!(server.view(S2).await.record.payload.project_id, project_id);
+
+    server
+        .send([project_deleted(project_id)])
+        .await
+        .assert_error(400, "invalid_argument", Some(0));
+
+    // Each org has its own.
+    let body = json!({"events": [session(S1, None)]});
+    server.post(ORG_B, &server.local_b, body).await.outcomes();
+    let other = server.records.current_project(ORG_B, S1).await.unwrap();
+    assert_ne!(other, Some(project_id));
+}
+
+#[tokio::test]
+async fn an_upsert_updates_a_session_but_not_its_status() {
+    let server = Server::new();
+    let project = server.new_project(LP1).await;
+    let no_executor = with(session(S1, None), "executor", Value::Null);
+    server.apply([no_executor, changed(S1, 1, "pending")]).await;
+    assert_eq!(server.view(S1).await.record.payload.executor, "unknown");
+
+    let mut newer = with(session(S1, Some(project)), "updated_at", json!(at(9)));
+    newer["name"] = json!("renamed");
+    server.apply([newer.clone()]).await;
+    let view = server.view(S1).await;
+    assert_eq!(view.record.name.as_deref(), Some("renamed"));
+    assert_eq!(view.record.payload.executor, "CLAUDE_CODE");
+    assert_eq!(view.record.payload.project_id, project);
+    assert_eq!(view.record.payload.status, SessionStatus::Pending);
+    assert_eq!(view.record.payload.normalizer_version, NORMALIZER_VERSION);
+    assert_eq!(view.transitions.len(), 2);
+
+    let reply = server.send([newer, session(S1, None)]).await;
+    assert_eq!(reply.outcomes(), ["ignored", "ignored"]);
+}
+
+// --------------------------------------------------------------- status
+
+#[tokio::test]
+async fn status_follows_the_state_machine() {
+    let server = Server::new();
+    server
+        .apply([session(S1, None), changed(S1, 1, "pending")])
+        .await;
+    let sub = with(
+        changed(S1, 3, "running"),
+        "active_subagent",
+        json!("explorer"),
+    );
+    server.apply([changed(S1, 2, "running"), sub]).await;
+    let running = server.view(S1).await;
+    let payload = &running.record.payload;
+    assert_eq!(payload.active_subagent.as_deref(), Some("explorer"));
+    // A sub-agent change does not restart the time in status.
+    assert_eq!(
+        payload.status_since,
+        at(2).parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+    );
+    assert_eq!(running.transitions.len(), 4);
+    let last = running.transitions.last().unwrap();
+    assert_eq!(
+        last.at,
+        at(3).parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+    );
+    assert_eq!(last.kind, TransitionKind::Normal);
+
+    let idle = with(changed(S1, 4, "idle"), "active_subagent", json!("explorer"));
+    server.apply([idle]).await;
+    assert_eq!(server.view(S1).await.record.payload.active_subagent, None);
+}
+
+#[tokio::test]
+async fn an_illegal_transition_is_a_conflict() {
+    let server = Server::new();
+    server.apply([session(S1, None)]).await;
+    let reply = server.send([changed(S1, 1, "running")]).await;
+    reply.assert_error(409, "illegal_transition", Some(0));
+    assert_eq!(reply.revision, Some(1));
+    assert_eq!(
+        reply.body["error"]["message"],
+        "illegal status transition from todo to running"
+    );
+    let view = server.view(S1).await;
+    assert_eq!(view.record.payload.status, SessionStatus::Todo);
+    assert_eq!(view.transitions.len(), 1);
+    // The rejected event did not use up its `seq`: the resync may reuse it.
+    server
+        .apply([status("status_snapshot", S1, 1, "running")])
+        .await;
+}
+
+#[tokio::test]
+async fn seq_and_epoch_gate_status_events() {
+    let server = Server::new();
+    server
+        .apply([session(S1, None), changed(S1, 5, "pending")])
+        .await;
+    // Stale events are ignored even when they would be illegal.
+    let stale = [
+        changed(S1, 5, "pending"),
+        changed(S1, 4, "done"),
+        status("status_snapshot", S1, 5, "done"),
+    ];
+    let reply = server.send(stale).await;
+    assert_eq!(reply.outcomes(), ["ignored"; 3]);
+    assert_eq!(reply.revision, Some(1));
+    assert_eq!(server.view(S1).await.transitions.len(), 2);
+
+    // A recreated local database starts over.
+    let new_epoch = with(changed(S1, 1, "running"), "stream_epoch", json!(X));
+    server.apply([new_epoch]).await;
+    let repeated = with(changed(S1, 1, "running"), "stream_epoch", json!(X));
+    assert_eq!(server.send([repeated]).await.outcomes(), ["ignored"]);
+    // `seq` is per session, and does not gate turns.
+    server
+        .apply([
+            session(S2, None),
+            changed(S2, 1, "pending"),
+            turn(T1, S1, "x", 0),
+        ])
+        .await;
+}
+
+#[tokio::test]
+async fn a_snapshot_sets_any_status() {
+    let server = Server::new();
+    server
+        .apply([session(S1, None), changed(S1, 1, "done")])
+        .await;
+    server
+        .apply([status("status_snapshot", S1, 2, "running")])
+        .await;
+    let view = server.view(S1).await;
+    assert_eq!(view.record.payload.status, SessionStatus::Running);
+    let last = view.transitions.last().unwrap();
+    assert_eq!(last.kind, TransitionKind::Resync);
+    assert_eq!(last.from, Some(SessionStatus::Done));
+    assert_eq!(view.record.payload.status_since, last.at);
+}
+
+// ---------------------------------------------------------------- turns
+
+#[tokio::test]
+async fn turns_are_idempotent_and_the_last_write_wins() {
+    let server = Server::new();
+    let first = with(turn(T1, S1, "Tìm kiếm", 5), "summary", json!("đã xong"));
+    server.apply([session(S1, None), first.clone()]).await;
+    let stored = server.view(S1).await.turns[&T1].clone();
+    assert_eq!(stored.prompt().as_deref(), Some("Tìm kiếm"));
+    assert_eq!(stored.summary().as_deref(), Some("đã xong"));
+
+    // The same hash changes nothing, whatever else differs.
+    let repeated = with(first, "updated_at", json!(at(9)));
+    let older = turn(T1, S1, "older text", 4);
+    let reply = server.send([repeated, older]).await;
+    assert_eq!(reply.outcomes(), ["ignored", "ignored"]);
+    assert_eq!(reply.revision, Some(1));
+    assert!(Arc::ptr_eq(&stored, &server.view(S1).await.turns[&T1]));
+    // Found with and without diacritics, right after the response.
+    assert_eq!(server.turns_with("kiem").await, [T1]);
+    assert_eq!(server.turns_with("kiếm").await, [T1]);
+
+    server.apply([turn(T1, S1, "walrus", 6)]).await;
+    assert_eq!(server.turns_with("walrus").await, [T1]);
+    for gone in ["kiem", "xong", "older"] {
+        assert!(server.turns_with(gone).await.is_empty(), "{gone}");
+    }
+
+    server.apply([session(S2, None)]).await;
+    server
+        .send([turn(T1, S2, "other", 9)])
+        .await
+        .assert_error(400, "invalid_argument", Some(0));
+}
+
+#[tokio::test]
+async fn a_turn_may_change_twice_in_one_batch() {
+    let server = Server::new();
+    let long = "walrus ".repeat(1000);
+    server
+        .apply([
+            session(S1, None),
+            turn(T1, S1, "penguin", 1),
+            turn(T1, S1, &long, 2),
+        ])
+        .await;
+    assert!(server.turns_with("penguin").await.is_empty());
+    let found = server.lookup(ORG_A, "walrus").await;
+    let chunks = &found.keywords[0].chunks;
+    assert!(chunks.len() > 1);
+    assert_eq!(chunks.iter().map(|c| c.count).sum::<u32>(), 1000);
+    // A shorter version leaves no part behind.
+    server.apply([turn(T1, S1, "walrus", 3)]).await;
+    assert_eq!(server.turns_with("walrus").await, [T1]);
+    // A deleted turn may come back, even in another session.
+    server
+        .apply([session(S2, None), deleted(S1), turn(T1, S2, "walrus", 0)])
+        .await;
+    let found = server.lookup(ORG_A, "walrus").await;
+    assert_eq!(found.keywords[0].chunks[0].session_id, S2);
+    assert_eq!(found.sessions.len(), 1);
+}
+
+// ----------------------------------------------------- moves and deletes
+
+#[tokio::test]
+async fn a_deleted_session_leaves_nothing_behind() {
+    let server = Server::new();
+    server
+        .apply([
+            session(S1, None),
+            session(S2, None),
+            changed(S1, 1, "pending"),
+            turn(T1, S1, "walrus Tìm", 0),
+            turn(T2, S2, "walrus tim", 0),
+        ])
+        .await;
+    let aliases = |found: KeywordLookup| found.keywords[0].aliases.clone();
+    assert_eq!(aliases(server.lookup(ORG_A, "tim").await), ["tim", "tìm"]);
+
+    server.apply([deleted(S1)]).await;
+    assert!(server.find(S1).await.is_none());
+    // A shared keyword stays for the other session, without the alias.
+    let found = server.lookup(ORG_A, "tim").await;
+    assert_eq!(found.sessions.keys().collect::<Vec<_>>(), [&S2]);
+    assert_eq!(aliases(found), ["tim"]);
+    assert_eq!(server.turns_with("walrus").await, [T2]);
+
+    let again = server
+        .send([deleted(S1), deleted(X), project_deleted(X)])
+        .await;
+    assert_eq!(again.outcomes(), ["ignored"; 3]);
+    assert_eq!(again.revision, Some(2));
+
+    server.apply([deleted(S2)]).await;
+    assert!(server.lookup(ORG_A, "walrus tim").await.keywords.is_empty());
+    // Created again, a session does not get its history back.
+    server.apply([session(S1, None)]).await;
+    let view = server.view(S1).await;
+    assert_eq!((view.transitions.len(), view.turns.len()), (1, 0));
+    assert_eq!(view.record.position, None);
+}
+
+#[tokio::test]
+async fn deleting_a_project_deletes_its_sessions() {
+    let server = Server::new();
+    let p1 = server.new_project(LP1).await;
+    let p2 = server.new_project(LP2).await;
+    server
+        .apply([
+            session(S1, Some(p1)),
+            turn(T1, S1, "walrus", 0),
+            session(S2, Some(p1)),
+            turn(T2, S2, "penguin", 0),
+        ])
+        .await;
+    // S2 leaves the project earlier in the same batch, X joins it.
+    let events = [
+        moved(S2, Some(p2)),
+        session(X, Some(p1)),
+        project_deleted(p1),
+    ];
+    server.apply(events).await;
+    assert!(server.find(S1).await.is_none());
+    assert!(server.find(X).await.is_none());
+    assert!(server.turns_with("walrus").await.is_empty());
+    assert_eq!(server.turns_with("penguin").await, [T2]);
+    assert!(!server.records.projects_exist(ORG_A, &[p1]).await.unwrap());
+    assert!(server.records.projects_exist(ORG_A, &[p2]).await.unwrap());
+    assert!(!server.records.projects_exist(ORG_B, &[p2]).await.unwrap());
+    server
+        .send([session(S1, Some(p1))])
+        .await
+        .assert_error(404, "not_found", Some(0));
+}
+
+#[tokio::test]
+async fn agent_tokens_follow_their_session() {
+    let server = Server::new();
+    let p1 = server.new_project(LP1).await;
+    let p2 = server.new_project(LP2).await;
+    let unknown = server.mint(S1).await;
+    assert_eq!((unknown.status, unknown.revision), (404, Some(2)));
+
+    server.apply([session(S1, Some(p1))]).await;
+    let minted = server.mint(S1).await;
+    assert_eq!((minted.status, minted.revision), (201, Some(3)));
+    let token = minted.body["token"].as_str().unwrap();
+    let project = async || match server.agent(token).await.unwrap().projects {
+        ProjectScope::Only(ids) => ids.into_iter().collect::<Vec<_>>(),
+        ProjectScope::All => panic!("an agent token is bound to a project"),
+    };
+    assert_eq!(project().await, [p1]);
+
+    server.apply([moved(S1, Some(p2))]).await;
+    assert_eq!(project().await, [p2]);
+    assert_eq!(
+        server.send([moved(S1, Some(p2))]).await.outcomes(),
+        ["ignored"]
+    );
+    server.apply([moved(S1, None)]).await;
+    assert!(![p1, p2].contains(&project().await[0]));
+
+    server.apply([deleted(S1)]).await;
+    let gone = server.agent(token).await.unwrap_err();
+    assert_eq!(gone.to_string(), "invalid token: SessionGone");
+}
+
+// -------------------------------------------------------------- batches
+
+#[tokio::test]
+async fn a_bad_event_undoes_its_whole_batch() {
+    let server = Server::new();
+    server
+        .apply([session(S1, None), turn(T1, S1, "walrus", 0)])
+        .await;
+    let before = server.ready().await["memory_bytes"].clone();
+    let good = [
+        project(LP1, "p"),
+        session(S2, None),
+        turn(T2, S2, "penguin", 0),
+        turn(T1, S1, "penguin", 5),
+        deleted(S1),
+    ];
+    let cases = [
+        (changed(S2, 1, "running"), 409, "illegal_transition"),
+        (changed(S1, 1, "pending"), 404, "not_found"),
+        (status("status_snapshot", X, 1, "idle"), 404, "not_found"),
+        (turn(T1, X, "x", 0), 404, "not_found"),
+        (moved(X, None), 404, "not_found"),
+        (moved(S2, Some(X)), 404, "not_found"),
+        (session(X, Some(LP1)), 404, "not_found"),
+        (json!({"kind": "session_renamed"}), 400, "invalid_argument"),
+    ];
+    for (bad, code, name) in cases {
+        // Only the first bad event is reported, also when a later one cannot
+        // even be read.
+        let batch = [&good[..], &[bad.clone(), json!(7)]].concat();
+        let reply = server.send(batch).await;
+        reply.assert_error(code, name, Some(5));
+        assert_eq!(reply.revision, Some(1), "{bad}");
+        assert!(server.find(S2).await.is_none());
+        assert_eq!(server.turns_with("walrus").await, [T1]);
+        assert!(server.turns_with("penguin").await.is_empty());
+        assert_eq!(server.ready().await["memory_bytes"], before);
+    }
+    server.apply(good).await;
+}
+
+#[tokio::test]
+async fn malformed_events_are_rejected_without_quoting_them() {
+    let server = Server::new();
+    server.apply([session(S1, None)]).await;
+    let secret = "walrus-text";
+    let bad = [
+        // Nothing in an event can name an org.
+        with(session(S2, None), "org_id", json!(ORG_B)),
+        with(changed(S1, 1, "pending"), "org_id", json!(ORG_B)),
+        with(deleted(S1), "org_id", json!(ORG_B)),
+        without(session(S2, None), "project_id"),
+        without(moved(S1, None), "project_id"),
+        without(deleted(S1), "kind"),
+        with(changed(S1, 1, "pending"), "status", json!(secret)),
+        with(changed(S1, 1, "pending"), "seq", json!(-1)),
+        with(turn(T1, S1, secret, 0), "created_at", json!(secret)),
+        with(turn(T1, S1, secret, 0), "content_hash", json!(" ")),
+        project(LP1, " "),
+        with(deleted(S1), "session_id", json!("")),
+        json!(secret),
+    ];
+    for event in bad {
+        let reply = server.send([event.clone()]).await;
+        reply.assert_error(400, "invalid_argument", Some(0));
+        assert!(!reply.body.to_string().contains(secret), "{event}");
+    }
+    for body in [
+        json!({}),
+        json!([]),
+        json!({"events": {}}),
+        json!({"events": [], "org_id": ORG_B}),
+    ] {
+        let reply = server.post(ORG_A, &server.local_a, body).await;
+        reply.assert_error(400, "invalid_argument", None);
+        assert_eq!(reply.revision, Some(1));
+    }
+    assert!(server.find(S1).await.is_some());
+}
+
+// -------------------------------------------------------- orgs and scopes
+
+#[tokio::test]
+async fn only_the_orgs_local_server_may_write() {
+    let server = Server::new();
+    let body = json!({"events": [session(S1, None)]});
+    let cross_org = server.post(ORG_B, &server.local_a, body.clone()).await;
+    cross_org.assert_error(403, "forbidden_scope", None);
+    assert_eq!(cross_org.revision, None, "the other org's revision leaked");
+    let personal = server.post(ORG_A, &server.personal, body.clone()).await;
+    personal.assert_error(403, "forbidden_scope", None);
+    assert_eq!(personal.revision, Some(0));
+    let pair = server
+        .jwt
+        .user_pair(X, X, "github", X, chrono::Utc::now())
+        .unwrap();
+    for token in ["", "sst_unknown", pair.access_token.expose_secret()] {
+        let reply = server.post(ORG_A, token, body.clone()).await;
+        reply.assert_error(401, "unauthorized", None);
+        assert_eq!(reply.revision, None);
+    }
+    for org in [ORG_A, ORG_B] {
+        assert!(server.records.session(org, S1).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn orgs_do_not_share_anything() {
+    let server = Server::new();
+    server
+        .apply([session(S1, None), turn(T1, S1, "walrus", 0)])
+        .await;
+    assert!(server.lookup(ORG_B, "walrus").await.keywords.is_empty());
+    let post_b =
+        |events: Vec<Value>| server.post(ORG_B, &server.local_b, json!({"events": events}));
+    post_b(vec![turn(T1, S1, "x", 0)])
+        .await
+        .assert_error(404, "not_found", Some(0));
+    // The same ids in another org are another session.
+    let reply = post_b(vec![session(S1, None), turn(T1, S1, "penguin", 0)]).await;
+    assert_eq!(reply.outcomes(), ["applied", "applied"]);
+    assert_eq!(reply.revision, Some(1));
+    post_b(vec![deleted(S1)]).await.outcomes();
+    assert_eq!(server.turns_with("walrus").await, [T1]);
+    assert_eq!(server.records.revision(ORG_A).await.unwrap(), 1);
+}
+
+// ------------------------------------------------- revision and readiness
+
+#[tokio::test]
+async fn the_revision_counts_batches_that_changed_something() {
+    let server = Server::new();
+    assert_eq!(server.send([]).await.revision, Some(0));
+    let batch = [session(S1, None), session(S2, None)];
+    assert_eq!(server.send(batch.clone()).await.revision, Some(1));
+    assert_eq!(server.send(batch).await.revision, Some(1));
+    assert_eq!(server.send([deleted(S1)]).await.revision, Some(2));
+    assert_eq!(
+        server
+            .request("GET", "/readyz", "", Value::Null)
+            .await
+            .revision,
+        None
+    );
+}
+
+#[tokio::test]
+async fn readyz_reports_the_store() {
+    let server = Server::new();
+    let bytes = async || server.ready().await["memory_bytes"].as_u64().unwrap();
+    assert_eq!(bytes().await, 0);
+    let p1 = server.new_project(LP1).await;
+    let with_project = bytes().await;
+    assert!(with_project > 0);
+
+    let text = "walrus ".repeat(1000);
+    server
+        .apply([
+            session(S1, Some(p1)),
+            turn(T1, S1, &text, 0),
+            session(S2, None),
+            turn(T2, S2, "Tìm kiếm tim kiem", 0),
+            changed(S2, 1, "pending"),
+        ])
+        .await;
+    assert!(bytes().await > with_project + text.len() as u64);
+    server.apply([turn(T1, S1, "short", 1), deleted(S2)]).await;
+    assert!(bytes().await < text.len() as u64);
+    server.apply([deleted(S1)]).await;
+    assert_eq!(bytes().await, with_project);
+    server.apply([project_deleted(p1)]).await;
+    assert_eq!(bytes().await, 0);
+}
+
+#[tokio::test]
+async fn only_a_successful_backfill_request_is_seen() {
+    let server = Server::new();
+    server.apply([session(S1, None)]).await;
+    let backfill = |events: Value| {
+        let body = json!({"events": events, "backfill": true});
+        server.post(ORG_A, &server.local_a, body)
+    };
+    assert_eq!(backfill(json!([moved(X, None)])).await.status, 404);
+    assert_eq!(server.ready().await["backfill_seen"], false);
+    assert_eq!(backfill(json!([])).await.status, 200);
+    assert_eq!(server.ready().await["backfill_seen"], true);
+}
+
+// ---------------------------------------------------------- consistency
+
+/// Readers on other threads must never see records and index out of step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn readers_never_see_half_a_batch() {
+    let server = Server::new();
+    server
+        .apply([session(S2, None), turn(T2, S2, "walrus", 0)])
+        .await;
+    let done = Arc::new(AtomicBool::new(false));
+    let readers: Vec<_> = (0..3)
+        .map(|_| {
+            let (records, done) = (server.records.clone(), done.clone());
+            tokio::spawn(async move {
+                let keys = query_keys("walrus penguin");
+                let (mut last, mut seen) = (0, [false; 3]);
+                while !done.load(Ordering::Relaxed) {
+                    let found = records.lookup_keywords(ORG_A, &keys).await.unwrap();
+                    assert!(found.revision >= last);
+                    last = found.revision;
+                    let mut mentioned = 0;
+                    for hit in &found.keywords {
+                        for c in &hit.chunks {
+                            let turn = &found.sessions[&c.session_id].turns[&c.turn_id];
+                            let text = &turn.chunks()[c.part as usize].text;
+                            assert!(query_keys(text).contains(&hit.key));
+                            mentioned += usize::from(c.session_id == S1);
+                        }
+                    }
+                    // S1 has one of the two words, or does not exist.
+                    let exists = found.sessions.contains_key(&S1);
+                    assert_eq!(mentioned, usize::from(exists));
+                    let state = match found.sessions.get(&S1) {
+                        None => 0,
+                        Some(s) if s.turns[&T1].prompt().unwrap() == "walrus" => 1,
+                        Some(_) => 2,
+                    };
+                    // The batch that creates S1 makes revision 2, 5, 8, …
+                    assert_eq!(state as u64, (found.revision + 2) % 3);
+                    seen[state] = true;
+                    tokio::task::yield_now().await;
+                }
+                seen
+            })
+        })
+        .collect();
+    // Below the rate limit.
+    for _ in 0..300 {
+        server
+            .apply([session(S1, None), turn(T1, S1, "walrus", 1)])
+            .await;
+        server.apply([turn(T1, S1, "penguin", 2)]).await;
+        server.apply([deleted(S1)]).await;
+    }
+    done.store(true, Ordering::Relaxed);
+    for reader in readers {
+        assert_eq!(
+            reader.await.unwrap(),
+            [true; 3],
+            "the race was not exercised"
+        );
+    }
+}
+
+// ----------------------------------------------------------------- logs
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn logs_hold_no_session_text_and_no_token() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let filter = tracing_subscriber::EnvFilter::new("trace");
+    let subscriber = session_store::log_subscriber(move || writer.clone(), filter);
+    // Global, since the other tests race to register the same log statements.
+    // They only add to it.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let server = Server::new();
+    let secret = "walrus-text";
+    let named = with(session(S1, None), "name", json!(secret));
+    server
+        .apply([project(LP1, secret), named, turn(T1, S1, secret, 0)])
+        .await;
+    for bad in [
+        changed(S1, 1, "idle"),
+        with(turn(T1, S1, secret, 0), "kind", json!(secret)),
+        turn(T1, X, secret, 0),
+    ] {
+        assert!(server.send([bad]).await.status >= 400);
+    }
+    assert_eq!(server.mint(S1).await.status, 201);
+
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("events ingested"), "{logs}");
+    for forbidden in ["walrus", &server.local_a, &sst::sha256_hex(secret)] {
+        assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
+    }
+}

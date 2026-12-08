@@ -2,25 +2,35 @@
 //! `X-Store-Instance` header stamped on every response.
 
 pub mod auth_routes;
+pub mod events;
 pub mod health;
 pub mod json;
 pub mod rate_limit;
 
+use std::sync::Arc;
+
 use axum::{
     Router,
     body::Body,
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderName, HeaderValue, StatusCode, header},
-    middleware,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
 use tower::ServiceBuilder;
 use tower_http::{limit::RequestBodyLimitLayer, set_header::SetResponseHeaderLayer};
 
-use crate::{error::ApiError, state::AppState};
+use crate::{
+    auth::{AuthContext, Authenticator, require_org_auth},
+    error::ApiError,
+    http::rate_limit::limit_by_token,
+    state::AppState,
+};
 
 pub const STORE_INSTANCE_HEADER: HeaderName = HeaderName::from_static("x-store-instance");
+/// The revision of the path org, on the responses of its routes.
+pub const STORE_REVISION_HEADER: HeaderName = HeaderName::from_static("x-store-revision");
 
 /// Request bodies are capped at 1 MiB (spine Operational Envelope, Edge).
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -32,7 +42,10 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
-        .nest("/v1", auth_routes::router(&state))
+        .nest(
+            "/v1",
+            auth_routes::router(&state).merge(events::router(&state)),
+        )
         .fallback(not_found)
         .with_state(state)
         .layer(
@@ -47,6 +60,42 @@ pub fn router(state: AppState) -> Router {
                 .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
                 .layer(DefaultBodyLimit::max(MAX_BODY_BYTES)),
         )
+}
+
+/// Adds what every `/orgs/{org_id}/…` route needs: the rate limit, an
+/// [`AuthContext`] for the path org, and `X-Store-Revision`.
+fn org_routes(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
+    let auth: Arc<dyn Authenticator> = state.auth.service.clone();
+    routes
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            stamp_revision,
+        ))
+        .route_layer(middleware::from_fn_with_state(auth, require_org_auth))
+        .route_layer(middleware::from_fn_with_state(
+            state.rate_limits.clone(),
+            limit_by_token,
+        ))
+}
+
+fn revision_header(revision: u64) -> (HeaderName, HeaderValue) {
+    (STORE_REVISION_HEADER, revision.into())
+}
+
+/// Stamps the revision from before the handler ran, unless the handler set it.
+/// A client reloads data stamped too old, but would keep data stamped too new.
+async fn stamp_revision(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let Some(org_id) = req.extensions().get::<AuthContext>().map(|c| c.org_id) else {
+        return Err(ApiError::Internal("the route has no org auth".into()));
+    };
+    let (name, revision) = revision_header(state.ingest.revision(org_id).await?);
+    let mut res = next.run(req).await;
+    res.headers_mut().entry(name).or_insert(revision);
+    Ok(res)
 }
 
 async fn not_found() -> ApiError {

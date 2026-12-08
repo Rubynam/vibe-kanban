@@ -36,6 +36,9 @@ pub enum ApiError {
     Unauthorized(String),
     #[error("a required backend is unavailable, retry later")]
     Unavailable,
+    /// `error`, about one item of a batch. `index` counts from 0.
+    #[error("{error}")]
+    InBatch { index: usize, error: Box<ApiError> },
     /// The inner message is logged, never returned to the caller.
     #[error("internal error: {0}")]
     Internal(String),
@@ -54,6 +57,7 @@ impl ApiError {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::InBatch { error, .. } => error.status(),
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -70,13 +74,23 @@ impl ApiError {
             Self::NotFound(_) => "not_found",
             Self::Unauthorized(_) => "unauthorized",
             Self::Unavailable => "unavailable",
+            Self::InBatch { error, .. } => error.code(),
             Self::Internal(_) => "internal",
+        }
+    }
+
+    fn field(&self) -> Option<&'static str> {
+        match self {
+            Self::InvalidArgument { field, .. } => *field,
+            Self::InBatch { error, .. } => error.field(),
+            _ => None,
         }
     }
 
     fn public_message(&self) -> String {
         match self {
             Self::Internal(_) => "internal server error".to_string(),
+            Self::InBatch { error, .. } => error.public_message(),
             other => other.to_string(),
         }
     }
@@ -93,6 +107,8 @@ struct EnvelopeBody<'a> {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     field: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<usize>,
 }
 
 impl IntoResponse for ApiError {
@@ -104,8 +120,9 @@ impl IntoResponse for ApiError {
             error: EnvelopeBody {
                 code: self.code(),
                 message: self.public_message(),
-                field: match self {
-                    Self::InvalidArgument { field, .. } => field,
+                field: self.field(),
+                index: match self {
+                    Self::InBatch { index, .. } => Some(index),
                     _ => None,
                 },
             },

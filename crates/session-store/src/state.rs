@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::{
     auth::{AuthService, OAuthHandoffService},
     http::rate_limit::RateLimits,
+    services::ingest::Ingest,
 };
 
 /// The auth services, wired to one set of adapters.
@@ -23,16 +24,18 @@ pub struct AppState {
     pub store_instance_id: Uuid,
     pub max_bytes: u64,
     pub auth: Auth,
+    pub ingest: Arc<Ingest>,
     pub rate_limits: RateLimits,
 }
 
 impl AppState {
     /// Mints a fresh `store_instance_id`. Call exactly once per process.
-    pub fn new(auth: Auth, max_bytes: u64) -> Self {
+    pub fn new(auth: Auth, ingest: Arc<Ingest>, max_bytes: u64) -> Self {
         Self {
             store_instance_id: Uuid::new_v4(),
             max_bytes,
             auth,
+            ingest,
             rate_limits: RateLimits::default(),
         }
     }

@@ -23,8 +23,7 @@ use session_store::{
     },
     config::{ProviderCredentials, SessionStoreConfig},
     config_file::TenancyConfig,
-    http, in_memory_auth,
-    state::AppState,
+    http, in_memory_state,
 };
 use tokio::net::TcpListener;
 use url::Url;
@@ -275,9 +274,8 @@ async fn start_server() -> String {
 
     let mut providers = ProviderRegistry::default();
     providers.register(github().await);
-    let auth = in_memory_auth(&cfg.auth, &tenancy, providers, None, Clock::system());
-    let app = http::router(AppState::new(auth, cfg.max_bytes))
-        .into_make_service_with_connect_info::<SocketAddr>();
+    let state = in_memory_state(&cfg, &tenancy, providers, Clock::system());
+    let app = http::router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await });
     base_url
 }

@@ -2,6 +2,7 @@
 
 pub mod chunk;
 pub mod duration;
+pub mod keyword;
 pub mod normalizer;
 pub mod payload;
 pub mod snippet;
@@ -9,6 +10,7 @@ pub mod status;
 
 pub use chunk::{CHUNK_CHAR_BUDGET, Chunk, chunk_id, chunk_turn};
 pub use duration::DurationBucket;
+pub use keyword::{Mention, mentions};
 pub use normalizer::{NORMALIZER_VERSION, Term, TermKind, normalize, query_keys};
 pub use payload::{Payload, PayloadKind};
 pub use snippet::{SNIPPET_LEAD, SNIPPET_MAX, SnippetPolicy, snippet};

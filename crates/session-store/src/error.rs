@@ -29,6 +29,8 @@ pub enum ApiError {
     NotFound(String),
     #[error("{0}")]
     Unauthorized(String),
+    #[error("a required backend is unavailable, retry later")]
+    Unavailable,
     /// The inner message is logged, never returned to the caller.
     #[error("internal error: {0}")]
     Internal(String),
@@ -45,6 +47,7 @@ impl ApiError {
             Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -59,6 +62,7 @@ impl ApiError {
             Self::StorageFull => "storage_full",
             Self::NotFound(_) => "not_found",
             Self::Unauthorized(_) => "unauthorized",
+            Self::Unavailable => "unavailable",
             Self::Internal(_) => "internal",
         }
     }
@@ -120,6 +124,7 @@ mod tests {
             (ApiError::StorageFull, 507, "storage_full"),
             (ApiError::NotFound("x".into()), 404, "not_found"),
             (ApiError::Unauthorized("x".into()), 401, "unauthorized"),
+            (ApiError::Unavailable, 503, "unavailable"),
             (ApiError::Internal("x".into()), 500, "internal"),
         ];
         for (err, status, code) in cases {

@@ -1,0 +1,318 @@
+{
+  "$comment": "Normative tool catalog for session-store /mcp (spec 03, AD-17). tools/list MUST return exactly these four tools with these name, title, description, inputSchema, outputSchema and annotations (snapshot test CT-T-01). JSON Schema dialect 2020-12. String lengths are counted in Unicode code points, which is how JSON Schema maxLength counts them.",
+  "specVersion": "spec-03 / 2026-11-28",
+  "protocolVersion": "2026-07-28",
+  "tools": [
+    {
+      "name": "search_sessions",
+      "title": "Search past coding sessions",
+      "description": "Search earlier coding-agent sessions you are allowed to see, by meaning and keywords (Vietnamese or English). Use it before starting work, to find how a similar problem was handled, which sessions failed on it, or who is working on it now. Returns at most 20 ranked sessions with short snippets (≤300 characters). Narrow it with status (todo, pending, running, idle, failed, done) or project_id. Organization and project access come from your token; you cannot widen them with arguments. Pass next_cursor back as cursor for more results.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "Free text, any language. Must contain at least one non-whitespace character."
+          },
+          "status": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "description": "Keep only sessions whose live status is one of these. Omit for all statuses."
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Restrict to one project. Must be inside your token's project scope."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 10,
+            "description": "Results per page, 1 to 20."
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "next_cursor from a previous call with the same query and filters."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "next_cursor"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "project_id", "name", "status", "executor", "active_subagent", "status_since", "duration_bucket", "score", "matched_keywords", "snippet"],
+              "properties": {
+                "session_id": { "type": "string", "format": "uuid" },
+                "project_id": { "type": "string", "format": "uuid" },
+                "name": { "type": ["string", "null"], "maxLength": 300 },
+                "status": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+                "executor": { "type": "string" },
+                "active_subagent": { "type": ["string", "null"] },
+                "status_since": { "type": "string", "format": "date-time" },
+                "duration_bucket": { "type": "string", "enum": ["<1m", "1-5m", "5-15m", "15-60m", "1-4h", ">4h"] },
+                "score": { "type": "number", "description": "Fused RRF score. Only the order is meaningful." },
+                "matched_keywords": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 64 } },
+                "snippet": { "type": "string", "maxLength": 300 }
+              }
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        }
+      }
+    },
+    {
+      "name": "related_sessions",
+      "title": "Find sessions like this one",
+      "description": "Find sessions similar to a given session: same kind of task, same errors, shared keywords. Without session_id it uses the session you were launched for, so call it with no arguments to ask 'what else looks like my current task?'. The source session itself is never returned. Returns at most 20 sessions with short snippets (≤300 characters). Access comes from your token; you cannot widen it with arguments.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Source session. Defaults to your token's session. Required if your token has none (personal API token)."
+          },
+          "status": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "description": "Keep only related sessions whose live status is one of these."
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Restrict related sessions to one project inside your token scope."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 10,
+            "description": "Number of related sessions, 1 to 20."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_session_id", "items"],
+        "properties": {
+          "source_session_id": { "type": "string", "format": "uuid" },
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "project_id", "name", "status", "executor", "active_subagent", "status_since", "duration_bucket", "score", "matched_keywords", "snippet"],
+              "properties": {
+                "session_id": { "type": "string", "format": "uuid" },
+                "project_id": { "type": "string", "format": "uuid" },
+                "name": { "type": ["string", "null"], "maxLength": 300 },
+                "status": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+                "executor": { "type": "string" },
+                "active_subagent": { "type": ["string", "null"] },
+                "status_since": { "type": "string", "format": "date-time" },
+                "duration_bucket": { "type": "string", "enum": ["<1m", "1-5m", "5-15m", "15-60m", "1-4h", ">4h"] },
+                "score": { "type": "number", "description": "Fused similarity score. Only the order is meaningful." },
+                "matched_keywords": { "type": "array", "maxItems": 10, "items": { "type": "string", "maxLength": 64 }, "description": "Keywords shared with the source session." },
+                "snippet": { "type": "string", "maxLength": 300 }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "get_session",
+      "title": "Read one session",
+      "description": "Read one session you are allowed to see: live status, executor, active sub-agent, time in status, its last 10 status changes, and its turns as short prompt and summary snippets (≤300 characters each), newest first. Use the session_id from search_sessions, related_sessions or list_sessions. Pass turns_next_cursor back as turns_cursor for older turns.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session_id"],
+        "properties": {
+          "session_id": { "type": "string", "format": "uuid" },
+          "turns_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5,
+            "description": "Turns per page, 1 to 20."
+          },
+          "turns_cursor": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "turns_next_cursor from a previous get_session call for the same session."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "transitions", "turns", "turns_next_cursor"],
+        "properties": {
+          "session": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["session_id", "project_id", "project_name", "name", "status", "executor", "active_subagent", "status_since", "duration_bucket", "created_at", "updated_at", "last_summary"],
+            "properties": {
+              "session_id": { "type": "string", "format": "uuid" },
+              "project_id": { "type": "string", "format": "uuid" },
+              "project_name": { "type": "string", "maxLength": 300 },
+              "name": { "type": ["string", "null"], "maxLength": 300 },
+              "status": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+              "executor": { "type": "string" },
+              "active_subagent": { "type": ["string", "null"] },
+              "status_since": { "type": "string", "format": "date-time" },
+              "duration_bucket": { "type": "string", "enum": ["<1m", "1-5m", "5-15m", "15-60m", "1-4h", ">4h"] },
+              "created_at": { "type": "string", "format": "date-time" },
+              "updated_at": { "type": "string", "format": "date-time" },
+              "last_summary": { "type": ["string", "null"], "maxLength": 300 }
+            }
+          },
+          "transitions": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Newest first.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from", "to", "at", "reason"],
+              "properties": {
+                "from": { "type": ["string", "null"], "enum": ["todo", "pending", "running", "idle", "failed", "done", null] },
+                "to": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+                "at": { "type": "string", "format": "date-time", "description": "Local event time (AD-6)." },
+                "reason": { "type": "string", "enum": ["event", "resync"] }
+              }
+            }
+          },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "description": "Newest first.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["turn_id", "created_at", "prompt_snippet", "summary_snippet"],
+              "properties": {
+                "turn_id": { "type": "string", "format": "uuid" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "prompt_snippet": { "type": ["string", "null"], "maxLength": 300 },
+                "summary_snippet": { "type": ["string", "null"], "maxLength": 300 }
+              }
+            }
+          },
+          "turns_next_cursor": { "type": ["string", "null"] }
+        }
+      }
+    },
+    {
+      "name": "list_sessions",
+      "title": "List sessions",
+      "description": "List sessions you are allowed to see, most recent status change first. Filter by status (todo, pending, running, idle, failed, done) or project_id, for example status=[\"running\"] to see what other agents are doing right now. Returns at most 20 per page; pass next_cursor back as cursor for the next page. Access comes from your token; you cannot widen it with arguments.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "array",
+            "items": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "description": "Keep only sessions whose live status is one of these."
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Restrict to one project inside your token scope."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 10,
+            "description": "Sessions per page, 1 to 20."
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "next_cursor from a previous call with the same filters."
+          }
+        }
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "next_cursor"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "project_id", "name", "status", "executor", "active_subagent", "status_since", "duration_bucket", "last_summary"],
+              "properties": {
+                "session_id": { "type": "string", "format": "uuid" },
+                "project_id": { "type": "string", "format": "uuid" },
+                "name": { "type": ["string", "null"], "maxLength": 300 },
+                "status": { "type": "string", "enum": ["todo", "pending", "running", "idle", "failed", "done"] },
+                "executor": { "type": "string" },
+                "active_subagent": { "type": ["string", "null"] },
+                "status_since": { "type": "string", "format": "date-time" },
+                "duration_bucket": { "type": "string", "enum": ["<1m", "1-5m", "5-15m", "15-60m", "1-4h", ">4h"] },
+                "last_summary": { "type": ["string", "null"], "maxLength": 300 }
+              }
+            }
+          },
+          "next_cursor": { "type": ["string", "null"] }
+        }
+      }
+    }
+  ]
+}

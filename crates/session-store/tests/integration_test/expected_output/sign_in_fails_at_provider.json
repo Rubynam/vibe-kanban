@@ -1,0 +1,87 @@
+[
+  {
+    "step": "denied: init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "denied: start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "denied: callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "error": "access_denied"
+      }
+    }
+  },
+  {
+    "step": "bad code: init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "bad code: start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "bad code: callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "error": "provider_error"
+      }
+    }
+  },
+  {
+    "step": "bad code: redeem",
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Bearer realm=\"session-store\", error=\"invalid_token\", error_description=\"handoff_invalid\""
+    },
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "the sign-in is not valid or no longer open"
+      }
+    }
+  }
+]

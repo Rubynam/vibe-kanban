@@ -1,0 +1,96 @@
+[
+  {
+    "step": "unknown provider",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "unknown sign-in provider"
+      }
+    }
+  },
+  {
+    "step": "foreign return_to",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "return_to must be a loopback http URL or the configured web UI origin",
+        "field": "return_to"
+      }
+    }
+  },
+  {
+    "step": "bad challenge",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "app_challenge must be a hex SHA-256",
+        "field": "app_challenge"
+      }
+    }
+  },
+  {
+    "step": "unknown field",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "the request body is not the JSON object this endpoint expects"
+      }
+    }
+  },
+  {
+    "step": "no body",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "the request body is not the JSON object this endpoint expects"
+      }
+    }
+  },
+  {
+    "step": "start without an id",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "handoff_id must be a UUID",
+        "field": "handoff_id"
+      }
+    }
+  },
+  {
+    "step": "start of an unknown sign-in",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "unknown sign-in attempt"
+      }
+    }
+  },
+  {
+    "step": "callback without a state",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "state is required",
+        "field": "state"
+      }
+    }
+  },
+  {
+    "step": "callback with an unknown state",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "unknown sign-in attempt"
+      }
+    }
+  }
+]

@@ -1,0 +1,41 @@
+# The tenancy config the integration tests start the server with.
+# A test user's GitHub id is also the OAuth `code` that signs them in.
+
+[[orgs]]
+id = "00000000-0000-4000-8000-00000000000a"
+name = "Org A"
+
+[[orgs]]
+id = "00000000-0000-4000-8000-00000000000b"
+name = "Org B"
+
+[[roles]]
+name = "viewer"
+scopes = ["sessions:read"]
+
+[[members]]
+org_id = "00000000-0000-4000-8000-00000000000a"
+provider = "github"
+provider_user_id = "100"
+role = "admin"
+
+[[members]]
+org_id = "00000000-0000-4000-8000-00000000000a"
+provider = "github"
+provider_user_id = "101"
+role = "viewer"
+
+[[members]]
+org_id = "00000000-0000-4000-8000-00000000000b"
+provider = "github"
+provider_user_id = "101"
+role = "member"
+
+# The public dev token of session-store.example.toml: sst_dev_local_server_token
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a1"
+name = "local server"
+org_id = "00000000-0000-4000-8000-00000000000a"
+kind = "local_server"
+sha256 = "5a1e4fa273657d9b29ecdf986b0acfbdd2895ece08d5f6f255c2afee3903a224"
+all_projects = true

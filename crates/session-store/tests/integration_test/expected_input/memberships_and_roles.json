@@ -1,0 +1,102 @@
+[
+  {
+    "step": "member of two orgs: init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "member of two orgs: start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "member of two orgs: callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&code=101",
+    "save": {
+      "app_code": "/redirect/query/app_code"
+    }
+  },
+  {
+    "step": "member of two orgs: redeem",
+    "method": "POST",
+    "url": "/v1/oauth/web/redeem",
+    "body": {
+      "handoff_id": "{{handoff_id}}",
+      "app_code": "{{app_code}}",
+      "app_verifier": "integration-test-verifier"
+    },
+    "save": {
+      "access": "/body/access_token",
+      "refresh": "/body/refresh_token"
+    }
+  },
+  {
+    "step": "member of two orgs: me",
+    "method": "GET",
+    "url": "/v1/me",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "member of none: init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "member of none: start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "member of none: callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&code=102",
+    "save": {
+      "app_code": "/redirect/query/app_code"
+    }
+  },
+  {
+    "step": "member of none: redeem",
+    "method": "POST",
+    "url": "/v1/oauth/web/redeem",
+    "body": {
+      "handoff_id": "{{handoff_id}}",
+      "app_code": "{{app_code}}",
+      "app_verifier": "integration-test-verifier"
+    },
+    "save": {
+      "access": "/body/access_token",
+      "refresh": "/body/refresh_token"
+    }
+  },
+  {
+    "step": "member of none: me",
+    "method": "GET",
+    "url": "/v1/me",
+    "bearer": "{{access}}"
+  }
+]

@@ -1,0 +1,125 @@
+[
+  {
+    "step": "methods",
+    "status": 200,
+    "body": {
+      "providers": [
+        "github"
+      ]
+    }
+  },
+  {
+    "step": "init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "handoff_id": "{{handoff_id}}",
+        "app_code": "<string>"
+      }
+    }
+  },
+  {
+    "step": "redeem",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>",
+      "user_id": "3a52b7f2-eecc-595a-a2a1-35701a58fe71",
+      "email": "user-100@example.com"
+    }
+  },
+  {
+    "step": "me",
+    "status": 200,
+    "body": {
+      "user": {
+        "id": "3a52b7f2-eecc-595a-a2a1-35701a58fe71",
+        "email": "user-100@example.com",
+        "username": "user-100"
+      },
+      "memberships": [
+        {
+          "org_id": "00000000-0000-4000-8000-00000000000a",
+          "org_name": "Org A",
+          "role": "admin"
+        }
+      ]
+    }
+  },
+  {
+    "step": "refresh",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>"
+    }
+  },
+  {
+    "step": "me after refresh",
+    "status": 200,
+    "body": {
+      "user": {
+        "id": "3a52b7f2-eecc-595a-a2a1-35701a58fe71",
+        "email": "user-100@example.com",
+        "username": "user-100"
+      },
+      "memberships": [
+        {
+          "org_id": "00000000-0000-4000-8000-00000000000a",
+          "org_name": "Org A",
+          "role": "admin"
+        }
+      ]
+    }
+  },
+  {
+    "step": "logout",
+    "status": 204
+  },
+  {
+    "step": "me after logout",
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Bearer realm=\"session-store\", error=\"invalid_token\", error_description=\"revoked\""
+    },
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "the bearer token is not valid"
+      }
+    }
+  }
+]

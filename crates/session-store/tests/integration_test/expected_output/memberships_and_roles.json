@@ -1,0 +1,137 @@
+[
+  {
+    "step": "member of two orgs: init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "member of two orgs: start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "member of two orgs: callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "handoff_id": "{{handoff_id}}",
+        "app_code": "<string>"
+      }
+    }
+  },
+  {
+    "step": "member of two orgs: redeem",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>",
+      "user_id": "a9848104-28e0-5d10-b5dd-5adacc47c08a",
+      "email": "user-101@example.com"
+    }
+  },
+  {
+    "step": "member of two orgs: me",
+    "status": 200,
+    "body": {
+      "user": {
+        "id": "a9848104-28e0-5d10-b5dd-5adacc47c08a",
+        "email": "user-101@example.com",
+        "username": "user-101"
+      },
+      "memberships": [
+        {
+          "org_id": "00000000-0000-4000-8000-00000000000a",
+          "org_name": "Org A",
+          "role": "viewer"
+        },
+        {
+          "org_id": "00000000-0000-4000-8000-00000000000b",
+          "org_name": "Org B",
+          "role": "member"
+        }
+      ]
+    }
+  },
+  {
+    "step": "member of none: init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "member of none: start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "member of none: callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "handoff_id": "{{handoff_id}}",
+        "app_code": "<string>"
+      }
+    }
+  },
+  {
+    "step": "member of none: redeem",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>",
+      "user_id": "83a71d0a-a7e5-5ba4-a047-a0151ebc5446",
+      "email": "user-102@example.com"
+    }
+  },
+  {
+    "step": "member of none: me",
+    "status": 200,
+    "body": {
+      "user": {
+        "id": "83a71d0a-a7e5-5ba4-a047-a0151ebc5446",
+        "email": "user-102@example.com",
+        "username": "user-102"
+      },
+      "memberships": []
+    }
+  }
+]

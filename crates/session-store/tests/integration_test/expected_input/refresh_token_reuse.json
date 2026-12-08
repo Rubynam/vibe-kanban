@@ -1,0 +1,99 @@
+[
+  {
+    "step": "init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&code=100",
+    "save": {
+      "app_code": "/redirect/query/app_code"
+    }
+  },
+  {
+    "step": "redeem",
+    "method": "POST",
+    "url": "/v1/oauth/web/redeem",
+    "body": {
+      "handoff_id": "{{handoff_id}}",
+      "app_code": "{{app_code}}",
+      "app_verifier": "integration-test-verifier"
+    },
+    "save": {
+      "access": "/body/access_token",
+      "refresh": "/body/refresh_token"
+    }
+  },
+  {
+    "step": "refresh",
+    "method": "POST",
+    "url": "/v1/tokens/refresh",
+    "body": {
+      "refresh_token": "{{refresh}}"
+    },
+    "save": {
+      "refresh2": "/body/refresh_token"
+    }
+  },
+  {
+    "step": "retry at once returns the current pair",
+    "method": "POST",
+    "url": "/v1/tokens/refresh",
+    "body": {
+      "refresh_token": "{{refresh}}"
+    }
+  },
+  {
+    "step": "refresh again",
+    "method": "POST",
+    "url": "/v1/tokens/refresh",
+    "body": {
+      "refresh_token": "{{refresh2}}"
+    },
+    "save": {
+      "access3": "/body/access_token",
+      "refresh3": "/body/refresh_token"
+    }
+  },
+  {
+    "step": "reuse the first token",
+    "method": "POST",
+    "url": "/v1/tokens/refresh",
+    "body": {
+      "refresh_token": "{{refresh}}"
+    }
+  },
+  {
+    "step": "the newest token is revoked too",
+    "method": "POST",
+    "url": "/v1/tokens/refresh",
+    "body": {
+      "refresh_token": "{{refresh3}}"
+    }
+  },
+  {
+    "step": "and so is the access token",
+    "method": "GET",
+    "url": "/v1/me",
+    "bearer": "{{access3}}"
+  }
+]

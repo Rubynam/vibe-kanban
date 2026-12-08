@@ -1,0 +1,36 @@
+[
+  {
+    "step": "healthz",
+    "status": 200,
+    "body": {
+      "status": "ok"
+    }
+  },
+  {
+    "step": "readyz",
+    "status": 200,
+    "headers": {
+      "x-store-instance": "<uuid>"
+    },
+    "body": {
+      "status": "ok",
+      "store_instance_id": "<uuid>",
+      "memory_bytes": 0,
+      "max_bytes": 1048576,
+      "backfill_seen": false
+    }
+  },
+  {
+    "step": "unknown route",
+    "status": 404,
+    "headers": {
+      "x-store-instance": "<uuid>"
+    },
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "no route matches this path"
+      }
+    }
+  }
+]

@@ -5,14 +5,16 @@
 //! string. Hashes are never logged: `TokenConfig`'s `Debug` redacts them.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     fmt,
     path::{Path, PathBuf},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::auth::{Role, Scope};
 
 #[derive(Debug, Error)]
 pub enum ConfigFileError {
@@ -30,6 +32,14 @@ pub enum ConfigFileError {
     UnknownOrg { entry: String, org_id: Uuid },
     #[error("{entry}: duplicate member of org {org_id}")]
     DuplicateMember { entry: String, org_id: Uuid },
+    #[error("{entry}: role name must not be blank or have spaces around it")]
+    InvalidRoleName { entry: String },
+    #[error("{entry}: duplicate role name")]
+    DuplicateRole { entry: String },
+    #[error("{entry}: scope {scope} is for machine tokens, not for users")]
+    MachineScope { entry: String, scope: &'static str },
+    #[error("{entry}: references unknown role {role:?}")]
+    UnknownRole { entry: String, role: String },
     #[error("{entry}: duplicate token id {token_id}")]
     DuplicateToken { entry: String, token_id: Uuid },
     #[error("{entry}: sha256 must be exactly 64 hex characters")]
@@ -38,13 +48,6 @@ pub enum ConfigFileError {
     DuplicateHash { entry: String, other: String },
     #[error("{entry}: personal token needs all_projects = true or a non-empty project_ids")]
     PersonalTokenWithoutScope { entry: String },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemberRole {
-    Admin,
-    Member,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -61,13 +64,31 @@ pub struct OrgConfig {
     pub name: String,
 }
 
+/// Adds a role, or replaces the built-in one of the same name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleConfig {
+    pub name: String,
+    #[serde(deserialize_with = "wire_scopes")]
+    pub scopes: BTreeSet<Scope>,
+}
+
+/// Reads scopes in their wire form, such as `sessions:read`.
+fn wire_scopes<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeSet<Scope>, D::Error> {
+    Vec::<String>::deserialize(d)?
+        .iter()
+        .map(|s| s.parse().map_err(D::Error::custom))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemberConfig {
     pub org_id: Uuid,
     pub provider: String,
     pub provider_user_id: String,
-    pub role: MemberRole,
+    /// The name of a `[[roles]]` entry or of a built-in role.
+    pub role: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -105,6 +126,8 @@ pub struct TenancyConfig {
     #[serde(default)]
     pub orgs: Vec<OrgConfig>,
     #[serde(default)]
+    pub roles: Vec<RoleConfig>,
+    #[serde(default)]
     pub members: Vec<MemberConfig>,
     #[serde(default)]
     pub tokens: Vec<TokenConfig>,
@@ -140,6 +163,17 @@ impl TenancyConfig {
         Ok(cfg)
     }
 
+    /// The role called `name`: the configured one, else the built-in one.
+    pub fn role(&self, name: &str) -> Option<Role> {
+        match self.roles.iter().find(|r| r.name == name) {
+            Some(r) => Some(Role {
+                name: r.name.clone(),
+                scopes: r.scopes.clone(),
+            }),
+            None => Role::builtin(name),
+        }
+    }
+
     fn validate(&mut self) -> Result<(), ConfigFileError> {
         let mut org_ids = HashSet::new();
         for (i, org) in self.orgs.iter().enumerate() {
@@ -147,6 +181,23 @@ impl TenancyConfig {
                 return Err(ConfigFileError::DuplicateOrg {
                     entry: format!("orgs[{i}] ({:?})", org.name),
                     org_id: org.id,
+                });
+            }
+        }
+
+        let mut role_names = HashSet::new();
+        for (i, role) in self.roles.iter().enumerate() {
+            let entry = format!("roles[{i}] ({:?})", role.name);
+            if role.name.is_empty() || role.name.trim() != role.name {
+                return Err(ConfigFileError::InvalidRoleName { entry });
+            }
+            if !role_names.insert(role.name.as_str()) {
+                return Err(ConfigFileError::DuplicateRole { entry });
+            }
+            if let Some(scope) = role.scopes.iter().find(|s| !s.allowed_for_users()) {
+                return Err(ConfigFileError::MachineScope {
+                    entry,
+                    scope: scope.as_str(),
                 });
             }
         }
@@ -161,6 +212,12 @@ impl TenancyConfig {
                 return Err(ConfigFileError::UnknownOrg {
                     entry,
                     org_id: m.org_id,
+                });
+            }
+            if self.role(&m.role).is_none() {
+                return Err(ConfigFileError::UnknownRole {
+                    entry,
+                    role: m.role.clone(),
                 });
             }
             if !members.insert((m.org_id, m.provider.as_str(), m.provider_user_id.as_str())) {
@@ -274,7 +331,7 @@ role = "admin"
         );
         let cfg = parse(&raw).unwrap();
         assert_eq!(cfg.orgs.len(), 2);
-        assert_eq!(cfg.members[0].role, MemberRole::Admin);
+        assert_eq!(cfg.members[0].role, "admin");
         assert_eq!(cfg.tokens[0].kind, TokenKind::LocalServer);
         // Hashes are normalized to lowercase.
         assert_eq!(cfg.tokens[0].sha256, HASH);
@@ -441,9 +498,77 @@ role = "admin"
             "{}\n[[members]]\norg_id = \"{ORG_A}\"\nprovider = \"github\"\nprovider_user_id = \"7\"\nrole = \"owner\"\n",
             orgs()
         );
-        assert!(matches!(
-            parse(&raw).unwrap_err(),
-            ConfigFileError::Parse { .. }
-        ));
+        let err = parse(&raw).unwrap_err();
+        assert!(matches!(err, ConfigFileError::UnknownRole { .. }));
+        let msg = err.to_string();
+        assert!(msg.contains("members[0]") && msg.contains("owner"), "{msg}");
+    }
+
+    fn role(name: &str, scopes: &str) -> String {
+        format!("\n[[roles]]\nname = \"{name}\"\nscopes = [{scopes}]\n")
+    }
+
+    #[test]
+    fn builtin_roles_need_no_config() {
+        let cfg = parse(&orgs()).unwrap();
+        assert_eq!(
+            cfg.role("admin").unwrap().scopes,
+            BTreeSet::from([
+                Scope::SessionsRead,
+                Scope::TokensManage,
+                Scope::AdminReindex
+            ])
+        );
+        assert_eq!(
+            cfg.role("member").unwrap().scopes,
+            BTreeSet::from([Scope::SessionsRead, Scope::TokensManage])
+        );
+        assert_eq!(cfg.role("viewer"), None);
+    }
+
+    #[test]
+    fn configured_roles_add_to_and_replace_builtin_ones() {
+        let raw = format!(
+            "{}{}{}\n[[members]]\norg_id = \"{ORG_A}\"\nprovider = \"github\"\nprovider_user_id = \"7\"\nrole = \"viewer\"\n",
+            orgs(),
+            role("viewer", r#""sessions:read""#),
+            role("member", ""),
+        );
+        let cfg = parse(&raw).unwrap();
+        assert_eq!(
+            cfg.role("viewer").unwrap().scopes,
+            BTreeSet::from([Scope::SessionsRead])
+        );
+        assert_eq!(cfg.role("member").unwrap().scopes, BTreeSet::new());
+        assert_eq!(cfg.role("admin"), Role::builtin("admin"));
+    }
+
+    #[test]
+    fn bad_roles_are_rejected() {
+        for name in ["", " ", "viewer "] {
+            let err = parse(&role(name, "")).unwrap_err();
+            assert!(
+                matches!(err, ConfigFileError::InvalidRoleName { .. }),
+                "{name:?}"
+            );
+        }
+
+        let err = parse(&role("viewer", "").repeat(2)).unwrap_err();
+        assert!(matches!(err, ConfigFileError::DuplicateRole { .. }));
+        assert!(err.to_string().contains("roles[1]"));
+
+        for scope in ["sessions:write", "tokens:agent"] {
+            let err = parse(&role("bot", &format!("\"{scope}\""))).unwrap_err();
+            assert!(matches!(err, ConfigFileError::MachineScope { .. }));
+            assert!(err.to_string().contains(scope));
+        }
+
+        let err = parse(&role("viewer", r#""sessions:raed""#)).unwrap_err();
+        assert!(matches!(err, ConfigFileError::Parse { .. }));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unknown scope") && msg.contains("line 4"),
+            "{msg}"
+        );
     }
 }

@@ -32,8 +32,20 @@ pub enum AuthError {
     InsufficientScope { required: Scope },
     #[error("forbidden org")]
     ForbiddenOrg,
+    /// A valid API token on a route that is about the signed-in user.
+    #[error("not a user token")]
+    UserRequired,
     #[error("auth backend unavailable")]
     Unavailable,
+    /// The message is logged, never returned to the caller.
+    #[error("internal auth error: {0}")]
+    Internal(String),
+}
+
+impl From<InvalidReason> for AuthError {
+    fn from(reason: InvalidReason) -> Self {
+        Self::InvalidToken(reason)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,8 +106,10 @@ impl AuthError {
                 r#"Bearer error="insufficient_scope", scope="{}""#,
                 required.as_str()
             )),
-            Self::ForbiddenOrg => Some(r#"Bearer error="insufficient_scope""#.into()),
-            Self::Unavailable => None,
+            Self::ForbiddenOrg | Self::UserRequired => {
+                Some(r#"Bearer error="insufficient_scope""#.into())
+            }
+            Self::Unavailable | Self::Internal(_) => None,
         }
     }
 }
@@ -104,6 +118,9 @@ impl From<&AuthError> for ApiError {
     fn from(err: &AuthError) -> Self {
         match err {
             AuthError::Missing => Self::Unauthorized("a bearer token is required".into()),
+            AuthError::InvalidToken(InvalidReason::HandoffInvalid) => {
+                Self::Unauthorized("the sign-in is not valid or no longer open".into())
+            }
             AuthError::InvalidToken(_) => {
                 Self::Unauthorized("the bearer token is not valid".into())
             }
@@ -114,7 +131,11 @@ impl From<&AuthError> for ApiError {
             AuthError::ForbiddenOrg => {
                 Self::ForbiddenScope("the bearer token has no access to this organization".into())
             }
+            AuthError::UserRequired => {
+                Self::ForbiddenScope("this endpoint needs a signed-in user".into())
+            }
             AuthError::Unavailable => Self::Unavailable,
+            AuthError::Internal(detail) => Self::Internal(detail.clone()),
         }
     }
 }
@@ -163,7 +184,13 @@ mod tests {
                 403,
                 Some(r#"Bearer error="insufficient_scope""#),
             ),
+            (
+                AuthError::UserRequired,
+                403,
+                Some(r#"Bearer error="insufficient_scope""#),
+            ),
             (AuthError::Unavailable, 503, None),
+            (AuthError::Internal("detail".into()), 500, None),
         ];
         for (err, status, challenge) in cases {
             let res = err.into_response();

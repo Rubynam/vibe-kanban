@@ -8,12 +8,30 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
-use crate::config_file::TenancyConfig;
+use crate::{
+    auth::{Clock, provider::ProviderRegistry},
+    config::SessionStoreConfig,
+    config_file::TenancyConfig,
+    in_memory_auth,
+};
 
 const MAX_BYTES: u64 = 536_870_912;
 
 fn app() -> (Router, String) {
-    let state = AppState::new(TenancyConfig::default(), MAX_BYTES);
+    let vars = [
+        ("SESSION_STORE_CONFIG", "unused".to_string()),
+        ("SESSION_STORE_PUBLIC_URL", "http://localhost".to_string()),
+        ("SESSION_STORE_JWT_SECRET", "A".repeat(44)),
+    ];
+    let cfg = SessionStoreConfig::from_vars(vars.map(|(k, v)| (k.to_string(), v))).unwrap();
+    let auth = in_memory_auth(
+        &cfg.auth,
+        &TenancyConfig::default(),
+        ProviderRegistry::default(),
+        None,
+        Clock::system(),
+    );
+    let state = AppState::new(auth, MAX_BYTES);
     let id = state.store_instance_id.to_string();
     (router(state), id)
 }

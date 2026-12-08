@@ -5,7 +5,7 @@
 
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -22,9 +22,14 @@ pub enum ApiError {
     #[error("request body exceeds the size limit")]
     PayloadTooLarge,
     #[error("rate limit exceeded")]
-    RateLimited,
+    RateLimited { retry_after_secs: u64 },
     #[error("storage is full and nothing can be evicted")]
     StorageFull,
+    #[error("{message}")]
+    InvalidArgument {
+        field: Option<&'static str>,
+        message: String,
+    },
     #[error("{0}")]
     NotFound(String),
     #[error("{0}")]
@@ -43,8 +48,9 @@ impl ApiError {
             Self::EmbedderUnsupported(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::ForbiddenScope(_) => StatusCode::FORBIDDEN,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+            Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::StorageFull => StatusCode::INSUFFICIENT_STORAGE,
+            Self::InvalidArgument { .. } => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -58,8 +64,9 @@ impl ApiError {
             Self::EmbedderUnsupported(_) => "embedder_unsupported",
             Self::ForbiddenScope(_) => "forbidden_scope",
             Self::PayloadTooLarge => "payload_too_large",
-            Self::RateLimited => "rate_limited",
+            Self::RateLimited { .. } => "rate_limited",
             Self::StorageFull => "storage_full",
+            Self::InvalidArgument { .. } => "invalid_argument",
             Self::NotFound(_) => "not_found",
             Self::Unauthorized(_) => "unauthorized",
             Self::Unavailable => "unavailable",
@@ -84,6 +91,8 @@ struct Envelope<'a> {
 struct EnvelopeBody<'a> {
     code: &'a str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    field: Option<&'static str>,
 }
 
 impl IntoResponse for ApiError {
@@ -95,9 +104,18 @@ impl IntoResponse for ApiError {
             error: EnvelopeBody {
                 code: self.code(),
                 message: self.public_message(),
+                field: match self {
+                    Self::InvalidArgument { field, .. } => field,
+                    _ => None,
+                },
             },
         };
-        (self.status(), Json(body)).into_response()
+        let mut res = (self.status(), Json(body)).into_response();
+        if let Self::RateLimited { retry_after_secs } = self {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, retry_after_secs.into());
+        }
+        res
     }
 }
 
@@ -120,7 +138,21 @@ mod tests {
             ),
             (ApiError::ForbiddenScope("x".into()), 403, "forbidden_scope"),
             (ApiError::PayloadTooLarge, 413, "payload_too_large"),
-            (ApiError::RateLimited, 429, "rate_limited"),
+            (
+                ApiError::RateLimited {
+                    retry_after_secs: 1,
+                },
+                429,
+                "rate_limited",
+            ),
+            (
+                ApiError::InvalidArgument {
+                    field: None,
+                    message: "x".into(),
+                },
+                400,
+                "invalid_argument",
+            ),
             (ApiError::StorageFull, 507, "storage_full"),
             (ApiError::NotFound("x".into()), 404, "not_found"),
             (ApiError::Unauthorized("x".into()), 401, "unauthorized"),

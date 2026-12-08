@@ -1,0 +1,66 @@
+[
+  {
+    "step": "denied: init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "denied: start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "denied: callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&error=access_denied"
+  },
+  {
+    "step": "bad code: init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "bad code: start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "bad code: callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&code=refused"
+  },
+  {
+    "step": "bad code: redeem",
+    "method": "POST",
+    "url": "/v1/oauth/web/redeem",
+    "body": {
+      "handoff_id": "{{handoff_id}}",
+      "app_code": "x",
+      "app_verifier": "integration-test-verifier"
+    }
+  }
+]

@@ -12,7 +12,7 @@ pub mod ports;
 pub mod services;
 pub mod state;
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, sync::Arc};
 
 use thiserror::Error;
 use tracing::{Level, Metadata, Subscriber};
@@ -22,9 +22,16 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    config::{ConfigError, SessionStoreConfig},
+    adapters::in_memory::auth::{MemIdentityStore, StaticTokenStore},
+    auth::{
+        AuthService, Clock, OAuthHandoffService,
+        jwt::JwtService,
+        ports::SessionLocator,
+        provider::{GitHubOAuthProvider, GoogleOAuthProvider, ProviderError, ProviderRegistry},
+    },
+    config::{AuthConfig, ConfigError, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
-    state::AppState,
+    state::{AppState, Auth},
 };
 
 #[derive(Debug, Error)]
@@ -33,6 +40,8 @@ pub enum StartupError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     ConfigFile(#[from] ConfigFileError),
+    #[error("cannot set up a sign-in provider: {0}")]
+    Provider(#[from] ProviderError),
     #[error("cannot bind {addr}: {source}")]
     Bind {
         addr: SocketAddr,
@@ -48,15 +57,18 @@ impl StartupError {
         match self {
             Self::Config(e) => e.code(),
             Self::ConfigFile(_) => "invalid_config",
-            Self::Bind { .. } | Self::Serve(_) => "internal",
+            Self::Provider(_) | Self::Bind { .. } | Self::Serve(_) => "internal",
         }
     }
 }
 
-/// `false` for events that can carry session content: below `warn`, rmcp logs
-/// whole MCP messages, with query text and snippets, and cancellation reasons.
+/// `false` for events that can carry session content or secrets: below `warn`,
+/// rmcp logs whole MCP messages, with query text and snippets, and cancellation
+/// reasons; axum logs why it rejected a request, quoting its input; and the
+/// HTTP client stack logs its connections.
 fn is_loggable(meta: &Metadata<'_>) -> bool {
-    !meta.target().starts_with("rmcp") || *meta.level() <= Level::WARN
+    const QUIET: [&str; 5] = ["rmcp", "axum::rejection", "hyper", "reqwest", "rustls"];
+    *meta.level() <= Level::WARN || !QUIET.iter().any(|target| meta.target().starts_with(target))
 }
 
 /// JSON logs to `writer`, filtered by `filter` and [`is_loggable`].
@@ -78,21 +90,64 @@ pub fn init_tracing() {
     let _ = log_subscriber(std::io::stdout, filter).try_init();
 }
 
+/// The providers with credentials. None at all is fine: API tokens still work.
+fn providers(cfg: &AuthConfig) -> Result<ProviderRegistry, ProviderError> {
+    let mut registry = ProviderRegistry::default();
+    if let Some(credentials) = cfg.github.clone() {
+        registry.register(GitHubOAuthProvider::new(credentials, Default::default())?);
+    }
+    if let Some(credentials) = cfg.google.clone() {
+        registry.register(GoogleOAuthProvider::new(credentials, Default::default())?);
+    }
+    Ok(registry)
+}
+
+/// Wires the auth services to the in-memory adapters (spec 02). Without
+/// `sessions`, agent tokens are neither issued nor accepted.
+pub fn in_memory_auth(
+    cfg: &AuthConfig,
+    tenancy: &TenancyConfig,
+    providers: ProviderRegistry,
+    sessions: Option<Arc<dyn SessionLocator>>,
+    clock: Clock,
+) -> Auth {
+    let identity = Arc::new(MemIdentityStore::new(tenancy, clock.clone()));
+    let tokens = Arc::new(StaticTokenStore::new(tenancy, &clock));
+    let jwt = Arc::new(JwtService::new(cfg, clock.clone()));
+    Auth {
+        service: Arc::new(AuthService::new(
+            identity.clone(),
+            tokens,
+            sessions,
+            jwt.clone(),
+            cfg,
+            clock.clone(),
+        )),
+        handoff: Arc::new(OAuthHandoffService::new(
+            identity, providers, jwt, cfg, clock,
+        )),
+    }
+}
+
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
 pub async fn run() -> Result<(), StartupError> {
     let cfg = SessionStoreConfig::from_env()?;
     let tenancy = TenancyConfig::load(&cfg.config_path)?;
+    let providers = providers(&cfg.auth)?;
     // Counts only: never log token hashes or other config secrets.
     tracing::info!(
         orgs = tenancy.orgs.len(),
         members = tenancy.members.len(),
         tokens = tenancy.tokens.len(),
+        providers = ?providers.names(),
         max_bytes = cfg.max_bytes,
         max_sessions = ?cfg.max_sessions,
         "config loaded"
     );
 
-    let state = AppState::new(tenancy, cfg.max_bytes);
+    // No `SessionLocator` yet: the in-memory record store (story 4) is one.
+    let auth = in_memory_auth(&cfg.auth, &tenancy, providers, None, Clock::system());
+    let state = AppState::new(auth, cfg.max_bytes);
     let store_instance_id = state.store_instance_id;
     let app = http::router(state);
 
@@ -104,6 +159,7 @@ pub async fn run() -> Result<(), StartupError> {
         })?;
     tracing::info!(addr = %cfg.listen_addr, %store_instance_id, "session-store listening");
 
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await

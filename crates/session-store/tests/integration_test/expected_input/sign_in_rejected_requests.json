@@ -1,0 +1,68 @@
+[
+  {
+    "step": "unknown provider",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "gitlab",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    }
+  },
+  {
+    "step": "foreign return_to",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "https://evil.example/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    }
+  },
+  {
+    "step": "bad challenge",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "abc"
+    }
+  },
+  {
+    "step": "unknown field",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c",
+      "extra": 1
+    }
+  },
+  {
+    "step": "no body",
+    "method": "POST",
+    "url": "/v1/oauth/web/init"
+  },
+  {
+    "step": "start without an id",
+    "method": "GET",
+    "url": "/v1/oauth/github/start"
+  },
+  {
+    "step": "start of an unknown sign-in",
+    "method": "GET",
+    "url": "/v1/oauth/github/start?handoff_id=00000000-0000-4000-8000-00000000000a"
+  },
+  {
+    "step": "callback without a state",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?code=100"
+  },
+  {
+    "step": "callback with an unknown state",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state=nope&code=100"
+  }
+]

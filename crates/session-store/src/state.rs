@@ -4,24 +4,36 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::config_file::TenancyConfig;
+use crate::{
+    auth::{AuthService, OAuthHandoffService},
+    http::rate_limit::RateLimits,
+};
 
-#[derive(Debug, Clone)]
+/// The auth services, wired to one set of adapters.
+#[derive(Clone)]
+pub struct Auth {
+    pub service: Arc<AuthService>,
+    pub handoff: Arc<OAuthHandoffService>,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     /// Minted once per process (UUIDv4) and stamped on every response as
     /// `X-Store-Instance` (AD-5, spec 02 rule).
     pub store_instance_id: Uuid,
-    pub config: Arc<TenancyConfig>,
     pub max_bytes: u64,
+    pub auth: Auth,
+    pub rate_limits: RateLimits,
 }
 
 impl AppState {
     /// Mints a fresh `store_instance_id`. Call exactly once per process.
-    pub fn new(config: TenancyConfig, max_bytes: u64) -> Self {
+    pub fn new(auth: Auth, max_bytes: u64) -> Self {
         Self {
             store_instance_id: Uuid::new_v4(),
-            config: Arc::new(config),
             max_bytes,
+            auth,
+            rate_limits: RateLimits::default(),
         }
     }
 }

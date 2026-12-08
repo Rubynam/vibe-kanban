@@ -1,0 +1,17 @@
+[
+  {
+    "step": "healthz",
+    "method": "GET",
+    "url": "/healthz"
+  },
+  {
+    "step": "readyz",
+    "method": "GET",
+    "url": "/readyz"
+  },
+  {
+    "step": "unknown route",
+    "method": "GET",
+    "url": "/nope"
+  }
+]

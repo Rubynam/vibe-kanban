@@ -1,7 +1,10 @@
 //! HTTP shell: routes, the 404 fallback, the body limit and the
 //! `X-Store-Instance` header stamped on every response.
 
+pub mod auth_routes;
 pub mod health;
+pub mod json;
+pub mod rate_limit;
 
 use axum::{
     Router,
@@ -29,6 +32,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
+        .nest("/v1", auth_routes::router(&state))
         .fallback(not_found)
         .with_state(state)
         .layer(

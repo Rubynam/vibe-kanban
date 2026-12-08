@@ -3,36 +3,38 @@
 use std::sync::Arc;
 
 use axum::{
-    extract::{Request, State},
+    extract::{Path, Request, State, rejection::PathRejection},
     http::{HeaderMap, header},
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
+use tracing::Instrument;
+use uuid::Uuid;
 
-use crate::auth::{
-    authenticator::{AuthError, Authenticator, Resource},
-    context::{AuthContext, Scope},
+use crate::{
+    auth::{
+        authenticator::{AuthError, Authenticator, Resource},
+        context::{AuthContext, Scope},
+    },
+    error::ApiError,
 };
 
 /// Middleware for `/mcp`: puts an [`AuthContext`] into the request extensions,
 /// or answers 401 / 403 / 503 without calling the inner service.
 pub async fn require_mcp_auth(
     State(auth): State<Arc<dyn Authenticator>>,
-    mut req: Request,
+    req: Request,
     next: Next,
 ) -> Response {
-    let ctx = match authenticate(auth.as_ref(), req.headers()).await {
+    let ctx = match authenticate_mcp(auth.as_ref(), req.headers()).await {
         Ok(ctx) => ctx,
         Err(err) => return err.into_response(),
     };
-    // rmcp keeps the request head for the life of the call. Nothing behind this
-    // layer needs the bearer, so it cannot be logged or leaked from there.
-    req.headers_mut().remove(header::AUTHORIZATION);
-    req.extensions_mut().insert(ctx);
-    next.run(req).await
+    run_verified(ctx, req, next).await
 }
 
-async fn authenticate(
+async fn authenticate_mcp(
     auth: &dyn Authenticator,
     headers: &HeaderMap,
 ) -> Result<AuthContext, AuthError> {
@@ -42,8 +44,72 @@ async fn authenticate(
     Ok(ctx)
 }
 
+/// The org of a `/v1/orgs/{org_id}/…` path; other parameters are ignored.
+#[derive(Debug, Deserialize)]
+pub struct OrgPath {
+    pub org_id: Uuid,
+}
+
+/// Middleware for `/v1/orgs/{org_id}/…`: puts an [`AuthContext`] for the path
+/// org into the request extensions. The handler checks the scope by taking an
+/// [`Authed`](super::extract::Authed).
+pub async fn require_org_auth(
+    State(auth): State<Arc<dyn Authenticator>>,
+    path: Result<Path<OrgPath>, PathRejection>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(token) = bearer(req.headers()) else {
+        return AuthError::Missing.into_response();
+    };
+    let Ok(Path(OrgPath { org_id })) = path else {
+        return ApiError::NotFound("no route matches this path".into()).into_response();
+    };
+    let ctx = match auth.authenticate(token, Resource::RestOrg { org_id }).await {
+        Ok(ctx) => ctx,
+        Err(err) => return err.into_response(),
+    };
+    let (principal, principal_id) = ctx.principal.log_fields();
+    let span = tracing::info_span!(
+        "v1_org_request",
+        request_id = %Uuid::new_v4(),
+        %org_id,
+        principal,
+        %principal_id,
+    );
+    run_verified(ctx, req, next).instrument(span).await
+}
+
+/// Middleware for routes about the user, such as `/v1/me`: puts a
+/// [`UserIdentity`](super::UserIdentity) into the request extensions.
+pub async fn require_user_auth(
+    State(auth): State<Arc<dyn Authenticator>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(token) = bearer(req.headers()) else {
+        return AuthError::Missing.into_response();
+    };
+    match auth.authenticate_user(token).await {
+        Ok(user) => run_verified(user, req, next).await,
+        Err(err) => err.into_response(),
+    }
+}
+
+/// Runs the inner service with `caller` instead of the bearer. rmcp keeps the
+/// request head for the life of the call, and nothing behind this layer needs
+/// the bearer, so it cannot be logged or leaked from there.
+async fn run_verified<T>(caller: T, mut req: Request, next: Next) -> Response
+where
+    T: Clone + Send + Sync + 'static,
+{
+    req.headers_mut().remove(header::AUTHORIZATION);
+    req.extensions_mut().insert(caller);
+    next.run(req).await
+}
+
 /// The token of `Authorization: Bearer …`; the scheme is case-insensitive.
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();

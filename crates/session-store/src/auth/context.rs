@@ -23,6 +23,14 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Whether a user's role may hold it. The others belong to machine tokens.
+    pub fn allowed_for_users(self) -> bool {
+        match self {
+            Self::SessionsRead | Self::TokensManage | Self::AdminReindex => true,
+            Self::SessionsWrite | Self::TokensAgent => false,
+        }
+    }
+
     pub const ALL: [Scope; 5] = [
         Self::SessionsRead,
         Self::SessionsWrite,
@@ -70,10 +78,30 @@ pub enum ApiTokenKind {
     Personal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Admin,
-    Member,
+/// A named set of scopes. Code checks scopes, never the name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    pub name: String,
+    pub scopes: BTreeSet<Scope>,
+}
+
+impl Role {
+    /// `admin` and `member`, which exist without any configuration.
+    pub fn builtin(name: &str) -> Option<Self> {
+        let scopes: &[Scope] = match name {
+            "admin" => &[
+                Scope::SessionsRead,
+                Scope::TokensManage,
+                Scope::AdminReindex,
+            ],
+            "member" => &[Scope::SessionsRead, Scope::TokensManage],
+            _ => return None,
+        };
+        Some(Self {
+            name: name.to_owned(),
+            scopes: scopes.iter().copied().collect(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -90,7 +118,8 @@ pub enum Principal {
     User {
         user_id: Uuid,
         auth_session_id: Uuid,
-        role: Role,
+        /// The role's name, for display only.
+        role: String,
     },
 }
 

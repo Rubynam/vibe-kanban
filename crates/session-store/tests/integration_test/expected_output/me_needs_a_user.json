@@ -1,0 +1,104 @@
+[
+  {
+    "step": "no token",
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Bearer realm=\"session-store\""
+    },
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "a bearer token is required"
+      }
+    }
+  },
+  {
+    "step": "garbage",
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Bearer realm=\"session-store\", error=\"invalid_token\", error_description=\"bad_signature\""
+    },
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "the bearer token is not valid"
+      }
+    }
+  },
+  {
+    "step": "API token",
+    "status": 403,
+    "headers": {
+      "www-authenticate": "Bearer error=\"insufficient_scope\""
+    },
+    "body": {
+      "error": {
+        "code": "forbidden_scope",
+        "message": "this endpoint needs a signed-in user"
+      }
+    }
+  },
+  {
+    "step": "init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "handoff_id": "{{handoff_id}}",
+        "app_code": "<string>"
+      }
+    }
+  },
+  {
+    "step": "redeem",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>",
+      "user_id": "3a52b7f2-eecc-595a-a2a1-35701a58fe71",
+      "email": "user-100@example.com"
+    }
+  },
+  {
+    "step": "refresh token",
+    "status": 401,
+    "headers": {
+      "www-authenticate": "Bearer realm=\"session-store\", error=\"invalid_token\", error_description=\"wrong_audience\""
+    },
+    "body": {
+      "error": {
+        "code": "unauthorized",
+        "message": "the bearer token is not valid"
+      }
+    }
+  }
+]

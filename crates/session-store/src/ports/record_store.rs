@@ -135,7 +135,7 @@ const SEPARATOR_LEN: usize = 2;
 #[derive(Clone)]
 pub struct SessionView {
     pub record: SessionRecord,
-    /// Oldest first.
+    /// In the order applied. `at` is the sender's clock and may go back.
     pub transitions: Vec<StateTransition>,
     pub turns: BTreeMap<Uuid, Arc<TurnRecord>>,
 }
@@ -154,7 +154,7 @@ pub struct KeywordHit {
     pub key: String,
     /// Every surface form in the org, sorted.
     pub aliases: Vec<String>,
-    /// Never empty. Ordered by chunk id.
+    /// Never empty. In no particular order.
     pub chunks: Vec<ChunkMention>,
 }
 

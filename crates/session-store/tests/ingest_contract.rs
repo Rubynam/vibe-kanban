@@ -13,6 +13,7 @@ use axum::{
     body::Body,
     http::{Request, header},
 };
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
@@ -50,6 +51,10 @@ const X: Uuid = Uuid::from_u128(0xFFFF);
 /// Minute `m` of a fixed hour.
 fn at(m: u32) -> String {
     format!("2026-12-08T10:{m:02}:00Z")
+}
+
+fn time(m: u32) -> DateTime<Utc> {
+    at(m).parse().unwrap()
 }
 
 fn project(local: Uuid, name: &str) -> Value {
@@ -295,6 +300,9 @@ async fn the_store_owns_project_ids() {
     assert_eq!(server.apply([renamed]).await.project_id(), id);
     let old = server.send([project(LP1, "p")]).await;
     assert_eq!(old.outcomes(), ["ignored"]);
+    // Two changes may carry the same time.
+    let same_time = with(project(LP1, "r"), "updated_at", json!(at(5)));
+    server.apply([same_time]).await;
 
     assert_ne!(server.new_project(LP2).await, id);
     // A deleted project does not come back under its old id.
@@ -330,23 +338,33 @@ async fn sessions_without_a_task_go_to_the_unassigned_project() {
 async fn an_upsert_updates_a_session_but_not_its_status() {
     let server = Server::new();
     let project = server.new_project(LP1).await;
-    let no_executor = with(session(S1, None), "executor", Value::Null);
-    server.apply([no_executor, changed(S1, 1, "pending")]).await;
-    assert_eq!(server.view(S1).await.record.payload.executor, "unknown");
+    let mut first = with(session(S1, None), "executor", Value::Null);
+    first["updated_at"] = json!(at(3));
+    server.apply([first]).await;
+    let created = server.view(S1).await;
+    assert_eq!(created.record.payload.executor, "unknown");
+    assert_eq!(created.record.payload.status_since, time(0));
+    server.apply([changed(S1, 1, "pending")]).await;
 
     let mut newer = with(session(S1, Some(project)), "updated_at", json!(at(9)));
     newer["name"] = json!("renamed");
+    newer["created_at"] = json!(at(8));
     server.apply([newer.clone()]).await;
     let view = server.view(S1).await;
     assert_eq!(view.record.name.as_deref(), Some("renamed"));
+    assert_eq!(view.record.created_at, time(0));
     assert_eq!(view.record.payload.executor, "CLAUDE_CODE");
     assert_eq!(view.record.payload.project_id, project);
     assert_eq!(view.record.payload.status, SessionStatus::Pending);
     assert_eq!(view.record.payload.normalizer_version, NORMALIZER_VERSION);
     assert_eq!(view.transitions.len(), 2);
 
-    let reply = server.send([newer, session(S1, None)]).await;
+    let reply = server.send([newer.clone(), session(S1, None)]).await;
     assert_eq!(reply.outcomes(), ["ignored", "ignored"]);
+    // Two changes may carry the same time.
+    server.apply([with(newer, "name", json!("again"))]).await;
+    let view = server.view(S1).await;
+    assert_eq!(view.record.name.as_deref(), Some("again"));
 }
 
 // --------------------------------------------------------------- status
@@ -367,19 +385,16 @@ async fn status_follows_the_state_machine() {
     let payload = &running.record.payload;
     assert_eq!(payload.active_subagent.as_deref(), Some("explorer"));
     // A sub-agent change does not restart the time in status.
-    assert_eq!(
-        payload.status_since,
-        at(2).parse::<chrono::DateTime<chrono::Utc>>().unwrap()
-    );
+    assert_eq!(payload.status_since, time(2));
     assert_eq!(running.transitions.len(), 4);
     let last = running.transitions.last().unwrap();
-    assert_eq!(
-        last.at,
-        at(3).parse::<chrono::DateTime<chrono::Utc>>().unwrap()
-    );
+    assert_eq!(last.at, time(3));
     assert_eq!(last.kind, TransitionKind::Normal);
 
-    let idle = with(changed(S1, 4, "idle"), "active_subagent", json!("explorer"));
+    server.apply([changed(S1, 4, "running")]).await;
+    assert_eq!(server.view(S1).await.record.payload.active_subagent, None);
+
+    let idle = with(changed(S1, 5, "idle"), "active_subagent", json!("explorer"));
     server.apply([idle]).await;
     assert_eq!(server.view(S1).await.record.payload.active_subagent, None);
 }
@@ -450,7 +465,14 @@ async fn a_snapshot_sets_any_status() {
     let last = view.transitions.last().unwrap();
     assert_eq!(last.kind, TransitionKind::Resync);
     assert_eq!(last.from, Some(SessionStatus::Done));
-    assert_eq!(view.record.payload.status_since, last.at);
+    assert_eq!(view.record.payload.status_since, time(2));
+
+    // Also the time in status, when the status itself was right.
+    server
+        .apply([status("status_snapshot", S1, 3, "running")])
+        .await;
+    let view = server.view(S1).await;
+    assert_eq!(view.record.payload.status_since, time(3));
 }
 
 // ---------------------------------------------------------------- turns
@@ -480,6 +502,9 @@ async fn turns_are_idempotent_and_the_last_write_wins() {
     for gone in ["kiem", "xong", "older"] {
         assert!(server.turns_with(gone).await.is_empty(), "{gone}");
     }
+    // Two changes may carry the same time.
+    server.apply([turn(T1, S1, "penguin", 6)]).await;
+    assert_eq!(server.turns_with("penguin").await, [T1]);
 
     server.apply([session(S2, None)]).await;
     server
@@ -688,6 +713,9 @@ async fn malformed_events_are_rejected_without_quoting_them() {
         reply.assert_error(400, "invalid_argument", Some(0));
         assert!(!reply.body.to_string().contains(secret), "{event}");
     }
+    let blank = with(turn(T1, S1, "x", 0), "content_hash", json!(" "));
+    let reply = server.send([blank]).await;
+    assert_eq!(reply.body["error"]["field"], "content_hash");
     for body in [
         json!({}),
         json!([]),
@@ -864,13 +892,44 @@ async fn readers_never_see_half_a_batch() {
         server.apply([deleted(S1)]).await;
     }
     done.store(true, Ordering::Relaxed);
+    let mut seen = [false; 3];
     for reader in readers {
-        assert_eq!(
-            reader.await.unwrap(),
-            [true; 3],
-            "the race was not exercised"
-        );
+        for (all, one) in seen.iter_mut().zip(reader.await.unwrap()) {
+            *all |= one;
+        }
     }
+    assert_eq!(seen, [true; 3], "the race was not exercised");
+}
+
+/// Requests that overlap must not undo each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_batches_all_survive() {
+    const WRITERS: u128 = 8;
+    const TURNS: u128 = 10;
+    let server = Arc::new(Server::new());
+    server.apply([session(S1, None)]).await;
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|w| {
+            let server = server.clone();
+            tokio::spawn(async move {
+                for t in 0..TURNS {
+                    let id = Uuid::from_u128(0x1000 + w * TURNS + t);
+                    // Long enough for the requests to overlap.
+                    let text = format!("walrus {}", "penguin ".repeat(500));
+                    server.apply([turn(id, S1, &text, 0)]).await;
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap();
+    }
+    let total = (WRITERS * TURNS) as usize;
+    assert_eq!(server.view(S1).await.turns.len(), total);
+    assert_eq!(server.turns_with("walrus").await.len(), total);
+    let reply = server.apply([deleted(S1)]).await;
+    assert_eq!(reply.revision, Some(total as u64 + 2));
+    assert_eq!(server.ready().await["memory_bytes"], 0);
 }
 
 // ----------------------------------------------------------------- logs
@@ -911,11 +970,18 @@ async fn logs_hold_no_session_text_and_no_token() {
     ] {
         assert!(server.send([bad]).await.status >= 400);
     }
-    assert_eq!(server.mint(S1).await.status, 201);
+    let minted = server.mint(S1).await;
+    let agent = minted.body["token"].as_str().unwrap();
+    server.agent(agent).await.unwrap();
+    let mut snapshot = status("status_snapshot", S1, 1, "running");
+    snapshot["active_subagent"] = json!(secret);
+    let edited = turn(T1, S1, "walrus again", 1);
+    server.apply([snapshot, edited, deleted(S1)]).await;
+    server.agent(agent).await.unwrap_err();
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("events ingested"), "{logs}");
-    for forbidden in ["walrus", &server.local_a, &sst::sha256_hex(secret)] {
+    for forbidden in ["walrus", &server.local_a, agent, &sst::sha256_hex(secret)] {
         assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
     }
 }

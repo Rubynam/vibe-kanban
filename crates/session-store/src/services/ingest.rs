@@ -191,8 +191,10 @@ impl Ingest {
         let revision = if changed {
             tx.commit().await?
         } else {
+            // While `tx` is open, so that it is not the revision of a later batch.
+            let revision = self.store.revision(org_id).await?;
             drop(tx);
-            self.store.revision(org_id).await?
+            revision
         };
         if backfill {
             self.backfill_seen.store(true, Ordering::Relaxed);

@@ -69,6 +69,7 @@ async fn ingest(
         .collect();
     let revision = ingested.revision;
     tracing::info!(
+        org_id = %ctx.org_id,
         events = results.len(),
         revision,
         backfill = req.backfill,

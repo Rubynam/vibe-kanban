@@ -270,8 +270,9 @@ impl RecordTx for Tx {
     }
 
     async fn commit(mut self: Box<Self>) -> Result<u64> {
-        // Everything slow happens before the write lock. The live data cannot
-        // change meanwhile, since this transaction holds `writer`.
+        // Texts are normalized before the write lock, so that readers wait only
+        // for the maps to change. The live data cannot change meanwhile, since
+        // this transaction holds `writer`.
         let sessions: Vec<SessionChange> = std::mem::take(&mut self.sessions)
             .into_iter()
             .map(|(id, new)| {
@@ -378,7 +379,11 @@ impl SessionChange {
 #[derive(Default)]
 struct LexicalIndex {
     keywords: HashMap<String, Keyword>,
-    chunks: HashMap<Uuid, ChunkPlace>,
+    /// Chunk id to its number. Numbers only grow, so that a new chunk goes to
+    /// the end of every keyword's list; readers wait while chunks are added.
+    numbers: HashMap<Uuid, u64>,
+    places: HashMap<u64, ChunkPlace>,
+    last_number: u64,
     bytes: u64,
 }
 
@@ -394,15 +399,15 @@ struct ChunkPlace {
 struct Keyword {
     /// Surface form to the number of chunks that have it.
     aliases: Vec<(String, u32)>,
-    /// Chunk id to the number of times the keyword is in it.
-    chunks: Vec<(Uuid, u32)>,
+    /// Chunk number to the number of times the keyword is in it.
+    chunks: Vec<(u64, u32)>,
 }
 
 impl LexicalIndex {
     fn hit(&self, key: &str) -> Option<KeywordHit> {
         let keyword = self.keywords.get(key)?;
-        let chunks = keyword.chunks.iter().filter_map(|(id, count)| {
-            let place = self.chunks.get(id)?;
+        let chunks = keyword.chunks.iter().filter_map(|(number, count)| {
+            let place = self.places.get(number)?;
             Some(ChunkMention {
                 session_id: place.session_id,
                 turn_id: place.turn_id,
@@ -419,7 +424,10 @@ impl LexicalIndex {
 
     /// The chunk must not be in the index.
     fn add(&mut self, id: Uuid, place: ChunkPlace, mentions: &[Mention]) {
-        self.chunks.insert(id, place);
+        self.last_number += 1;
+        let number = self.last_number;
+        self.numbers.insert(id, number);
+        self.places.insert(number, place);
         self.bytes += CHUNK_PLACE_BYTES;
         for mention in mentions {
             let keyword = match self.keywords.get_mut(&mention.key) {
@@ -438,18 +446,17 @@ impl LexicalIndex {
                     }
                 }
             }
-            if let Err(i) = keyword.chunks.binary_search_by_key(&id, |(c, _)| *c) {
-                keyword.chunks.insert(i, (id, mention.count));
-                self.bytes += MENTION_BYTES;
-            }
+            keyword.chunks.push((number, mention.count));
+            self.bytes += MENTION_BYTES;
         }
     }
 
     /// `mentions` must be those the chunk was added with.
     fn remove(&mut self, id: Uuid, mentions: &[Mention]) {
-        if self.chunks.remove(&id).is_none() {
+        let Some(number) = self.numbers.remove(&id) else {
             return;
-        }
+        };
+        self.places.remove(&number);
         self.bytes -= CHUNK_PLACE_BYTES;
         for mention in mentions {
             let Some(keyword) = self.keywords.get_mut(&mention.key) else {
@@ -464,7 +471,7 @@ impl LexicalIndex {
                     }
                 }
             }
-            if let Ok(i) = keyword.chunks.binary_search_by_key(&id, |(c, _)| *c) {
+            if let Ok(i) = keyword.chunks.binary_search_by_key(&number, |(c, _)| *c) {
                 keyword.chunks.remove(i);
                 self.bytes -= MENTION_BYTES;
             }
@@ -478,8 +485,8 @@ impl LexicalIndex {
 
 // Sizes count the data itself, not the spare capacity of collections.
 
-const CHUNK_PLACE_BYTES: u64 = size_of::<(Uuid, ChunkPlace)>() as u64;
-const MENTION_BYTES: u64 = size_of::<(Uuid, u32)>() as u64;
+const CHUNK_PLACE_BYTES: u64 = (size_of::<(Uuid, u64)>() + size_of::<(u64, ChunkPlace)>()) as u64;
+const MENTION_BYTES: u64 = size_of::<(u64, u32)>() as u64;
 
 fn bytes(fixed: usize, texts: &[&str]) -> u64 {
     (fixed + texts.iter().map(|t| t.len()).sum::<usize>()) as u64

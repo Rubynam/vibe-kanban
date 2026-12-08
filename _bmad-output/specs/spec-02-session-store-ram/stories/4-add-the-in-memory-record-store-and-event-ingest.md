@@ -2,7 +2,7 @@
 title: 'Add the in-memory record store and event ingest'
 type: 'feature'
 created: '2026-12-08'
-status: 'in-review'
+status: 'done'
 baseline_commit: 'facad304a15c09c70bf1d8695bacc3440723273b'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -92,14 +92,60 @@ context:
 
 - **Seam removed:** `AuthService` no longer treats `SessionLocator` as optional, since a record store always exists now. `in_memory_state` wires everything.
 - **Index:** it keeps no per-chunk keyword list. `TurnRecord::keywords` derives the mentions again to remove them.
-- **Verified:** 205 tests, clippy with `-D warnings`, `pnpm run format`. The release binary took real events on a free port; at `RUST_LOG=trace` its log held no session text or token.
-- **Load (release, generated text):** 32 MB in 40 batches. The slowest batch took 250 ms. `memory_bytes` said 124 MB while the process grew by 204 MB, so story 6 must allow for about 1.6 times the estimate.
-- **Review:** done by the implementing session itself. The three independent review layers of `bmad-build` have not run.
-- **For story 8:** project ids change at every store start. After a new `X-Store-Instance`, send projects first and store the returned ids before sending anything queued: an old `project_id` gets a 404, which AD-5 treats as terminal. A new project and its sessions need two requests.
+- **Verified:** 206 tests, clippy with `-D warnings`, `pnpm run format`. The release binary took real events on a free port; at `RUST_LOG=trace` its log held no session text or token.
+- **Load (release, generated text):** 32 MB in 40 batches. The slowest batch took 94 ms. `memory_bytes` said 111 MB while the process grew by 197 MB, so story 6 must allow for about 1.8 times the estimate.
+- **Review:** the three review layers ran; see the triage log. The deferred rows (V9, V10, V12) are not in `deferred-work.md`, which this session may not edit.
+- **For story 8:** project ids change at every store start. After a new `X-Store-Instance`, send projects first and store the returned ids before sending anything queued: an old `project_id` gets a 404, which AD-5 treats as terminal. A new project and its sessions need two requests. The store relies on AD-5's serial delivery per session, which must include backfill events. AD-5 does not order project events against session events: a `project_deleted` that overtakes a `session_moved` deletes the session.
 
 ## Spec Change Log
 
 ## Review Triage Log
+
+B = Blind Hunter, E = Edge Case Hunter, V = Verification Gap. Run on 2026-12-08.
+
+| # | Finding | Verdict | Route | Evidence |
+|---|---------|---------|-------|----------|
+| B1 | Retried `session_upserted` undoes a move | false | reject | AD-5 delivers serially per session, so a retry comes before the next event. A resent batch replays the move too. |
+| B2 | `session_moved` has no ordering field | false | reject | Same: an older move cannot follow a newer one. |
+| B3 | Same-hash turn does not advance `updated_at` | false | reject | Needs an older turn after a newer one, which serial delivery excludes. The frozen rule is "changes nothing". |
+| B4 | Late event of an old epoch is accepted | false | reject | The epoch changes only when the local database, and the outbox in it, is recreated. No old-epoch event is left to send. |
+| B5 | No tombstones: a late upsert recreates | maybe-false | reject | Cannot happen for a session (serial). AD-5 does not order project events; the harm would be an empty project (low). Story 8 settles it. |
+| B6 | A resent batch can get 404 after its own delete | low | reject | Real for `[turn S, session_deleted S]` after a lost response. Everything was already committed, and `index` lets the sender drop that event. Tombstones cost more than this. |
+| B7 | Omitted nullable fields mean `null` | low | reject | Needs a sender bug; the one sender is ours. `project_id` is strict because `null` has a meaning there. |
+| B8 | No-op batch may report a later batch's revision | low | patch | Confirmed: the revision was read after the transaction ended. Now read before. |
+| B9 | Index updates under the write lock are slow | medium | patch | Measured with a 1 MB batch of dense text at 433 MB stored: a reader waited 210 ms. Chunks now get growing numbers, so lists are appended to: 55 ms. |
+| B10 | One writer for all orgs; CPU work on async workers | low | reject | Real, but a full 1 MB batch takes about 0.2 s and blocks no reader. The single write path is the approved design. |
+| B11 | A small event costs as much as its session | low | reject | Linear in turns, over shared pointers. Caching sizes adds state that can drift. |
+| B12 | Transitions grow without limit | low | reject | AD-6 wants a row per applied transition, and `resync` for each snapshot. Rows are small; story 6 bounds memory. |
+| B13 | `transitions` is not ordered by time | low | patch | Doc was wrong; AD-6 stamps the sender's time. Doc corrected. |
+| B14 | `backfill_seen` covers all orgs | false | reject | This is the frozen decision of 2026-12-08. |
+| B15 | Ingest log lacks the org | low | patch | `org_id` added. A rejected batch is reported to its sender. |
+| E1 | Same as B1 | false | reject | See B1. |
+| E2 | Same as B2 | false | reject | See B2. |
+| E3 | Same as B6 | low | reject | See B6. |
+| E4 | Same as B5 | maybe-false | reject | See B5. A session cannot come back, so neither can its tokens. |
+| E5 | Same as B3 | false | reject | See B3. |
+| E6 | Replay of an equal-time turn reverts text | false | reject | Serial delivery; a resent batch replays the later version too. |
+| E7 | Blank `active_subagent` is stored | low | reject | No sender produces it; a guard for a state not shown to occur. |
+| E8 | `project_ids` of a personal token match nothing | false | reject | Accepted in the frozen block; the example config says so. |
+| E9 | Race test may fail on a loaded machine | low | patch | Each reader had to see every state. Now all readers together. |
+| E10 | Spec says `stats`, code has `memory_bytes` | low | reject | The fix would edit this spec. |
+| E11 | Log test covers few paths | low | patch | It now also edits, snapshots, deletes and authenticates an agent, and looks for the agent token. |
+| E12 | Same as B4 | false | reject | See B4. |
+| V1 | Two writers untested | medium | patch | `concurrent_batches_all_survive`. |
+| V2 | Equal `updated_at` untested | medium | patch | Added for turns, sessions and projects. |
+| V3 | Same-status snapshot untested | medium | patch | Added to `a_snapshot_sets_any_status`. |
+| V4 | Clearing the sub-agent while running untested | medium | patch | Added to `status_follows_the_state_machine`. |
+| V5 | Rate limit on org routes untested | medium | patch | Added to `rate_limits_answer_429`, for both routes. |
+| V6 | `no-store` on agent tokens untested | medium | patch | Added to the expected headers of `ingest.json`. |
+| V7 | `error.field` in a batch untested | low | patch | Added to the malformed events test. |
+| V8 | Creation times untested | medium | patch | Distinct times in the session upsert test. |
+| V9 | Revision taken before the handler untested | medium | defer | No data-read route exists until story 5. |
+| V10 | 503 for an unavailable store untested | low | defer | The in-memory store never returns it; test with the first adapter that can. |
+| V11 | Same as B3, run by the reviewer | false | reject | See B3. |
+| V12 | `two_boots_have_different_instance_ids` is flaky | medium | defer | Older than this story: a connection reset while reading is not retried (2 failures seen by the reviewer). |
+
+Each bug that the Verification Gap reviewer planted for V1 to V8 was planted again after the patches, and now fails a test.
 
 ## Design Notes
 

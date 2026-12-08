@@ -1420,6 +1420,13 @@ async fn rate_limits_answer_429() {
     assert_eq!(server.get("/v1/me", "a").await.status, 401);
     assert_eq!(server.get("/v1/me", "a").await.status, 429);
     assert_eq!(server.get("/v1/me", "b").await.status, 401);
+    for (route, token) in [("events", "c"), ("tokens/agent", "d")] {
+        let uri = format!("/v1/orgs/{ORG_A}/{route}");
+        for status in [401, 429] {
+            let reply = server.post(&uri, token, json!({})).await;
+            assert_eq!(reply.status, status, "{uri}");
+        }
+    }
     assert_eq!(server.get("/healthz", "").await.status, 200);
 }
 

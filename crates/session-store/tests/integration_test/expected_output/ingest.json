@@ -84,6 +84,7 @@
     "step": "mint an agent token",
     "status": 201,
     "headers": {
+      "cache-control": "no-store",
       "x-store-revision": "3"
     },
     "body": {

@@ -22,7 +22,10 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    adapters::in_memory::auth::{MemIdentityStore, StaticTokenStore},
+    adapters::in_memory::{
+        auth::{MemIdentityStore, StaticTokenStore},
+        records::InMemoryRecordStore,
+    },
     auth::{
         AuthService, Clock, OAuthHandoffService,
         jwt::JwtService,
@@ -31,6 +34,7 @@ use crate::{
     },
     config::{AuthConfig, ConfigError, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
+    services::ingest::Ingest,
     state::{AppState, Auth},
 };
 
@@ -102,13 +106,12 @@ fn providers(cfg: &AuthConfig) -> Result<ProviderRegistry, ProviderError> {
     Ok(registry)
 }
 
-/// Wires the auth services to the in-memory adapters (spec 02). Without
-/// `sessions`, agent tokens are neither issued nor accepted.
+/// Wires the auth services to the in-memory adapters (spec 02).
 pub fn in_memory_auth(
     cfg: &AuthConfig,
     tenancy: &TenancyConfig,
     providers: ProviderRegistry,
-    sessions: Option<Arc<dyn SessionLocator>>,
+    sessions: Arc<dyn SessionLocator>,
     clock: Clock,
 ) -> Auth {
     let identity = Arc::new(MemIdentityStore::new(tenancy, clock.clone()));
@@ -129,6 +132,18 @@ pub fn in_memory_auth(
     }
 }
 
+/// The whole application over the in-memory adapters, with an empty store.
+pub fn in_memory_state(
+    cfg: &SessionStoreConfig,
+    tenancy: &TenancyConfig,
+    providers: ProviderRegistry,
+    clock: Clock,
+) -> AppState {
+    let records = Arc::new(InMemoryRecordStore::default());
+    let auth = in_memory_auth(&cfg.auth, tenancy, providers, records.clone(), clock);
+    AppState::new(auth, Arc::new(Ingest::new(records)), cfg.max_bytes)
+}
+
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
 pub async fn run() -> Result<(), StartupError> {
     let cfg = SessionStoreConfig::from_env()?;
@@ -145,9 +160,7 @@ pub async fn run() -> Result<(), StartupError> {
         "config loaded"
     );
 
-    // No `SessionLocator` yet: the in-memory record store (story 4) is one.
-    let auth = in_memory_auth(&cfg.auth, &tenancy, providers, None, Clock::system());
-    let state = AppState::new(auth, cfg.max_bytes);
+    let state = in_memory_state(&cfg, &tenancy, providers, Clock::system());
     let store_instance_id = state.store_instance_id;
     let app = http::router(state);
 

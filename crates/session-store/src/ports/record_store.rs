@@ -1,0 +1,250 @@
+//! The system of record: projects, sessions, turns, and the keywords derived
+//! from them.
+//!
+//! Every lookup takes the org first (AD-15). Writes go through a [`RecordTx`];
+//! the rules about which writes are right are in `services::ingest`.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::domain::{Chunk, Mention, Payload, StateTransition, chunk_turn, mentions};
+
+/// The sources are logged, so they must not carry session text.
+#[derive(Debug, Error)]
+pub enum RecordStoreError {
+    #[error("record store unavailable")]
+    Unavailable(#[source] anyhow::Error),
+    #[error("record store failed")]
+    Other(#[source] anyhow::Error),
+}
+
+type Result<T> = std::result::Result<T, RecordStoreError>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRecord {
+    pub id: Uuid,
+    /// The local server's id. `None` only for the org's `unassigned` project.
+    pub local_id: Option<Uuid>,
+    pub name: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// The last status event applied to a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamPosition {
+    pub epoch: Uuid,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    /// The filter record (AD-7) of the session and of each of its chunks:
+    /// nothing in it differs between them.
+    pub payload: Payload,
+    pub name: Option<String>,
+    /// `None` until the first status event.
+    pub position: Option<StreamPosition>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl SessionRecord {
+    pub fn id(&self) -> Uuid {
+        self.payload.session_id
+    }
+}
+
+/// What deciding about a `turn_upserted` needs of the stored turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnHead {
+    pub session_id: Uuid,
+    pub content_hash: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A turn. Its text exists only in `chunks` (AD-9). No `Debug`, so it cannot
+/// be logged by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TurnRecord {
+    pub id: Uuid,
+    pub head: TurnHead,
+    pub created_at: DateTime<Utc>,
+    chunks: Vec<Chunk>,
+    /// Bytes of the joined chunks that are the prompt. `None` without one.
+    prompt_len: Option<usize>,
+}
+
+impl TurnRecord {
+    pub fn new(
+        id: Uuid,
+        head: TurnHead,
+        created_at: DateTime<Utc>,
+        prompt: Option<&str>,
+        summary: Option<&str>,
+    ) -> Self {
+        Self {
+            id,
+            head,
+            created_at,
+            chunks: chunk_turn(id, prompt, summary),
+            prompt_len: prompt.filter(|p| !p.trim().is_empty()).map(str::len),
+        }
+    }
+
+    /// In `part` order, so `chunks()[part]` is that part.
+    pub fn chunks(&self) -> &[Chunk] {
+        &self.chunks
+    }
+
+    /// `None` if it was absent or blank.
+    pub fn prompt(&self) -> Option<String> {
+        let mut text = self.text();
+        text.truncate(self.prompt_len?);
+        Some(text)
+    }
+
+    /// `None` if it was absent or blank.
+    pub fn summary(&self) -> Option<String> {
+        let text = self.text();
+        let start = self.prompt_len.map_or(0, |len| len + SEPARATOR_LEN);
+        text.get(start..).filter(|s| !s.is_empty()).map(Into::into)
+    }
+
+    fn text(&self) -> String {
+        self.chunks.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    /// What the lexical index holds for this turn: each chunk and its mentions.
+    pub fn keywords(&self) -> Vec<(&Chunk, Vec<Mention>)> {
+        let chunks = self.chunks.iter();
+        chunks.map(|c| (c, mentions(&c.text))).collect()
+    }
+}
+
+/// The `"\n\n"` that `chunk_turn` puts between prompt and summary.
+const SEPARATOR_LEN: usize = 2;
+
+/// A session with everything that hangs off it.
+#[derive(Clone)]
+pub struct SessionView {
+    pub record: SessionRecord,
+    /// In the order applied. `at` is the sender's clock and may go back.
+    pub transitions: Vec<StateTransition>,
+    pub turns: BTreeMap<Uuid, Arc<TurnRecord>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkMention {
+    pub session_id: Uuid,
+    pub turn_id: Uuid,
+    pub part: u32,
+    /// How often the chunk has the keyword.
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeywordHit {
+    pub key: String,
+    /// Every surface form in the org, sorted.
+    pub aliases: Vec<String>,
+    /// Never empty. In no particular order.
+    pub chunks: Vec<ChunkMention>,
+}
+
+/// Keywords and the sessions that mention them, as of one moment: every
+/// session, turn and part named in `keywords` is in `sessions`.
+#[derive(Clone)]
+pub struct KeywordLookup {
+    pub revision: u64,
+    /// In the order asked for, without the unknown ones.
+    pub keywords: Vec<KeywordHit>,
+    pub sessions: HashMap<Uuid, Arc<SessionView>>,
+}
+
+#[async_trait]
+pub trait RecordStore: Send + Sync {
+    /// Transactions do not overlap: this waits for the previous one to end.
+    async fn begin(&self, org_id: Uuid) -> Result<Box<dyn RecordTx>>;
+
+    async fn session(&self, org_id: Uuid, session_id: Uuid) -> Result<Option<Arc<SessionView>>>;
+
+    /// Looks up canonical keys, such as those of `domain::query_keys`.
+    async fn lookup_keywords(&self, org_id: Uuid, keys: &[String]) -> Result<KeywordLookup>;
+
+    /// The number of commits in the org since the store was created.
+    async fn revision(&self, org_id: Uuid) -> Result<u64>;
+
+    /// Estimated bytes held for all orgs.
+    async fn memory_bytes(&self) -> Result<u64>;
+}
+
+/// Changes to one org that take effect together at [`commit`](Self::commit),
+/// keywords included. Reads see the changes made so far. Dropping it undoes
+/// everything.
+#[async_trait]
+pub trait RecordTx: Send {
+    async fn project(&mut self, id: Uuid) -> Result<Option<ProjectRecord>>;
+    /// `None` asks for the `unassigned` project.
+    async fn project_by_local_id(&mut self, local: Option<Uuid>) -> Result<Option<ProjectRecord>>;
+    async fn put_project(&mut self, project: ProjectRecord) -> Result<()>;
+    /// Also deletes the project's sessions, as `delete_session` does.
+    async fn delete_project(&mut self, id: Uuid) -> Result<()>;
+
+    async fn session(&mut self, id: Uuid) -> Result<Option<SessionRecord>>;
+    /// Keeps the transitions and turns of an existing session.
+    async fn put_session(&mut self, session: SessionRecord) -> Result<()>;
+    /// Also deletes its transitions, turns and mentions, and the keywords and
+    /// aliases nothing else mentions.
+    async fn delete_session(&mut self, id: Uuid) -> Result<()>;
+    /// The session must exist.
+    async fn append_transition(&mut self, session_id: Uuid, t: StateTransition) -> Result<()>;
+
+    async fn turn(&mut self, id: Uuid) -> Result<Option<TurnHead>>;
+    /// Replaces the turn and its mentions. Its session must exist, and an
+    /// existing turn must be in the same session.
+    async fn put_turn(&mut self, turn: TurnRecord) -> Result<()>;
+
+    /// Returns the new revision of the org.
+    async fn commit(self: Box<Self>) -> Result<u64>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::CHUNK_CHAR_BUDGET;
+
+    fn turn(prompt: Option<&str>, summary: Option<&str>) -> TurnRecord {
+        let head = TurnHead {
+            session_id: Uuid::nil(),
+            content_hash: "h".into(),
+            updated_at: DateTime::UNIX_EPOCH,
+        };
+        TurnRecord::new(Uuid::nil(), head, DateTime::UNIX_EPOCH, prompt, summary)
+    }
+
+    #[test]
+    fn prompt_and_summary_come_back_from_the_chunks() {
+        let long = "tìm kiếm phiên ".repeat(CHUNK_CHAR_BUDGET / 5);
+        let cases = [
+            (Some("xin chào"), Some("done")),
+            (Some(long.as_str()), Some(long.as_str())),
+            (Some("only\n\nprompt"), None),
+            (None, Some("only summary")),
+            (None, None),
+        ];
+        for (prompt, summary) in cases {
+            let t = turn(prompt, summary);
+            assert_eq!(t.prompt().as_deref(), prompt);
+            assert_eq!(t.summary().as_deref(), summary);
+        }
+        let blank = turn(Some("  "), Some("s"));
+        assert_eq!((blank.prompt(), blank.summary()), (None, Some("s".into())));
+    }
+}

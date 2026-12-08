@@ -1,0 +1,168 @@
+[
+  {
+    "step": "create a project",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "1"
+    },
+    "body": {
+      "revision": 1,
+      "results": [
+        {
+          "outcome": "applied",
+          "project_id": "<uuid>"
+        }
+      ]
+    }
+  },
+  {
+    "step": "create a session with a turn",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "revision": 2,
+      "results": [
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "send a status again",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "revision": 2,
+      "results": [
+        {
+          "outcome": "ignored"
+        }
+      ]
+    }
+  },
+  {
+    "step": "illegal transition",
+    "status": 409,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "error": {
+        "code": "illegal_transition",
+        "message": "illegal status transition from running to done",
+        "index": 1
+      }
+    }
+  },
+  {
+    "step": "resync",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "3"
+    },
+    "body": {
+      "revision": 3,
+      "results": [
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "mint an agent token",
+    "status": 201,
+    "headers": {
+      "cache-control": "no-store",
+      "x-store-revision": "3"
+    },
+    "body": {
+      "token": "<jwt>",
+      "jti": "<uuid>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "move to no project",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "4"
+    },
+    "body": {
+      "revision": 4,
+      "results": [
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "an event cannot name an org",
+    "status": 400,
+    "headers": {
+      "x-store-revision": "4"
+    },
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "the event has an unknown kind, or a missing, unknown or invalid field",
+        "index": 0
+      }
+    }
+  },
+  {
+    "step": "another org",
+    "status": 403,
+    "headers": {},
+    "body": {
+      "error": {
+        "code": "forbidden_scope",
+        "message": "the bearer token has no access to this organization"
+      }
+    }
+  },
+  {
+    "step": "delete the session and the project",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "5"
+    },
+    "body": {
+      "revision": 5,
+      "results": [
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "a deleted session is gone",
+    "status": 404,
+    "headers": {
+      "x-store-revision": "5"
+    },
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "session not found",
+        "index": 0
+      }
+    }
+  }
+]

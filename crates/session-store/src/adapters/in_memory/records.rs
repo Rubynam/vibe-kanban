@@ -5,21 +5,24 @@
 //! reader sees all of a transaction or nothing of it.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, HashMap, hash_map::Entry},
+    hash::{BuildHasherDefault, Hasher},
     mem::size_of,
     sync::{Arc, RwLock, RwLockReadGuard},
 };
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 use crate::{
     auth::ports::{SessionLocator, StoreError},
-    domain::{Mention, StateTransition},
+    domain::{Mention, SessionStatus, StateTransition},
     ports::{
         ChunkMention, KeywordHit, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError,
-        RecordTx, SessionRecord, SessionView, TurnHead, TurnRecord,
+        RecordTx, SessionFilter, SessionRecord, SessionView, TurnHead, TurnRecord,
     },
 };
 
@@ -79,7 +82,51 @@ impl RecordStore for InMemoryRecordStore {
         Ok(org.and_then(|o| o.session(session_id)).cloned())
     }
 
-    async fn lookup_keywords(&self, org_id: Uuid, keys: &[String]) -> Result<KeywordLookup> {
+    async fn project(&self, org_id: Uuid, project_id: Uuid) -> Result<Option<ProjectRecord>> {
+        let data = read(&self.data);
+        let org = data.orgs.get(&org_id);
+        Ok(org.and_then(|o| o.projects.get(&project_id)).cloned())
+    }
+
+    async fn list_sessions(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> Result<Vec<Arc<SessionView>>> {
+        let after = after.map(|(since, id)| (Reverse(since), id));
+        let data = read(&self.data);
+        let Some(org) = data.orgs.get(&org_id) else {
+            return Ok(Vec::new());
+        };
+        let mut found: Vec<_> = org
+            .sessions
+            .values()
+            .map(|s| ((Reverse(s.record.payload.status_since), s.record.id()), s))
+            .filter(|(key, s)| {
+                after.is_none_or(|after| *key > after)
+                    && status.is_none_or(|wanted| wanted.contains(&s.record.payload.status))
+                    && filter.admits(&s.record)
+            })
+            .collect();
+        if found.len() > limit {
+            found.select_nth_unstable_by_key(limit, |(key, _)| *key);
+            found.truncate(limit);
+        }
+        found.sort_unstable_by_key(|(key, _)| *key);
+        Ok(found.into_iter().map(|(_, s)| s.clone()).collect())
+    }
+
+    async fn lookup_keywords(
+        &self,
+        org_id: Uuid,
+        keys: &[String],
+        filter: &SessionFilter,
+        max_chunks: Option<usize>,
+    ) -> Result<KeywordLookup> {
+        let max_chunks = max_chunks.unwrap_or(usize::MAX);
         let mut found = KeywordLookup {
             revision: 0,
             keywords: Vec::new(),
@@ -90,15 +137,22 @@ impl RecordStore for InMemoryRecordStore {
             return Ok(found);
         };
         found.revision = org.revision;
+        // The sessions met so far; `None` for those the filter hides.
+        let mut visible: HashMap<Uuid, Option<&Arc<SessionView>>> = HashMap::new();
         for key in keys {
-            let Some(hit) = org.index.hit(key) else {
+            let Some(hit) = org.index.hit(key, max_chunks, |id| {
+                let session = visible
+                    .entry(id)
+                    .or_insert_with(|| org.session(id).filter(|s| filter.admits(&s.record)));
+                session.is_some()
+            }) else {
                 continue;
             };
             for chunk in &hit.chunks {
                 if let Entry::Vacant(slot) = found.sessions.entry(chunk.session_id)
-                    && let Some(session) = org.session(chunk.session_id)
+                    && let Some(Some(session)) = visible.get(&chunk.session_id)
                 {
-                    slot.insert(session.clone());
+                    slot.insert(Arc::clone(session));
                 }
             }
             found.keywords.push(hit);
@@ -382,9 +436,33 @@ struct LexicalIndex {
     /// Chunk id to its number. Numbers only grow, so that a new chunk goes to
     /// the end of every keyword's list; readers wait while chunks are added.
     numbers: HashMap<Uuid, u64>,
-    places: HashMap<u64, ChunkPlace>,
+    places: HashMap<u64, ChunkPlace, BuildHasherDefault<NumberHasher>>,
     last_number: u64,
     bytes: u64,
+}
+
+/// For chunk numbers, which no caller chooses. A lookup hashes one per mention,
+/// under the read lock.
+#[derive(Default)]
+struct NumberHasher(u64);
+
+impl Hasher for NumberHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.write_u64(u64::from(*byte));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        // An odd constant (2^64 / φ) spreads consecutive numbers over the high
+        // bits; the map also needs the low ones.
+        let mixed = (self.0 ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ (mixed >> 32);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -404,21 +482,37 @@ struct Keyword {
 }
 
 impl LexicalIndex {
-    fn hit(&self, key: &str) -> Option<KeywordHit> {
+    /// The chunks of `key` in visible sessions. `None` if there are none, or
+    /// more than `max_chunks`.
+    fn hit(
+        &self,
+        key: &str,
+        max_chunks: usize,
+        mut is_visible: impl FnMut(Uuid) -> bool,
+    ) -> Option<KeywordHit> {
         let keyword = self.keywords.get(key)?;
-        let chunks = keyword.chunks.iter().filter_map(|(number, count)| {
-            let place = self.places.get(number)?;
-            Some(ChunkMention {
+        let mut chunks = Vec::new();
+        for (number, count) in &keyword.chunks {
+            let Some(place) = self.places.get(number) else {
+                continue;
+            };
+            if !is_visible(place.session_id) {
+                continue;
+            }
+            if chunks.len() == max_chunks {
+                return None;
+            }
+            chunks.push(ChunkMention {
                 session_id: place.session_id,
                 turn_id: place.turn_id,
                 part: place.part,
                 count: *count,
-            })
-        });
-        Some(KeywordHit {
+            });
+        }
+        (!chunks.is_empty()).then(|| KeywordHit {
             key: key.to_owned(),
             aliases: keyword.aliases.iter().map(|(a, _)| a.clone()).collect(),
-            chunks: chunks.collect(),
+            chunks,
         })
     }
 

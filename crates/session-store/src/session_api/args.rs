@@ -1,15 +1,10 @@
-//! Tool arguments and results. Field names and nullability follow
-//! `tools.schema.json`.
+//! Arguments. Names and limits follow `mcp/tools.schema.json`.
 
-use chrono::{DateTime, Utc};
-use rmcp::model::JsonObject;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{
-    domain::{DurationBucket, SessionStatus},
-    services::query::QueryError,
-};
+use crate::{domain::SessionStatus, services::query::QueryError};
 
 const A_UUID: &str = "must be a UUID string";
 const A_STRING: &str = "must be a string";
@@ -17,18 +12,28 @@ const A_LIMIT: &str = "must be an integer between 1 and 20";
 const STATUSES: &str =
     "must be an array of 1 to 6 distinct values from todo, pending, running, idle, failed, done";
 
+const LIMIT_MAX: u8 = 20;
+const QUERY_MAX: usize = 500;
+
 /// Longest caller-chosen argument name repeated in an error.
 const ARG_NAME_MAX: usize = 64;
 
+/// Arguments as the caller sent them.
+pub type Args = Map<String, Value>;
+
+/// An error about an argument whose name the caller chose.
+pub fn bad_name(name: &str, reason: &str) -> QueryError {
+    let name: String = name.chars().take(ARG_NAME_MAX).collect();
+    QueryError::invalid(name, reason)
+}
+
 /// Reads arguments one by one, so every shape error names its field.
-struct ArgReader(JsonObject);
+struct ArgReader(Args);
 
 impl ArgReader {
-    fn new(args: Option<JsonObject>, known: &[&str]) -> Result<Self, QueryError> {
-        let args = args.unwrap_or_default();
+    fn new(args: Args, known: &[&str]) -> Result<Self, QueryError> {
         if let Some(name) = args.keys().find(|k| !known.contains(&k.as_str())) {
-            let name: String = name.chars().take(ARG_NAME_MAX).collect();
-            return Err(QueryError::invalid(name, "is not an argument of this tool"));
+            return Err(bad_name(name, "is not an argument of this tool"));
         }
         Ok(Self(args))
     }
@@ -71,7 +76,7 @@ impl ArgReader {
     }
 }
 
-/// Limits are `i64` here; `map::validate_limit` checks the range.
+/// Limits are `i64` here; [`validate_limit`] checks the range.
 pub struct SearchSessionsArgs {
     pub query: String,
     pub status: Option<Vec<SessionStatus>>,
@@ -81,7 +86,7 @@ pub struct SearchSessionsArgs {
 }
 
 impl SearchSessionsArgs {
-    pub fn parse(args: Option<JsonObject>) -> Result<Self, QueryError> {
+    pub fn parse(args: Args) -> Result<Self, QueryError> {
         let known = ["query", "status", "project_id", "limit", "cursor"];
         let mut args = ArgReader::new(args, &known)?;
         Ok(Self {
@@ -102,7 +107,7 @@ pub struct RelatedSessionsArgs {
 }
 
 impl RelatedSessionsArgs {
-    pub fn parse(args: Option<JsonObject>) -> Result<Self, QueryError> {
+    pub fn parse(args: Args) -> Result<Self, QueryError> {
         let known = ["session_id", "status", "project_id", "limit"];
         let mut args = ArgReader::new(args, &known)?;
         Ok(Self {
@@ -121,7 +126,7 @@ pub struct GetSessionArgs {
 }
 
 impl GetSessionArgs {
-    pub fn parse(args: Option<JsonObject>) -> Result<Self, QueryError> {
+    pub fn parse(args: Args) -> Result<Self, QueryError> {
         let known = ["session_id", "turns_limit", "turns_cursor"];
         let mut args = ArgReader::new(args, &known)?;
         Ok(Self {
@@ -140,7 +145,7 @@ pub struct ListSessionsArgs {
 }
 
 impl ListSessionsArgs {
-    pub fn parse(args: Option<JsonObject>) -> Result<Self, QueryError> {
+    pub fn parse(args: Args) -> Result<Self, QueryError> {
         let known = ["status", "project_id", "limit", "cursor"];
         let mut args = ArgReader::new(args, &known)?;
         Ok(Self {
@@ -152,101 +157,57 @@ impl ListSessionsArgs {
     }
 }
 
-#[derive(Serialize)]
-pub struct SessionHitDto {
-    pub session_id: Uuid,
-    pub project_id: Uuid,
-    pub name: Option<String>,
-    pub status: SessionStatus,
-    pub executor: String,
-    pub active_subagent: Option<String>,
-    pub status_since: DateTime<Utc>,
-    pub duration_bucket: DurationBucket,
-    pub score: f32,
-    pub matched_keywords: Vec<String>,
-    pub snippet: String,
+/// Out-of-range values are rejected, never clamped.
+pub fn validate_limit(
+    field: &'static str,
+    value: Option<i64>,
+    default: u8,
+) -> Result<u8, QueryError> {
+    let Some(value) = value else {
+        return Ok(default);
+    };
+    u8::try_from(value)
+        .ok()
+        .filter(|v| (1..=LIMIT_MAX).contains(v))
+        .ok_or_else(|| QueryError::invalid(field, format!("must be between 1 and {LIMIT_MAX}")))
 }
 
-#[derive(Serialize)]
-pub struct SearchSessionsOutput {
-    pub items: Vec<SessionHitDto>,
-    pub next_cursor: Option<String>,
+pub fn validate_query(query: &str) -> Result<(), QueryError> {
+    if query.trim().is_empty() {
+        return Err(QueryError::invalid("query", "must not be blank"));
+    }
+    if query.chars().count() > QUERY_MAX {
+        return Err(QueryError::invalid(
+            "query",
+            format!("must be at most {QUERY_MAX} characters"),
+        ));
+    }
+    Ok(())
 }
 
-#[derive(Serialize)]
-pub struct RelatedSessionsOutput {
-    pub source_session_id: Uuid,
-    pub items: Vec<SessionHitDto>,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[derive(Serialize)]
-pub struct SessionDetailDto {
-    pub session_id: Uuid,
-    pub project_id: Uuid,
-    pub project_name: String,
-    pub name: Option<String>,
-    pub status: SessionStatus,
-    pub executor: String,
-    pub active_subagent: Option<String>,
-    pub status_since: DateTime<Utc>,
-    pub duration_bucket: DurationBucket,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub last_summary: Option<String>,
-}
+    #[test]
+    fn limits_are_checked_not_clamped() {
+        assert_eq!(validate_limit("limit", None, 10).unwrap(), 10);
+        for ok in [1, 20] {
+            assert_eq!(
+                i64::from(validate_limit("limit", Some(ok), 10).unwrap()),
+                ok
+            );
+        }
+        for bad in [i64::MIN, -1, 0, 21, 257, i64::MAX] {
+            assert!(validate_limit("limit", Some(bad), 10).is_err(), "{bad}");
+        }
+    }
 
-#[derive(Serialize)]
-pub struct TransitionDto {
-    pub from: Option<SessionStatus>,
-    pub to: SessionStatus,
-    pub at: DateTime<Utc>,
-    pub reason: &'static str,
-}
-
-#[derive(Serialize)]
-pub struct TurnDto {
-    pub turn_id: Uuid,
-    pub created_at: DateTime<Utc>,
-    pub prompt_snippet: Option<String>,
-    pub summary_snippet: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct GetSessionOutput {
-    pub session: SessionDetailDto,
-    pub transitions: Vec<TransitionDto>,
-    pub turns: Vec<TurnDto>,
-    pub turns_next_cursor: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct SessionListItemDto {
-    pub session_id: Uuid,
-    pub project_id: Uuid,
-    pub name: Option<String>,
-    pub status: SessionStatus,
-    pub executor: String,
-    pub active_subagent: Option<String>,
-    pub status_since: DateTime<Utc>,
-    pub duration_bucket: DurationBucket,
-    pub last_summary: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct ListSessionsOutput {
-    pub items: Vec<SessionListItemDto>,
-    pub next_cursor: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct ErrorEnvelope<'a> {
-    pub error: ErrorBody<'a>,
-}
-
-#[derive(Serialize)]
-pub struct ErrorBody<'a> {
-    pub code: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<&'a str>,
-    pub message: String,
+    #[test]
+    fn query_length_counts_code_points() {
+        assert!(validate_query(&"ỗ".repeat(500)).is_ok());
+        assert!(validate_query(&"ỗ".repeat(501)).is_err());
+        assert!(validate_query(" \n ").is_err());
+        assert!(validate_query("").is_err());
+    }
 }

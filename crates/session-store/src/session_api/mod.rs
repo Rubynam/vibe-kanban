@@ -1,0 +1,179 @@
+//! The read calls as callers see them: argument checks, cursors, snippets and
+//! response bodies. `/mcp` and REST both answer with these functions, and each
+//! makes one [`SessionQuery`] call.
+
+mod args;
+mod body;
+mod cursor;
+
+use chrono::Utc;
+
+pub use self::{
+    args::{Args, bad_name},
+    body::{GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput, SearchSessionsOutput},
+};
+use self::{
+    args::{GetSessionArgs, ListSessionsArgs, RelatedSessionsArgs, SearchSessionsArgs},
+    cursor::CursorKey,
+};
+use crate::{
+    auth::AuthContext,
+    services::query::{
+        GetRequest, ListRequest, Page, QueryError, RelatedRequest, SearchRequest, SessionQuery,
+    },
+};
+
+/// The names of the calls. They are MCP tool names, and part of every cursor.
+pub const SEARCH: &str = "search_sessions";
+pub const RELATED: &str = "related_sessions";
+pub const GET: &str = "get_session";
+pub const LIST: &str = "list_sessions";
+
+const DEFAULT_LIMIT: u8 = 10;
+const DEFAULT_TURNS_LIMIT: u8 = 5;
+
+pub async fn search(
+    query: &dyn SessionQuery,
+    auth: &AuthContext,
+    args: Args,
+) -> Result<SearchSessionsOutput, QueryError> {
+    let input = SearchSessionsArgs::parse(args)?;
+    args::validate_query(&input.query)?;
+    let limit = args::validate_limit("limit", input.limit, DEFAULT_LIMIT)?;
+    let key = CursorKey::new(
+        SEARCH,
+        "cursor",
+        &(&input.query, &input.status, input.project_id),
+    );
+    let cursor = input
+        .cursor
+        .map(|raw| cursor::decode_offset(&key, &raw))
+        .transpose()?;
+
+    let request = SearchRequest {
+        query: input.query,
+        status: input.status,
+        page: Page { limit, cursor },
+    };
+    let page = query
+        .search(&auth.narrow(input.project_id)?, request)
+        .await?;
+    let now = Utc::now();
+    Ok(SearchSessionsOutput {
+        items: page
+            .hits
+            .into_iter()
+            .map(|hit| body::search_hit(hit, now))
+            .collect(),
+        next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
+    })
+}
+
+pub async fn related(
+    query: &dyn SessionQuery,
+    auth: &AuthContext,
+    args: Args,
+) -> Result<RelatedSessionsOutput, QueryError> {
+    let input = RelatedSessionsArgs::parse(args)?;
+    let limit = args::validate_limit("limit", input.limit, DEFAULT_LIMIT)?;
+    let session_id = input
+        .session_id
+        .or(auth.token_session_id)
+        .ok_or_else(|| QueryError::invalid("session_id", "is required for this token"))?;
+
+    let request = RelatedRequest {
+        session_id,
+        status: input.status,
+        limit,
+    };
+    let page = query
+        .related(&auth.narrow(input.project_id)?, request)
+        .await?;
+    let now = Utc::now();
+    Ok(RelatedSessionsOutput {
+        source_session_id: page.source_session_id,
+        items: page
+            .hits
+            .into_iter()
+            .map(|hit| body::related_hit(hit, now))
+            .collect(),
+    })
+}
+
+pub async fn get(
+    query: &dyn SessionQuery,
+    auth: &AuthContext,
+    args: Args,
+) -> Result<GetSessionOutput, QueryError> {
+    let input = GetSessionArgs::parse(args)?;
+    let limit = args::validate_limit("turns_limit", input.turns_limit, DEFAULT_TURNS_LIMIT)?;
+    let key = CursorKey::new(GET, "turns_cursor", &input.session_id);
+    let cursor = input
+        .turns_cursor
+        .map(|raw| cursor::decode_keyset(&key, &raw))
+        .transpose()?;
+
+    let request = GetRequest {
+        session_id: input.session_id,
+        turns: Page { limit, cursor },
+    };
+    let detail = query.get(&auth.narrow(None)?, request).await?;
+    Ok(GetSessionOutput {
+        session: body::session_detail(&detail, Utc::now()),
+        transitions: detail.transitions.iter().map(body::transition).collect(),
+        turns: detail.turns.iter().map(body::turn).collect(),
+        turns_next_cursor: detail.turns_next.map(|pos| cursor::encode(&key, &pos)),
+    })
+}
+
+pub async fn list(
+    query: &dyn SessionQuery,
+    auth: &AuthContext,
+    args: Args,
+) -> Result<ListSessionsOutput, QueryError> {
+    let input = ListSessionsArgs::parse(args)?;
+    let limit = args::validate_limit("limit", input.limit, DEFAULT_LIMIT)?;
+    let key = CursorKey::new(LIST, "cursor", &(&input.status, input.project_id));
+    let cursor = input
+        .cursor
+        .map(|raw| cursor::decode_keyset(&key, &raw))
+        .transpose()?;
+
+    let request = ListRequest {
+        status: input.status,
+        page: Page { limit, cursor },
+    };
+    let page = query.list(&auth.narrow(input.project_id)?, request).await?;
+    let now = Utc::now();
+    Ok(ListSessionsOutput {
+        items: page
+            .sessions
+            .into_iter()
+            .map(|s| body::list_item(s, now))
+            .collect(),
+        next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
+    })
+}
+
+pub fn error_code(err: &QueryError) -> &'static str {
+    match err {
+        QueryError::InvalidArgument { .. } => "invalid_argument",
+        QueryError::ForbiddenScope => "forbidden_scope",
+        QueryError::NotFound => "not_found",
+        QueryError::Unavailable(_) => "unavailable",
+        QueryError::Internal(_) => "internal",
+    }
+}
+
+/// For the caller, so without the source of the error.
+pub fn error_message(err: &QueryError) -> String {
+    match err {
+        QueryError::InvalidArgument { field, reason } => format!("{field} {reason}"),
+        QueryError::ForbiddenScope => "project_id is outside the scope of this token".to_owned(),
+        QueryError::NotFound => "session not found".to_owned(),
+        QueryError::Unavailable(_) => {
+            "session search is temporarily unavailable, retry later".to_owned()
+        }
+        QueryError::Internal(_) => "internal server error".to_owned(),
+    }
+}

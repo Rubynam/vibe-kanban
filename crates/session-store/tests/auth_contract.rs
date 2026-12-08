@@ -32,7 +32,7 @@ use session_store::{
     },
     auth::{
         ApiTokenKind, AuthError, AuthService, Authenticator, Clock, InvalidReason, Resource,
-        extract::{AdminReindex, Authed, SessionsRead, TokensManage},
+        extract::{AdminReindex, Authed, TokensManage},
         jwt::{AgentGrant, JwtService},
         ports::{ApiTokenRow, NewApiToken, SessionLocator, StoreError, TokenStore},
         provider::{
@@ -555,13 +555,9 @@ fn boot(
     let clock = Clock::from_fn(move || *now.lock().unwrap());
     let auth = in_memory_auth(cfg, tenancy, providers, records.clone(), clock);
     let ingest = Ingest::new(Arc::new(InMemoryRecordStore::default()));
-    let state = AppState::new(auth, Arc::new(ingest), 1);
+    let state = AppState::new(auth, Arc::new(ingest), records.clone(), 1);
     let authenticator: Arc<dyn Authenticator> = state.auth.service.clone();
     let org = Router::new()
-        .route(
-            "/v1/orgs/{org_id}/sessions",
-            get(|_: Authed<SessionsRead>| async {}),
-        )
         .route(
             "/v1/orgs/{org_id}/admin/reindex",
             post(|_: Authed<AdminReindex>| async {}),
@@ -1368,7 +1364,12 @@ async fn routes_without_providers() {
     let auth = in_memory_auth(&server.cfg, &server.tenancy, providers, records, clock);
 
     let real = Server {
-        app: http::router(AppState::new(auth, server.state.ingest.clone(), 1)),
+        app: http::router(AppState::new(
+            auth,
+            server.state.ingest.clone(),
+            server.state.query.clone(),
+            1,
+        )),
         ..server
     };
     for path in ["tokens", "admin/reindex"] {
@@ -1420,7 +1421,11 @@ async fn rate_limits_answer_429() {
     assert_eq!(server.get("/v1/me", "a").await.status, 401);
     assert_eq!(server.get("/v1/me", "a").await.status, 429);
     assert_eq!(server.get("/v1/me", "b").await.status, 401);
-    for (route, token) in [("events", "c"), ("tokens/agent", "d")] {
+    for (route, token) in [
+        ("events", "c"),
+        ("tokens/agent", "d"),
+        ("sessions/search", "e"),
+    ] {
         let uri = format!("/v1/orgs/{ORG_A}/{route}");
         for status in [401, 429] {
             let reply = server.post(&uri, token, json!({})).await;

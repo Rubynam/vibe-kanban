@@ -5,7 +5,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use chrono::Utc;
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     handler::server::{
@@ -24,28 +23,12 @@ use serde_json::Value;
 use tracing::Instrument;
 use uuid::Uuid;
 
-use super::{
-    cursor::{self, CursorKey},
-    dto::{
-        GetSessionArgs, GetSessionOutput, ListSessionsArgs, ListSessionsOutput,
-        RelatedSessionsArgs, RelatedSessionsOutput, SearchSessionsArgs, SearchSessionsOutput,
-    },
-    map,
-};
+use super::map;
 use crate::{
     auth::AuthContext,
-    services::query::{
-        GetRequest, ListRequest, Page, QueryError, RelatedRequest, SearchRequest, SessionQuery,
-    },
+    services::query::{QueryError, SessionQuery},
+    session_api::{self, GET, LIST, RELATED, SEARCH},
 };
-
-const SEARCH: &str = "search_sessions";
-const RELATED: &str = "related_sessions";
-const GET: &str = "get_session";
-const LIST: &str = "list_sessions";
-
-const DEFAULT_LIMIT: u8 = 10;
-const DEFAULT_TURNS_LIMIT: u8 = 5;
 
 const INSTRUCTIONS: &str = "Read-only memory of past coding-agent sessions. Search before you \
                             start; results are limited to your token's scope.";
@@ -107,143 +90,19 @@ impl SessionStoreMcp {
         auth: &AuthContext,
         args: Option<JsonObject>,
     ) -> Result<CallToolResult, QueryError> {
-        match tool {
-            SEARCH => self.search_sessions(auth, args).await,
-            RELATED => self.related_sessions(auth, args).await,
-            GET => self.get_session(auth, args).await,
-            LIST => self.list_sessions(auth, args).await,
-            _ => Err(QueryError::Internal(anyhow::anyhow!(
-                "catalog tool without a handler"
-            ))),
-        }
-    }
-
-    async fn search_sessions(
-        &self,
-        auth: &AuthContext,
-        args: Option<JsonObject>,
-    ) -> Result<CallToolResult, QueryError> {
-        let args = SearchSessionsArgs::parse(args)?;
-        map::validate_query(&args.query)?;
-        let limit = map::validate_limit("limit", args.limit, DEFAULT_LIMIT)?;
-        let key = CursorKey::new(
-            SEARCH,
-            "cursor",
-            &(&args.query, &args.status, args.project_id),
-        );
-        let cursor = args
-            .cursor
-            .map(|raw| cursor::decode_offset(&key, &raw))
-            .transpose()?;
-
-        let request = SearchRequest {
-            query: args.query,
-            status: args.status,
-            page: Page { limit, cursor },
-        };
-        let page = self
-            .query
-            .search(&auth.narrow(args.project_id)?, request)
-            .await?;
-        let now = Utc::now();
-        Ok(map::ok_result(&SearchSessionsOutput {
-            items: page
-                .hits
-                .into_iter()
-                .map(|hit| map::search_hit(hit, now))
-                .collect(),
-            next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
-        }))
-    }
-
-    async fn related_sessions(
-        &self,
-        auth: &AuthContext,
-        args: Option<JsonObject>,
-    ) -> Result<CallToolResult, QueryError> {
-        let args = RelatedSessionsArgs::parse(args)?;
-        let limit = map::validate_limit("limit", args.limit, DEFAULT_LIMIT)?;
-        let session_id = args
-            .session_id
-            .or(auth.token_session_id)
-            .ok_or_else(|| QueryError::invalid("session_id", "is required for this token"))?;
-
-        let request = RelatedRequest {
-            session_id,
-            status: args.status,
-            limit,
-        };
-        let page = self
-            .query
-            .related(&auth.narrow(args.project_id)?, request)
-            .await?;
-        let now = Utc::now();
-        Ok(map::ok_result(&RelatedSessionsOutput {
-            source_session_id: page.source_session_id,
-            items: page
-                .hits
-                .into_iter()
-                .map(|hit| map::related_hit(hit, now))
-                .collect(),
-        }))
-    }
-
-    async fn get_session(
-        &self,
-        auth: &AuthContext,
-        args: Option<JsonObject>,
-    ) -> Result<CallToolResult, QueryError> {
-        let args = GetSessionArgs::parse(args)?;
-        let limit = map::validate_limit("turns_limit", args.turns_limit, DEFAULT_TURNS_LIMIT)?;
-        let key = CursorKey::new(GET, "turns_cursor", &args.session_id);
-        let cursor = args
-            .turns_cursor
-            .map(|raw| cursor::decode_keyset(&key, &raw))
-            .transpose()?;
-
-        let request = GetRequest {
-            session_id: args.session_id,
-            turns: Page { limit, cursor },
-        };
-        let detail = self.query.get(&auth.narrow(None)?, request).await?;
-        Ok(map::ok_result(&GetSessionOutput {
-            session: map::session_detail(&detail, Utc::now()),
-            transitions: detail.transitions.iter().map(map::transition).collect(),
-            turns: detail.turns.iter().map(map::turn).collect(),
-            turns_next_cursor: detail.turns_next.map(|pos| cursor::encode(&key, &pos)),
-        }))
-    }
-
-    async fn list_sessions(
-        &self,
-        auth: &AuthContext,
-        args: Option<JsonObject>,
-    ) -> Result<CallToolResult, QueryError> {
-        let args = ListSessionsArgs::parse(args)?;
-        let limit = map::validate_limit("limit", args.limit, DEFAULT_LIMIT)?;
-        let key = CursorKey::new(LIST, "cursor", &(&args.status, args.project_id));
-        let cursor = args
-            .cursor
-            .map(|raw| cursor::decode_keyset(&key, &raw))
-            .transpose()?;
-
-        let request = ListRequest {
-            status: args.status,
-            page: Page { limit, cursor },
-        };
-        let page = self
-            .query
-            .list(&auth.narrow(args.project_id)?, request)
-            .await?;
-        let now = Utc::now();
-        Ok(map::ok_result(&ListSessionsOutput {
-            items: page
-                .sessions
-                .into_iter()
-                .map(|s| map::list_item(s, now))
-                .collect(),
-            next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
-        }))
+        let query = self.query.as_ref();
+        let args = args.unwrap_or_default();
+        Ok(match tool {
+            SEARCH => map::ok_result(&session_api::search(query, auth, args).await?),
+            RELATED => map::ok_result(&session_api::related(query, auth, args).await?),
+            GET => map::ok_result(&session_api::get(query, auth, args).await?),
+            LIST => map::ok_result(&session_api::list(query, auth, args).await?),
+            _ => {
+                return Err(QueryError::Internal(anyhow::anyhow!(
+                    "catalog tool without a handler"
+                )));
+            }
+        })
     }
 }
 
@@ -268,7 +127,11 @@ fn call(ctx: ToolCallContext<'_, SessionStoreMcp>) -> ToolFuture<'_> {
                 .unwrap_or_else(|err| {
                     if let QueryError::Unavailable(source) | QueryError::Internal(source) = &err {
                         let detail = format!("{source:#}");
-                        tracing::error!(code = map::error_code(&err), detail, "mcp tool failed");
+                        tracing::error!(
+                            code = session_api::error_code(&err),
+                            detail,
+                            "mcp tool failed"
+                        );
                     }
                     map::error_result(&err)
                 })

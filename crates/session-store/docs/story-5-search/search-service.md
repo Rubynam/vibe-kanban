@@ -1,0 +1,209 @@
+# Search service (story 5a)
+
+Pseudocode. Names marked *existing* are already in the crate.
+
+## Constants
+
+```text
+DEPTH_CAP        = 100    existing SEARCH_DEPTH_CAP: no result past this rank
+RRF_K            = 60
+LEXICAL_WEIGHT   = 1
+GRAPH_WEIGHT     = 1/3
+SEED_CHUNKS      = 5      chunks whose words the graph branch follows
+GRAPH_MAX_CHUNKS = 200    a word in more visible chunks than this is too common to follow
+GRAPH_MAX_HITS   = 20     most sessions the graph branch returns
+SATURATION       = 1.2    how fast repeating a word stops helping
+```
+
+They are starting values. AD-11 leaves the RRF values to tuning.
+
+## What a caller may see
+
+```text
+trait Retention:                                   # domain/retention.rs, the seam for story 6
+    keeps(payload) -> bool                         # payload has status and status_since
+KeepAll: keeps(_) = true                           # story 5 uses this one
+
+struct SessionFilter { projects, retention }       # ports/record_store.rs
+    admits(record) = projects contains record.project_id AND retention.keeps(record.payload)
+```
+
+The org is not in the filter: every store call takes it as its first argument.
+
+## Store reads
+
+```text
+# Changed: takes a filter and an optional limit.
+lookup_keywords(org, keys, filter, max_chunks):
+    under the read lock:
+        for key in keys:
+            chunks = []
+            for mention in index[key]:
+                if filter.admits(session of mention): chunks.push(mention)
+                if chunks.len > max_chunks: skip this key     # counts visible chunks only
+            if chunks is not empty: keep (key, chunks) and the sessions they are in
+    return keywords, sessions                                  # all from one moment
+
+# New.
+project(org, id) -> project or none
+
+# New.
+list_sessions(org, filter, statuses, after, limit):
+    under the read lock:
+        take sessions where filter.admits(s) and s.status in statuses
+        order by (status_since desc, session_id asc)
+        skip everything up to and including `after`
+        return the first `limit`
+```
+
+`max_chunks` must count visible chunks. If it counted all of them, a hidden project could change which words a restricted token's search follows.
+
+## Ranking: one function for both branches
+
+```text
+rank(lookup) -> sessions, best first:
+    all_chunks = every distinct chunk in lookup
+
+    for key in lookup.keywords:
+        rarity = ln(1 + count(all_chunks) / count(key.chunks))
+        for mention in key.chunks:
+            n = mention.count
+            score[mention.chunk] += rarity * n * (SATURATION + 1) / (n + SATURATION)
+
+    for session in lookup.sessions:
+        best_chunk    = highest score; ties: turn_id asc, then part asc
+        session.score = score[best_chunk]
+        session.keys  = its matched keys, rarest first; ties: key asc
+
+    sort sessions by (score desc, session_id asc)
+```
+
+Counts come from the filtered lookup, so hidden sessions cannot move visible ones.
+
+## The graph branch
+
+```text
+follow(seed_chunks, skip_keys, org, filter) -> sessions, best first:
+    keys   = distinct keys of mentions(chunk.text) for each seed chunk, minus skip_keys   # existing mentions()
+             and minus pairs of one word, such as "test test"
+    lookup = store.lookup_keywords(org, keys, filter, GRAPH_MAX_CHUNKS)
+    drop keys that only one visible session has               # for related: that only the source has
+    return rank(lookup), keeping sessions that match at least 2 keys
+```
+
+The "at least 2 keys" rule stops one ordinary shared word from linking two sessions. A shared word pair counts as three keys: the pair and its two words.
+
+## search
+
+```text
+search(scope, request):
+    check_project(scope)
+    filter = SessionFilter(scope.projects, retention)
+
+    keys = query_keys(request.query)                         # existing, same Normalizer as ingest
+    if keys is empty: return empty page                      # only stopwords or punctuation
+
+    lexical = rank(store.lookup_keywords(org, keys, filter, no limit))
+    seeds   = best chunk of each of the first SEED_CHUNKS sessions in lexical
+    graph   = follow(seeds, skip_keys = keys, org, filter)
+
+    drop every session of lexical from graph
+    if request.status is set:                                # after seeding, before ranks are given
+        drop sessions with another live status from lexical and graph
+    graph = first GRAPH_MAX_HITS of graph
+
+    fused = fuse(lexical, graph), first DEPTH_CAP
+    page  = fused[offset .. offset + limit]
+    next  = offset + limit if more of fused is left, else none
+    return hits(page), next
+```
+
+```text
+fuse(lexical, graph):
+    # No session is in both lists.
+    for (rank, session) in lexical, counting from 1:  score[session] = LEXICAL_WEIGHT / (RRF_K + rank)
+    for (rank, session) in graph,   counting from 1:  score[session] = GRAPH_WEIGHT   / (RRF_K + rank)
+    sort by (score desc, session_id asc)
+```
+
+**Direct matches come first.** The direct match at rank 100 has at least 1/160. The best graph-only session has (1/3)/61 = 1/183. So within the depth cap, a session with a query word is always above one without.
+
+**Direct matches get no graph points.** The first draft gave them some. Then a weak match that shares words with others could overtake the best match, if that one shares none.
+
+## Building a hit
+
+```text
+hit(session):
+    # keys: the query's for a direct match, the shared ones for a linked session
+    matched_keywords = for each key: its first written form in this session's own matching chunk
+    match_offsets    = byte ranges of those keys in best_chunk.text      # new in the Normalizer module
+    best_chunk_text  = best_chunk.text
+    score            = score from fuse
+```
+
+The written form ("nhập" for the key `nhap`) comes from the session itself. The index also has a list of forms, but that list covers the whole org and could show words from hidden projects.
+
+## related
+
+```text
+related(scope, request):
+    check_project(scope)
+    source = store.session(org, request.session_id)
+    if source is none
+       or not SessionFilter(scope.token_projects, retention).admits(source): NotFound
+
+    seeds = the SEED_CHUNKS newest chunks of source
+    graph = follow(seeds, skip_keys = none, org, SessionFilter(scope.projects, retention))
+    drop source, and sessions with another status than asked
+    return fuse([], graph), first `limit`
+```
+
+`project_id` limits the results, not the source (decided 2026-12-07).
+
+## get
+
+```text
+get(scope, request):
+    check_project(scope)
+    session = store.session(org, request.session_id)
+    if session is none
+       or not SessionFilter(scope.projects, retention).admits(session): NotFound
+    project = store.project(org, session.project_id), or NotFound if it was just deleted
+
+    transitions = last 10 applied, newest first
+    turns       = order by (created_at desc, turn_id asc), skip up to the cursor, take `turns_limit`
+    return session, project.name, transitions, turns, cursor of the last turn if more are left
+```
+
+## list
+
+```text
+list(scope, request):
+    check_project(scope)
+    rows = store.list_sessions(org, filter, request.status, request.cursor, limit + 1)
+    next = keyset of row number `limit` if there is one more row, else none
+    return first `limit` rows, next
+```
+
+`last_summary`, in every result, is the summary of the newest turn that has one.
+
+## check_project
+
+```text
+check_project(scope):
+    # A token with an allowlist was already checked by AuthContext::narrow.
+    if scope.token_projects is All and scope.projects names one project
+       and store.project(org, that project) is none: ForbiddenScope
+```
+
+## Worked example
+
+The query is "lỗi đăng nhập". Its keys are `loi` and `nhap`: without its accent, "đăng" equals the stopword "đang", so it is dropped.
+
+| Session | Text | Lexical rank | Graph rank | Score |
+| --- | --- | --- | --- | --- |
+| A | "Lỗi đăng nhập OAuth callback" | 1 | – | 1/61 = 0.0164 |
+| B | "Form nhập địa chỉ" | 2 | – | 1/62 = 0.0161 |
+| C | "Refresh token cho OAuth callback" | – | 1 | 1/183 = 0.0055 |
+
+C has no query word. It is found because it shares `oauth`, `callback` and `oauth callback` with A.

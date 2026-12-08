@@ -1,0 +1,744 @@
+//! The read routes over HTTP (spec 02 CAP-2 and CAP-7), on sessions that were
+//! ingested over HTTP. What `Search` finds is covered by `search_service.rs`.
+
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+use axum::{
+    Router,
+    body::Body,
+    http::{HeaderMap, Request, header},
+};
+use chrono::{DateTime, Utc};
+use http_body_util::BodyExt;
+use secrecy::ExposeSecret;
+use serde_json::{Value, json};
+use session_store::{
+    adapters::in_memory::records::InMemoryRecordStore,
+    auth::{Clock, provider::ProviderRegistry, sst},
+    config::SessionStoreConfig,
+    domain::{KeepAll, SessionStatus},
+    http, in_memory_auth,
+    mcp::{self, McpConfig},
+    ports::{
+        KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
+        SessionView,
+    },
+    services::{
+        ingest::{Event, Ingest},
+        search::Search,
+    },
+    state::AppState,
+};
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const ORG_A: Uuid = Uuid::from_u128(0xA);
+const ORG_B: Uuid = Uuid::from_u128(0xB);
+/// Exists nowhere.
+const X: Uuid = Uuid::from_u128(0xFFFF);
+const HOST: &str = "localhost";
+
+const fn id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+/// Minute `m` of a fixed hour in the past.
+fn at(m: u128) -> String {
+    format!("2026-01-05T10:{m:02}:00Z")
+}
+
+// ---------------------------------------------------------------- store
+
+type StoreResult<T> = Result<T, RecordStoreError>;
+
+/// Commits a write each time a read has taken its data.
+struct WriteAfterRead(Arc<InMemoryRecordStore>);
+
+impl WriteAfterRead {
+    async fn write(&self, org: Uuid) {
+        let event = json!({
+            "kind": "project_upserted", "local_project_id": Uuid::new_v4(), "name": "p",
+            "updated_at": at(0),
+        });
+        let event: Event = serde_json::from_value(event).unwrap();
+        let ingest = Ingest::new(self.0.clone());
+        ingest.ingest(org, vec![Ok(event)], false).await.unwrap();
+    }
+}
+
+#[async_trait]
+impl RecordStore for WriteAfterRead {
+    async fn begin(&self, org: Uuid) -> StoreResult<Box<dyn RecordTx>> {
+        self.0.begin(org).await
+    }
+    async fn session(&self, org: Uuid, id: Uuid) -> StoreResult<Option<Arc<SessionView>>> {
+        let found = self.0.session(org, id).await;
+        self.write(org).await;
+        found
+    }
+    async fn project(&self, org: Uuid, id: Uuid) -> StoreResult<Option<ProjectRecord>> {
+        self.0.project(org, id).await
+    }
+    async fn list_sessions(
+        &self,
+        org: Uuid,
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> StoreResult<Vec<Arc<SessionView>>> {
+        let found = self.0.list_sessions(org, filter, status, after, limit);
+        let found = found.await;
+        self.write(org).await;
+        found
+    }
+    async fn lookup_keywords(
+        &self,
+        org: Uuid,
+        keys: &[String],
+        filter: &SessionFilter,
+        max_chunks: Option<usize>,
+    ) -> StoreResult<KeywordLookup> {
+        let found = self.0.lookup_keywords(org, keys, filter, max_chunks).await;
+        self.write(org).await;
+        found
+    }
+    async fn revision(&self, org: Uuid) -> StoreResult<u64> {
+        self.0.revision(org).await
+    }
+    async fn memory_bytes(&self) -> StoreResult<u64> {
+        self.0.memory_bytes().await
+    }
+}
+
+// -------------------------------------------------------------- harness
+
+struct Server {
+    app: Router,
+    local: String,
+    local_b: String,
+    personal: String,
+    personal_b: String,
+    /// May see only project `X`.
+    limited: String,
+}
+
+#[derive(Debug)]
+struct Reply {
+    status: u16,
+    headers: HeaderMap,
+    body: Value,
+}
+
+impl Reply {
+    #[track_caller]
+    fn ok(self) -> Value {
+        assert_eq!(self.status, 200, "{self:?}");
+        self.body
+    }
+
+    #[track_caller]
+    fn assert_error(&self, status: u16, code: &str, field: Option<&str>) {
+        assert_eq!(self.status, status, "{self:?}");
+        assert_eq!(self.body["error"]["code"], code, "{self:?}");
+        assert_eq!(self.body["error"]["field"].as_str(), field, "{self:?}");
+    }
+
+    fn revision(&self) -> u64 {
+        let value = &self.headers[http::STORE_REVISION_HEADER];
+        value.to_str().unwrap().parse().unwrap()
+    }
+}
+
+impl Server {
+    fn new() -> Self {
+        let records = Arc::new(InMemoryRecordStore::default());
+        Self::reading(records.clone(), records)
+    }
+
+    /// Searches `reads`, which must be a view of `records`.
+    fn reading(records: Arc<InMemoryRecordStore>, reads: Arc<dyn RecordStore>) -> Self {
+        let secrets: [String; 5] =
+            std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
+        let token = |i: usize, org: Uuid, kind: &str| {
+            json!({
+                "id": id(i as u128 + 1), "name": "t", "org_id": org, "kind": kind,
+                "sha256": sst::sha256_hex(&secrets[i]), "all_projects": true,
+            })
+        };
+        let mut limited = token(4, ORG_A, "personal");
+        limited["all_projects"] = json!(false);
+        limited["project_ids"] = json!([X]);
+        let tenancy = json!({
+            "orgs": [{"id": ORG_A, "name": "A"}, {"id": ORG_B, "name": "B"}],
+            "tokens": [
+                token(0, ORG_A, "local_server"),
+                token(1, ORG_B, "local_server"),
+                token(2, ORG_A, "personal"),
+                token(3, ORG_B, "personal"),
+                limited,
+            ],
+        });
+        let vars = [
+            ("SESSION_STORE_CONFIG", "unused".to_owned()),
+            ("SESSION_STORE_PUBLIC_URL", format!("http://{HOST}")),
+            ("SESSION_STORE_JWT_SECRET", "A".repeat(44)),
+        ];
+        let cfg = SessionStoreConfig::from_vars(vars.map(|(k, v)| (k.to_owned(), v))).unwrap();
+        let auth = in_memory_auth(
+            &cfg.auth,
+            &serde_json::from_value(tenancy).unwrap(),
+            ProviderRegistry::default(),
+            records.clone(),
+            Clock::system(),
+        );
+        let query = Arc::new(Search::new(reads, Arc::new(KeepAll)));
+        let mcp_cfg = McpConfig {
+            public_url: cfg.auth.public_url.clone(),
+            legacy_sessions: false,
+            shutdown: Default::default(),
+        };
+        let mcp = mcp::router(query.clone(), auth.service.clone(), &mcp_cfg);
+        let state = AppState::new(auth, Arc::new(Ingest::new(records)), query, cfg.max_bytes);
+        let [local, local_b, personal, personal_b, limited] = secrets;
+        Self {
+            app: http::router(state).merge(mcp),
+            local,
+            local_b,
+            personal,
+            personal_b,
+            limited,
+        }
+    }
+
+    async fn send(&self, req: Request<Body>) -> Reply {
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        let (parts, body) = res.into_parts();
+        let bytes = body.collect().await.unwrap().to_bytes();
+        Reply {
+            status: parts.status.as_u16(),
+            headers: parts.headers,
+            body: serde_json::from_slice(&bytes).unwrap_or_default(),
+        }
+    }
+
+    async fn post_to(&self, org: Uuid, path: &str, token: &str, body: Value) -> Reply {
+        let req = Request::post(format!("/v1/orgs/{org}/{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(body.to_string()));
+        self.send(req.unwrap()).await
+    }
+
+    async fn get_from(&self, org: Uuid, path: &str, token: &str) -> Reply {
+        let req = Request::get(format!("/v1/orgs/{org}/{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty());
+        self.send(req.unwrap()).await
+    }
+
+    async fn get(&self, path: &str) -> Reply {
+        self.get_from(ORG_A, path, &self.personal).await
+    }
+
+    async fn search(&self, args: Value) -> Reply {
+        self.post_to(ORG_A, "sessions/search", &self.personal, args)
+            .await
+    }
+
+    async fn ingest(&self, org: Uuid, events: Value) -> Reply {
+        let token = if org == ORG_A {
+            &self.local
+        } else {
+            &self.local_b
+        };
+        let reply = self
+            .post_to(org, "events", token, json!({"events": events}))
+            .await;
+        assert_eq!(reply.status, 200, "{reply:?}");
+        reply
+    }
+
+    async fn project(&self, org: Uuid, local: u128) -> Uuid {
+        let event = json!({
+            "kind": "project_upserted", "local_project_id": id(local), "name": "Web",
+            "updated_at": at(0),
+        });
+        let reply = self.ingest(org, json!([event])).await;
+        serde_json::from_value(reply.body["results"][0]["project_id"].clone()).unwrap()
+    }
+
+    /// Session `n`, since minute `n`, with one turn.
+    async fn add(&self, n: u128, project: Option<Uuid>, prompt: &str, summary: &str) {
+        let events = json!([
+            {
+                "kind": "session_upserted", "session_id": id(n), "project_id": project,
+                "name": format!("session {n}"), "executor": "CLAUDE_CODE",
+                "created_at": at(n), "updated_at": at(n),
+            },
+            {
+                "kind": "turn_upserted", "session_id": id(n), "turn_id": id(n + 1000),
+                "content_hash": "h", "prompt": prompt, "summary": summary,
+                "created_at": at(n), "updated_at": at(n),
+            },
+        ]);
+        self.ingest(ORG_A, events).await;
+    }
+
+    /// The result of an MCP tool call: its output, or its error.
+    async fn tool(&self, name: &str, args: &Value) -> Value {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {
+                "name": name, "arguments": args,
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        });
+        let req = Request::post("/mcp")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.personal))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", name)
+            .body(Body::from(body.to_string()));
+        let result = &self.send(req.unwrap()).await.ok()["result"];
+        match result["isError"].as_bool() {
+            Some(true) => {
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+            }
+            _ => result["structuredContent"].clone(),
+        }
+    }
+}
+
+fn ids(body: &Value) -> Vec<Uuid> {
+    let items = body["items"].as_array().unwrap().iter();
+    let ids = items.map(|i| serde_json::from_value(i["session_id"].clone()).unwrap());
+    ids.collect()
+}
+
+fn path(n: u128) -> String {
+    format!("sessions/{}", id(n))
+}
+
+// ------------------------------------------------------------ reading
+
+#[tokio::test]
+async fn ingested_sessions_are_read_back() {
+    let server = Server::new();
+    let web = server.project(ORG_A, 1).await;
+    let summary = format!("Đã sửa. {}", "x".repeat(500));
+    server
+        .add(1, Some(web), "Lỗi đăng nhập OAuth callback", &summary)
+        .await;
+    server
+        .add(2, None, "Refresh token cho OAuth callback", "Xong")
+        .await;
+
+    let found = server.search(json!({"query": "loi dang nhap"})).await.ok();
+    assert_eq!(ids(&found), [id(1), id(2)]);
+    assert_eq!(found["next_cursor"], Value::Null);
+    let hit = &found["items"][0];
+    assert_eq!(hit["matched_keywords"], json!(["lỗi", "nhập"]));
+    assert_eq!(hit["project_id"], json!(web));
+    assert_eq!(hit["status"], "todo");
+    let snippet = hit["snippet"].as_str().unwrap();
+    assert!(snippet.contains("Lỗi đăng nhập") && snippet.chars().count() <= 300);
+
+    let listed = server.get("sessions").await.ok();
+    assert_eq!(ids(&listed), [id(2), id(1)]);
+    assert_eq!(listed["items"][0]["last_summary"], "Xong");
+
+    let got = server.get(&path(1)).await.ok();
+    assert_eq!(got["session"]["project_name"], "Web");
+    assert_eq!(got["session"]["name"], "session 1");
+    let turn = &got["turns"][0];
+    assert_eq!(turn["prompt_snippet"], "Lỗi đăng nhập OAuth callback");
+    let snippet = turn["summary_snippet"].as_str().unwrap();
+    assert_eq!(snippet.chars().count(), 300);
+
+    let related = server.get(&format!("{}/related", path(1))).await.ok();
+    assert_eq!(related["source_session_id"], json!(id(1)));
+    assert_eq!(ids(&related), [id(2)]);
+
+    let in_web = format!("sessions?project_id={web}");
+    assert_eq!(ids(&server.get(&in_web).await.ok()), [id(1)]);
+    let snapshot = json!([{
+        "kind": "status_snapshot", "session_id": id(2), "stream_epoch": id(1), "seq": 1,
+        "status": "failed", "active_subagent": null, "at": at(9),
+    }]);
+    server.ingest(ORG_A, snapshot).await;
+    for status in ["failed", "idle,failed"] {
+        let listed = server.get(&format!("sessions?status={status}")).await;
+        assert_eq!(ids(&listed.ok()), [id(2)]);
+    }
+    let args = json!({"query": "oauth", "status": ["failed"]});
+    assert_eq!(ids(&server.search(args).await.ok()), [id(2)]);
+}
+
+#[tokio::test]
+async fn cursors_continue_the_same_call() {
+    let server = Server::new();
+    for n in 1..=5 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let mut turns = Vec::new();
+    for n in 1..=3_u128 {
+        turns.push(json!({
+            "kind": "turn_upserted", "session_id": id(1), "turn_id": id(2000 + n),
+            "content_hash": "h", "prompt": "more", "summary": null,
+            "created_at": at(10 + n), "updated_at": at(10 + n),
+        }));
+    }
+    server.ingest(ORG_A, json!(turns)).await;
+    let web = server.project(ORG_A, 1).await;
+
+    let first = server.search(json!({"query": "walrus", "limit": 2})).await;
+    let first = first.ok();
+    let cursor = &first["next_cursor"];
+    let args = json!({"query": "walrus", "limit": 20, "cursor": cursor});
+    let rest = server.search(args).await.ok();
+    assert_eq!([ids(&first), ids(&rest)].concat(), [1, 2, 3, 4, 5].map(id));
+    assert_eq!(rest["next_cursor"], Value::Null);
+    let other = json!({"query": "penguin", "cursor": cursor});
+    let reply = server.search(other).await;
+    reply.assert_error(400, "invalid_argument", Some("cursor"));
+
+    let first = server.get("sessions?limit=2").await.ok();
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let rest = server.get(&format!("sessions?cursor={cursor}")).await.ok();
+    assert_eq!([ids(&first), ids(&rest)].concat(), [5, 4, 3, 2, 1].map(id));
+    for query in [
+        format!("cursor={cursor}&status=todo"),
+        format!("cursor={cursor}&project_id={web}"),
+        format!("cursor=A{cursor}"),
+        "cursor=".to_owned(),
+    ] {
+        let reply = server.get(&format!("sessions?{query}")).await;
+        reply.assert_error(400, "invalid_argument", Some("cursor"));
+    }
+
+    let first = server.get(&format!("{}?turns_limit=3", path(1))).await.ok();
+    let cursor = first["turns_next_cursor"].as_str().unwrap();
+    let next = |n| format!("{}?turns_cursor={cursor}", path(n));
+    let rest = server.get(&next(1)).await.ok();
+    assert_eq!(first["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(rest["turns"][0]["turn_id"], json!(id(1001)));
+    assert_eq!(rest["turns_next_cursor"], Value::Null);
+    let reply = server.get(&next(2)).await;
+    reply.assert_error(400, "invalid_argument", Some("turns_cursor"));
+}
+
+#[tokio::test]
+async fn bad_arguments_name_their_field() {
+    let server = Server::new();
+    server.add(1, None, "walrus", "").await;
+    for (args, field) in [
+        (json!({}), "query"),
+        (json!({"query": " \n"}), "query"),
+        (json!({"query": "ỗ".repeat(501)}), "query"),
+        (json!({"query": 5}), "query"),
+        (json!({"query": "a", "limit": 0}), "limit"),
+        (json!({"query": "a", "limit": 21}), "limit"),
+        (json!({"query": "a", "status": []}), "status"),
+        (json!({"query": "a", "status": "idle"}), "status"),
+        (json!({"query": "a", "project_id": "p"}), "project_id"),
+        (json!({"query": "a", "org_id": ORG_B}), "org_id"),
+    ] {
+        let reply = server.search(args).await;
+        reply.assert_error(400, "invalid_argument", Some(field));
+    }
+    let long = json!({"query": "a", "ỗ".repeat(65): 1});
+    let reply = server.search(long).await;
+    reply.assert_error(400, "invalid_argument", Some(&"ỗ".repeat(64)));
+    for body in [json!([]), json!("walrus"), Value::Null] {
+        let reply = server.search(body).await;
+        reply.assert_error(400, "invalid_argument", None);
+    }
+    let longest = json!({"query": "ỗ".repeat(500), "limit": 20});
+    server.search(longest).await.ok();
+
+    let one = path(1);
+    for (path, field) in [
+        ("sessions?limit=0".to_owned(), "limit"),
+        ("sessions?limit=21".to_owned(), "limit"),
+        ("sessions?limit=ten".to_owned(), "limit"),
+        ("sessions?limit=".to_owned(), "limit"),
+        ("sessions?limit=1&limit=1".to_owned(), "limit"),
+        ("sessions?status=".to_owned(), "status"),
+        ("sessions?status=idle,idle".to_owned(), "status"),
+        ("sessions?status=sleeping".to_owned(), "status"),
+        ("sessions?project_id=p".to_owned(), "project_id"),
+        (format!("sessions?org_id={ORG_B}"), "org_id"),
+        ("sessions?query=walrus".to_owned(), "query"),
+        (format!("{one}?turns_limit=21"), "turns_limit"),
+        (format!("{one}?limit=5"), "limit"),
+        (format!("{one}?session_id={X}"), "session_id"),
+        (format!("{one}/related?limit=0"), "limit"),
+        (format!("{one}/related?cursor=a"), "cursor"),
+        (format!("{one}/related?session_id={X}"), "session_id"),
+    ] {
+        let reply = server.get(&path).await;
+        reply.assert_error(400, "invalid_argument", Some(field));
+    }
+}
+
+#[tokio::test]
+async fn ten_results_without_a_limit() {
+    let server = Server::new();
+    for n in 1..=12 {
+        server.add(n, None, "OAuth callback", "").await;
+    }
+    let related = format!("{}/related", path(1));
+    for reply in [
+        server.search(json!({"query": "oauth"})).await,
+        server.get("sessions").await,
+        server.get(&related).await,
+    ] {
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(ids(&reply.ok()).len(), 10);
+    }
+}
+
+// --------------------------------------------------------------- scope
+
+#[tokio::test]
+async fn unreadable_sessions_all_look_the_same() {
+    let server = Server::new();
+    server.add(1, None, "walrus", "").await;
+    let event = json!([{
+        "kind": "session_upserted", "session_id": id(2), "project_id": null, "name": null,
+        "executor": null, "created_at": at(0), "updated_at": at(0),
+    }]);
+    server.ingest(ORG_B, event).await;
+    assert_eq!(server.get(&path(1)).await.status, 200);
+    for suffix in ["", "/related"] {
+        let unknown = server.get(&format!("sessions/{X}{suffix}")).await;
+        unknown.assert_error(404, "not_found", None);
+        for (session, token) in [
+            (id(2).to_string(), &server.personal),
+            (id(1).to_string(), &server.limited),
+            ("not-a-uuid".to_owned(), &server.personal),
+        ] {
+            let path = format!("sessions/{session}{suffix}");
+            let reply = server.get_from(ORG_A, &path, token).await;
+            assert_eq!((reply.status, &reply.body), (404, &unknown.body), "{path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn projects_outside_the_scope_all_look_the_same() {
+    let server = Server::new();
+    let ours = server.project(ORG_A, 1).await;
+    let theirs = server.project(ORG_B, 1).await;
+    server.add(1, Some(ours), "walrus", "").await;
+    let mut bodies = Vec::new();
+    for (project, token) in [
+        (theirs, &server.personal),
+        (id(0xABCD), &server.personal),
+        (ours, &server.limited),
+        (theirs, &server.limited),
+    ] {
+        let args = json!({"query": "walrus", "project_id": project});
+        let list = format!("sessions?project_id={project}");
+        let related = format!("{}/related?project_id={project}", path(1));
+        for reply in [
+            server.get_from(ORG_A, &related, token).await,
+            server.post_to(ORG_A, "sessions/search", token, args).await,
+            server.get_from(ORG_A, &list, token).await,
+        ] {
+            reply.assert_error(403, "forbidden_scope", None);
+            bodies.push(reply.body);
+        }
+    }
+    assert!(bodies.iter().all(|b| *b == bodies[0]));
+
+    let listed = server.get_from(ORG_A, "sessions", &server.limited).await;
+    assert!(ids(&listed.ok()).is_empty());
+    let args = json!({"query": "walrus"});
+    let found = server.post_to(ORG_A, "sessions/search", &server.limited, args);
+    assert!(ids(&found.await.ok()).is_empty());
+}
+
+#[tokio::test]
+async fn only_readers_of_the_org_may_read() {
+    let server = Server::new();
+    server.add(1, None, "walrus", "").await;
+    let minted = server
+        .post_to(
+            ORG_A,
+            "tokens/agent",
+            &server.local,
+            json!({"session_id": id(1)}),
+        )
+        .await;
+    let agent = minted.body["token"].as_str().unwrap();
+    let one = path(1);
+    let related = format!("{one}/related");
+    for (token, status, code) in [
+        (server.local.as_str(), 403, "forbidden_scope"),
+        (server.personal_b.as_str(), 403, "forbidden_scope"),
+        (agent, 401, "unauthorized"),
+        ("sst_nobody", 401, "unauthorized"),
+    ] {
+        let args = json!({"query": "walrus"});
+        for reply in [
+            server.post_to(ORG_A, "sessions/search", token, args).await,
+            server.get_from(ORG_A, "sessions", token).await,
+            server.get_from(ORG_A, &one, token).await,
+            server.get_from(ORG_A, &related, token).await,
+        ] {
+            reply.assert_error(status, code, None);
+            assert!(!reply.body.to_string().contains("walrus"));
+            if token == agent {
+                let challenge = reply.headers[header::WWW_AUTHENTICATE].to_str().unwrap();
+                assert!(challenge.contains("wrong_audience"), "{challenge}");
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ revision
+
+/// V9 of story 4. A client would keep data stamped with a newer revision.
+#[tokio::test]
+async fn the_revision_is_from_before_the_read() {
+    let records = Arc::new(InMemoryRecordStore::default());
+    let server = Server::reading(records.clone(), Arc::new(WriteAfterRead(records.clone())));
+    server.add(1, None, "walrus", "").await;
+    let one = path(1);
+    let related = format!("{one}/related");
+    for path in ["sessions/search", "sessions", &one, &related] {
+        let before = records.revision(ORG_A).await.unwrap();
+        let reply = match path {
+            "sessions/search" => server.search(json!({"query": "walrus"})).await,
+            _ => server.get(path).await,
+        };
+        assert_eq!((reply.status, reply.revision()), (200, before), "{path}");
+        assert!(records.revision(ORG_A).await.unwrap() > before, "{path}");
+    }
+}
+
+// ----------------------------------------------------------------- mcp
+
+#[tokio::test]
+async fn rest_and_mcp_give_the_same_answers() {
+    let server = Server::new();
+    let web = server.project(ORG_A, 1).await;
+    for n in 1..=4 {
+        let project = (n % 2 == 0).then_some(web);
+        server
+            .add(n, project, "Lỗi đăng nhập OAuth callback", "Đã sửa")
+            .await;
+    }
+    for args in [
+        json!({"query": "lỗi đăng nhập", "limit": 3, "status": ["todo", "idle"]}),
+        json!({"query": "oauth", "project_id": web}),
+        json!({"query": "oauth", "limit": 21}),
+        json!({"query": "oauth", "project_id": X}),
+    ] {
+        let rest = server.search(args.clone()).await.body;
+        assert_eq!(rest, server.tool("search_sessions", &args).await);
+    }
+    let one = path(1);
+    for (path, tool, args) in [
+        (
+            "sessions?limit=3&status=idle,todo".to_owned(),
+            "list_sessions",
+            json!({"limit": 3, "status": ["todo", "idle"]}),
+        ),
+        (
+            format!("sessions?project_id={web}"),
+            "list_sessions",
+            json!({"project_id": web}),
+        ),
+        (
+            format!("{one}?turns_limit=1"),
+            "get_session",
+            json!({"session_id": id(1), "turns_limit": 1}),
+        ),
+        (
+            format!("sessions/{X}"),
+            "get_session",
+            json!({"session_id": X}),
+        ),
+        (
+            format!("{one}/related?limit=2&project_id={web}"),
+            "related_sessions",
+            json!({"session_id": id(1), "limit": 2, "project_id": web}),
+        ),
+    ] {
+        let rest = server.get(&path).await.body;
+        assert!(rest.is_object());
+        assert_eq!(rest, server.tool(tool, &args).await, "{path}");
+    }
+}
+
+// ---------------------------------------------------------------- logs
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn logs_hold_no_query_text_cursor_or_token() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let filter = tracing_subscriber::EnvFilter::new("trace");
+    let subscriber = session_store::log_subscriber(move || writer.clone(), filter);
+    // Global, since the other tests race to register the same log statements.
+    // They only add to it.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+
+    let server = Server::new();
+    for n in [1, 2] {
+        server.add(n, None, "walrus-text", "walrus-summary").await;
+    }
+    let args = json!({"query": "walrus", "limit": 1});
+    let cursor = server.search(args).await.ok()["next_cursor"].clone();
+    let cursor = cursor.as_str().unwrap();
+    for (args, status) in [
+        (json!({"query": "walrus", "cursor": cursor}), 200),
+        (json!({"query": "walrus", "walrus": "walrus"}), 400),
+        (json!(["walrus"]), 400),
+    ] {
+        assert_eq!(server.search(args).await.status, status);
+    }
+    let listed = server.get("sessions?limit=1").await.ok();
+    let list_cursor = listed["next_cursor"].as_str().unwrap();
+    for (path, status) in [
+        (format!("sessions?cursor={list_cursor}"), 200),
+        ("sessions?walrus=walrus&status=walrus".to_owned(), 400),
+        ("sessions/walrus".to_owned(), 404),
+        (path(1), 200),
+        (format!("{}/related?limit=walrus", path(1)), 400),
+        (format!("{}/related", path(1)), 200),
+    ] {
+        assert_eq!(server.get(&path).await.status, status, "{path}");
+    }
+
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("events ingested"), "{logs}");
+    let tokens = [&server.personal, &server.local];
+    for forbidden in ["walrus", cursor, list_cursor, tokens[0], tokens[1]] {
+        assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
+    }
+}

@@ -24,10 +24,10 @@ use session_store::{
         jwt::JwtService, ports::SessionLocator, provider::ProviderRegistry, sst,
     },
     config::SessionStoreConfig,
-    domain::{NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
+    domain::{KeepAll, NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
     http, in_memory_auth,
-    ports::{KeywordLookup, RecordStore, SessionView},
-    services::ingest::Ingest,
+    ports::{KeywordLookup, RecordStore, SessionFilter, SessionView},
+    services::{ingest::Ingest, search::Search},
     state::AppState,
 };
 use tower::ServiceExt;
@@ -111,6 +111,13 @@ fn without(mut event: Value, field: &str) -> Value {
 
 // -------------------------------------------------------------- harness
 
+fn everything() -> SessionFilter {
+    SessionFilter {
+        projects: ProjectScope::All,
+        retention: Arc::new(KeepAll),
+    }
+}
+
 struct Server {
     app: Router,
     records: Arc<InMemoryRecordStore>,
@@ -189,8 +196,9 @@ impl Server {
         );
         let service = auth.service.clone();
         let ingest = Arc::new(Ingest::new(records.clone()));
+        let query = Arc::new(Search::new(records.clone(), Arc::new(KeepAll)));
         Self {
-            app: http::router(AppState::new(auth, ingest, cfg.max_bytes)),
+            app: http::router(AppState::new(auth, ingest, query, cfg.max_bytes)),
             records,
             auth: service,
             jwt: JwtService::new(&cfg.auth, Clock::system()),
@@ -262,7 +270,10 @@ impl Server {
 
     async fn lookup(&self, org: Uuid, text: &str) -> KeywordLookup {
         let keys = query_keys(text);
-        self.records.lookup_keywords(org, &keys).await.unwrap()
+        self.records
+            .lookup_keywords(org, &keys, &everything(), None)
+            .await
+            .unwrap()
     }
 
     /// The turns of org A that mention `word`.
@@ -854,7 +865,10 @@ async fn readers_never_see_half_a_batch() {
                 let keys = query_keys("walrus penguin");
                 let (mut last, mut seen) = (0, [false; 3]);
                 while !done.load(Ordering::Relaxed) {
-                    let found = records.lookup_keywords(ORG_A, &keys).await.unwrap();
+                    let found = records
+                        .lookup_keywords(ORG_A, &keys, &everything(), None)
+                        .await
+                        .unwrap();
                     assert!(found.revision >= last);
                     last = found.revision;
                     let mut mentioned = 0;

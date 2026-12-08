@@ -10,6 +10,7 @@ pub mod http;
 pub mod mcp;
 pub mod ports;
 pub mod services;
+pub mod session_api;
 pub mod state;
 
 use std::{net::SocketAddr, sync::Arc};
@@ -34,7 +35,8 @@ use crate::{
     },
     config::{AuthConfig, ConfigError, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
-    services::ingest::Ingest,
+    domain::KeepAll,
+    services::{ingest::Ingest, search::Search},
     state::{AppState, Auth},
 };
 
@@ -141,7 +143,8 @@ pub fn in_memory_state(
 ) -> AppState {
     let records = Arc::new(InMemoryRecordStore::default());
     let auth = in_memory_auth(&cfg.auth, tenancy, providers, records.clone(), clock);
-    AppState::new(auth, Arc::new(Ingest::new(records)), cfg.max_bytes)
+    let query = Arc::new(Search::new(records.clone(), Arc::new(KeepAll)));
+    AppState::new(auth, Arc::new(Ingest::new(records)), query, cfg.max_bytes)
 }
 
 /// Loads and validates config, then serves until SIGINT/SIGTERM.

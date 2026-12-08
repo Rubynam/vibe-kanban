@@ -1,0 +1,192 @@
+[
+  {
+    "step": "init",
+    "method": "POST",
+    "url": "/v1/oauth/web/init",
+    "body": {
+      "provider": "github",
+      "return_to": "http://127.0.0.1:3000/cb",
+      "app_challenge": "0a9d3ca907eeef46f14b06e71a4f507d0271556458c460d7fd6f274cf0b8421c"
+    },
+    "save": {
+      "handoff_id": "/body/handoff_id",
+      "authorize_url": "/body/authorize_url"
+    }
+  },
+  {
+    "step": "start",
+    "method": "GET",
+    "url": "{{authorize_url}}",
+    "save": {
+      "state": "/redirect/query/state"
+    }
+  },
+  {
+    "step": "callback",
+    "method": "GET",
+    "url": "/v1/oauth/github/callback?state={{state}}&code=101",
+    "save": {
+      "app_code": "/redirect/query/app_code"
+    }
+  },
+  {
+    "step": "redeem",
+    "method": "POST",
+    "url": "/v1/oauth/web/redeem",
+    "body": {
+      "handoff_id": "{{handoff_id}}",
+      "app_code": "{{app_code}}",
+      "app_verifier": "integration-test-verifier"
+    },
+    "save": {
+      "access": "/body/access_token"
+    }
+  },
+  {
+    "step": "create a project",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "project_upserted",
+          "local_project_id": "00000000-0000-4000-8000-000000000011",
+          "name": "Web",
+          "updated_at": "2026-01-05T10:00:00Z"
+        }
+      ]
+    },
+    "save": {
+      "project": "/body/results/0/project_id"
+    }
+  },
+  {
+    "step": "create two sessions",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": "{{project}}",
+          "name": "Đăng nhập",
+          "executor": "CLAUDE_CODE",
+          "created_at": "2026-01-05T10:00:00Z",
+          "updated_at": "2026-01-05T10:00:00Z"
+        },
+        {
+          "kind": "turn_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "turn_id": "00000000-0000-4000-8000-000000000071",
+          "content_hash": "h",
+          "prompt": "Lỗi đăng nhập OAuth callback",
+          "summary": "Đã sửa redirect",
+          "created_at": "2026-01-05T10:00:00Z",
+          "updated_at": "2026-01-05T10:00:00Z"
+        },
+        {
+          "kind": "session_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "executor": "CLAUDE_CODE",
+          "created_at": "2026-01-05T11:00:00Z",
+          "updated_at": "2026-01-05T11:00:00Z"
+        },
+        {
+          "kind": "turn_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "turn_id": "00000000-0000-4000-8000-000000000072",
+          "content_hash": "h",
+          "prompt": "Refresh token cho OAuth callback",
+          "summary": null,
+          "created_at": "2026-01-05T11:00:00Z",
+          "updated_at": "2026-01-05T11:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "search without accents",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions/search",
+    "bearer": "{{access}}",
+    "body": {
+      "query": "loi dang nhap"
+    }
+  },
+  {
+    "step": "list the first",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions?limit=1&status=todo,idle",
+    "bearer": "{{access}}",
+    "save": {
+      "cursor": "/body/next_cursor"
+    }
+  },
+  {
+    "step": "list the next",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions?limit=1&status=idle,todo&cursor={{cursor}}",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "get",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions/00000000-0000-4000-8000-000000000051",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "related",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions/00000000-0000-4000-8000-000000000051/related",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "bad limit",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions?limit=21",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "unknown session",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions/00000000-0000-4000-8000-0000000000ff",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "unknown project",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions?project_id=00000000-0000-4000-8000-0000000000ff",
+    "bearer": "{{access}}"
+  },
+  {
+    "step": "a local server may not read",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions",
+    "bearer": "sst_dev_local_server_token"
+  },
+  {
+    "step": "delete one",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_deleted",
+          "session_id": "00000000-0000-4000-8000-000000000051"
+        }
+      ]
+    }
+  },
+  {
+    "step": "it is gone",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions",
+    "bearer": "{{access}}"
+  }
+]

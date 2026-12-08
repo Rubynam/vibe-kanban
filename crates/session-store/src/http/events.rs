@@ -110,7 +110,7 @@ impl From<IngestError> for ApiError {
                 message,
             },
             EventError::Invalid { field, .. } => Self::InvalidArgument {
-                field: Some(field),
+                field: Some(field.into()),
                 message,
             },
         };

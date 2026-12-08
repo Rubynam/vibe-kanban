@@ -6,6 +6,7 @@ pub mod events;
 pub mod health;
 pub mod json;
 pub mod rate_limit;
+pub mod sessions;
 
 use std::sync::Arc;
 
@@ -44,7 +45,9 @@ pub fn router(state: AppState) -> Router {
         .route("/readyz", get(health::readyz))
         .nest(
             "/v1",
-            auth_routes::router(&state).merge(events::router(&state)),
+            auth_routes::router(&state)
+                .merge(events::router(&state))
+                .merge(sessions::router(&state)),
         )
         .fallback(not_found)
         .with_state(state)

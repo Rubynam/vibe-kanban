@@ -1,6 +1,6 @@
 # Story 5: pseudocode for reading sessions
 
-Written before the code. Story 5a is implemented in `src/services/search.rs`; where the two differ, the code is right. Story 5b is still a draft.
+Written before the code. Story 5a is implemented in `src/services/search.rs`, and 5b in `src/session_api/` and `src/http/sessions.rs`. Where they differ, the code is right.
 
 | File | Covers | Build spec |
 | --- | --- | --- |

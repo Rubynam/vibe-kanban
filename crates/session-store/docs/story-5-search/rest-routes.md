@@ -2,8 +2,6 @@
 
 Pseudocode. Names marked *existing* are already in the crate.
 
-The routes, the `related` route and the use of snippets are **proposals**. They are open questions 1 to 3 of spec 5b.
-
 ## Routes
 
 All are under `/v1/orgs/{org_id}` and need `sessions:read`.
@@ -15,11 +13,11 @@ All are under `/v1/orgs/{org_id}` and need `sessions:read`.
 | `GET /sessions/{session_id}` | `turns_limit`, `turns_cursor` | `SessionQuery::get` |
 | `GET /sessions/{session_id}/related` | `status`, `project_id`, `limit` | `SessionQuery::related` |
 
-Search is a POST so that the query text is not in the URL, which proxies write to their logs.
+Responses are `Cache-Control: no-store`. Search is a POST so that the query text is not in the URL, which proxies write to their logs.
 
 ## Shared module: session_api
 
-The code below exists today inside `mcp/`. It moves to `session_api/`, and both `mcp/` and `http/` call it.
+Both `mcp/` and `http/` call it. Response fields are those of `mcp/tools.schema.json`.
 
 ```text
 search(query_service, auth, args: JSON object) -> SearchOutput or QueryError:

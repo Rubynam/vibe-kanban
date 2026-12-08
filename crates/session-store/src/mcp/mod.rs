@@ -1,9 +1,7 @@
 //! The read-only `/mcp` adapter (AD-17): MCP Streamable HTTP over
-//! [`SessionQuery`]. It depends only on `services::query`, `auth` and
-//! `domain`, plus the crate-wide error envelope.
+//! [`SessionQuery`]. It depends only on `session_api`, `services::query` and
+//! `auth`, plus the crate-wide error envelope.
 
-mod cursor;
-mod dto;
 mod map;
 mod server;
 

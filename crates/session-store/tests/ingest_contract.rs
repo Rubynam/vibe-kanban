@@ -27,7 +27,7 @@ use session_store::{
     domain::{KeepAll, NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
     http, in_memory_auth,
     ports::{KeywordLookup, RecordStore, SessionFilter, SessionView},
-    services::ingest::Ingest,
+    services::{ingest::Ingest, search::Search},
     state::AppState,
 };
 use tower::ServiceExt;
@@ -196,8 +196,9 @@ impl Server {
         );
         let service = auth.service.clone();
         let ingest = Arc::new(Ingest::new(records.clone()));
+        let query = Arc::new(Search::new(records.clone(), Arc::new(KeepAll)));
         Self {
-            app: http::router(AppState::new(auth, ingest, cfg.max_bytes)),
+            app: http::router(AppState::new(auth, ingest, query, cfg.max_bytes)),
             records,
             auth: service,
             jwt: JwtService::new(&cfg.auth, Clock::system()),

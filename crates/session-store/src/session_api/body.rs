@@ -1,0 +1,240 @@
+//! Response bodies. Names and nullability follow `mcp/tools.schema.json`.
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::{
+    domain::{
+        DurationBucket, SNIPPET_LEAD, SessionStatus, SnippetPolicy, StateTransition,
+        TransitionKind, snippet,
+    },
+    services::query::{SearchHit, SessionDetail, SessionSummary, TurnView},
+};
+
+const KEYWORDS_MAX: usize = 10;
+const KEYWORD_LEN_MAX: usize = 64;
+
+#[derive(Serialize)]
+pub struct SessionHitDto {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub name: Option<String>,
+    pub status: SessionStatus,
+    pub executor: String,
+    pub active_subagent: Option<String>,
+    pub status_since: DateTime<Utc>,
+    pub duration_bucket: DurationBucket,
+    /// `f64`, since serde_json writes an `f32` differently as text and as `Value`.
+    pub score: f64,
+    pub matched_keywords: Vec<String>,
+    pub snippet: String,
+}
+
+#[derive(Serialize)]
+pub struct SearchSessionsOutput {
+    pub items: Vec<SessionHitDto>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct RelatedSessionsOutput {
+    pub source_session_id: Uuid,
+    pub items: Vec<SessionHitDto>,
+}
+
+#[derive(Serialize)]
+pub struct SessionDetailDto {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub project_name: String,
+    pub name: Option<String>,
+    pub status: SessionStatus,
+    pub executor: String,
+    pub active_subagent: Option<String>,
+    pub status_since: DateTime<Utc>,
+    pub duration_bucket: DurationBucket,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub last_summary: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct TransitionDto {
+    pub from: Option<SessionStatus>,
+    pub to: SessionStatus,
+    pub at: DateTime<Utc>,
+    pub reason: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct TurnDto {
+    pub turn_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub prompt_snippet: Option<String>,
+    pub summary_snippet: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct GetSessionOutput {
+    pub session: SessionDetailDto,
+    pub transitions: Vec<TransitionDto>,
+    pub turns: Vec<TurnDto>,
+    pub turns_next_cursor: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SessionListItemDto {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub name: Option<String>,
+    pub status: SessionStatus,
+    pub executor: String,
+    pub active_subagent: Option<String>,
+    pub status_since: DateTime<Utc>,
+    pub duration_bucket: DurationBucket,
+    pub last_summary: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ListSessionsOutput {
+    pub items: Vec<SessionListItemDto>,
+    pub next_cursor: Option<String>,
+}
+
+fn prefix(text: &str) -> String {
+    snippet(text, SnippetPolicy::Prefix)
+}
+
+/// Blank text becomes `null`.
+fn nullable(text: Option<&str>) -> Option<String> {
+    text.map(prefix).filter(|s| !s.is_empty())
+}
+
+/// A window around the earliest lexical match, or the start of the best chunk.
+pub fn search_hit(hit: SearchHit, now: DateTime<Utc>) -> SessionHitDto {
+    let text = snippet(
+        &hit.best_chunk_text,
+        SnippetPolicy::Window {
+            matches: &hit.match_offsets,
+            lead: SNIPPET_LEAD,
+        },
+    );
+    session_hit(hit, text, now)
+}
+
+/// The start of the best chunk, or else of the last turn summary.
+pub fn related_hit(hit: SearchHit, now: DateTime<Utc>) -> SessionHitDto {
+    let text = nullable(Some(&hit.best_chunk_text))
+        .or_else(|| nullable(hit.session.last_summary.as_deref()))
+        .unwrap_or_default();
+    session_hit(hit, text, now)
+}
+
+fn session_hit(hit: SearchHit, snippet: String, now: DateTime<Utc>) -> SessionHitDto {
+    let s = hit.session;
+    SessionHitDto {
+        session_id: s.session_id,
+        project_id: s.project_id,
+        name: nullable(s.name.as_deref()),
+        status: s.status,
+        executor: s.executor,
+        active_subagent: s.active_subagent,
+        status_since: s.status_since,
+        duration_bucket: DurationBucket::of(now - s.status_since),
+        score: hit.score.into(),
+        // A shortened keyword would no longer be canonical, so drop long ones.
+        matched_keywords: hit
+            .matched_keywords
+            .into_iter()
+            .filter(|k| k.chars().count() <= KEYWORD_LEN_MAX)
+            .take(KEYWORDS_MAX)
+            .collect(),
+        snippet,
+    }
+}
+
+pub fn list_item(s: SessionSummary, now: DateTime<Utc>) -> SessionListItemDto {
+    SessionListItemDto {
+        session_id: s.session_id,
+        project_id: s.project_id,
+        name: nullable(s.name.as_deref()),
+        status: s.status,
+        executor: s.executor,
+        active_subagent: s.active_subagent,
+        status_since: s.status_since,
+        duration_bucket: DurationBucket::of(now - s.status_since),
+        last_summary: nullable(s.last_summary.as_deref()),
+    }
+}
+
+pub fn session_detail(detail: &SessionDetail, now: DateTime<Utc>) -> SessionDetailDto {
+    let s = &detail.session;
+    SessionDetailDto {
+        session_id: s.session_id,
+        project_id: s.project_id,
+        project_name: prefix(&detail.project_name),
+        name: nullable(s.name.as_deref()),
+        status: s.status,
+        executor: s.executor.clone(),
+        active_subagent: s.active_subagent.clone(),
+        status_since: s.status_since,
+        duration_bucket: DurationBucket::of(now - s.status_since),
+        created_at: detail.created_at,
+        updated_at: detail.updated_at,
+        last_summary: nullable(s.last_summary.as_deref()),
+    }
+}
+
+pub fn transition(t: &StateTransition) -> TransitionDto {
+    TransitionDto {
+        from: t.from,
+        to: t.to,
+        at: t.at,
+        reason: match t.kind {
+            TransitionKind::Normal => "event",
+            TransitionKind::Resync => "resync",
+        },
+    }
+}
+
+pub fn turn(t: &TurnView) -> TurnDto {
+    TurnDto {
+        turn_id: t.turn_id,
+        created_at: t.created_at,
+        prompt_snippet: nullable(t.prompt.as_deref()),
+        summary_snippet: nullable(t.summary.as_deref()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn related_snippet_falls_back_to_the_last_summary() {
+        let related = |chunk: &str, summary: Option<&str>| {
+            let hit = SearchHit {
+                session: SessionSummary {
+                    session_id: Uuid::nil(),
+                    project_id: Uuid::nil(),
+                    name: None,
+                    status: SessionStatus::Idle,
+                    executor: String::new(),
+                    active_subagent: None,
+                    status_since: Utc::now(),
+                    last_summary: summary.map(str::to_owned),
+                },
+                score: 0.5,
+                matched_keywords: Vec::new(),
+                best_chunk_text: chunk.to_owned(),
+                match_offsets: Vec::new(),
+            };
+            related_hit(hit, Utc::now()).snippet
+        };
+        assert_eq!(related("chunk", Some("summary")), "chunk");
+        assert_eq!(related(" \n ", Some("summary")), "summary");
+        assert_eq!(related("", Some(" ")), "");
+        assert_eq!(related("", None), "");
+    }
+}

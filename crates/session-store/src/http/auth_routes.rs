@@ -80,7 +80,7 @@ impl From<HandoffError> for ApiError {
             HandoffError::InvalidChallenge => "app_challenge",
         };
         Self::InvalidArgument {
-            field: Some(field),
+            field: Some(field.into()),
             message: err.to_string(),
         }
     }
@@ -141,7 +141,7 @@ async fn start(
     query: Result<Query<StartQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(|_| ApiError::InvalidArgument {
-        field: Some("handoff_id"),
+        field: Some("handoff_id".into()),
         message: "handoff_id must be a UUID".into(),
     })?;
     let url = state
@@ -165,7 +165,7 @@ async fn callback(
     query: Result<Query<CallbackQuery>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let Query(query) = query.map_err(|_| ApiError::InvalidArgument {
-        field: Some("state"),
+        field: Some("state".into()),
         message: "state is required".into(),
     })?;
     let url = state

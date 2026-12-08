@@ -1,0 +1,331 @@
+[
+  {
+    "step": "init",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "handoff_id": "<uuid>",
+      "authorize_url": "<string>",
+      "expires_at": "<datetime>"
+    }
+  },
+  {
+    "step": "start",
+    "status": 302,
+    "redirect": {
+      "url": "https://github.example/authorize",
+      "query": {
+        "client_id": "test-client-id",
+        "state": "<string>",
+        "redirect_uri": "{{base_url}}/v1/oauth/github/callback",
+        "allow_signup": "false",
+        "scope": "read:user user:email"
+      }
+    }
+  },
+  {
+    "step": "callback",
+    "status": 302,
+    "redirect": {
+      "url": "http://127.0.0.1:3000/cb",
+      "query": {
+        "handoff_id": "{{handoff_id}}",
+        "app_code": "<string>"
+      }
+    }
+  },
+  {
+    "step": "redeem",
+    "status": 200,
+    "headers": {
+      "cache-control": "no-store"
+    },
+    "body": {
+      "access_token": "<jwt>",
+      "refresh_token": "<jwt>",
+      "user_id": "<uuid>",
+      "email": "user-101@example.com"
+    }
+  },
+  {
+    "step": "create a project",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "1"
+    },
+    "body": {
+      "revision": 1,
+      "results": [
+        {
+          "outcome": "applied",
+          "project_id": "<uuid>"
+        }
+      ]
+    }
+  },
+  {
+    "step": "create two sessions",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "revision": 2,
+      "results": [
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        },
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "search without accents",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "items": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": "{{project}}",
+          "name": "Đăng nhập",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T10:00:00Z",
+          "duration_bucket": ">4h",
+          "score": 0.016393441706895828,
+          "matched_keywords": [
+            "lỗi",
+            "nhập"
+          ],
+          "snippet": "Lỗi đăng nhập OAuth callback Đã sửa redirect"
+        },
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T11:00:00Z",
+          "duration_bucket": ">4h",
+          "score": 0.005464480724185705,
+          "matched_keywords": [
+            "callback",
+            "oauth",
+            "oauth callback"
+          ],
+          "snippet": "Refresh token cho OAuth callback"
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  {
+    "step": "list the first",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "items": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T11:00:00Z",
+          "duration_bucket": ">4h",
+          "last_summary": null
+        }
+      ],
+      "next_cursor": "<string>"
+    }
+  },
+  {
+    "step": "list the next",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "items": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": "{{project}}",
+          "name": "Đăng nhập",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T10:00:00Z",
+          "duration_bucket": ">4h",
+          "last_summary": "Đã sửa redirect"
+        }
+      ],
+      "next_cursor": null
+    }
+  },
+  {
+    "step": "get",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "session": {
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": "{{project}}",
+        "project_name": "Web",
+        "name": "Đăng nhập",
+        "status": "todo",
+        "executor": "CLAUDE_CODE",
+        "active_subagent": null,
+        "status_since": "2026-01-05T10:00:00Z",
+        "duration_bucket": ">4h",
+        "created_at": "2026-01-05T10:00:00Z",
+        "updated_at": "2026-01-05T10:00:00Z",
+        "last_summary": "Đã sửa redirect"
+      },
+      "transitions": [
+        {
+          "from": null,
+          "to": "todo",
+          "at": "2026-01-05T10:00:00Z",
+          "reason": "event"
+        }
+      ],
+      "turns": [
+        {
+          "turn_id": "00000000-0000-4000-8000-000000000071",
+          "created_at": "2026-01-05T10:00:00Z",
+          "prompt_snippet": "Lỗi đăng nhập OAuth callback",
+          "summary_snippet": "Đã sửa redirect"
+        }
+      ],
+      "turns_next_cursor": null
+    }
+  },
+  {
+    "step": "related",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "2"
+    },
+    "body": {
+      "source_session_id": "00000000-0000-4000-8000-000000000051",
+      "items": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T11:00:00Z",
+          "duration_bucket": ">4h",
+          "score": 0.005464480724185705,
+          "matched_keywords": [
+            "callback",
+            "oauth",
+            "oauth callback"
+          ],
+          "snippet": "Refresh token cho OAuth callback"
+        }
+      ]
+    }
+  },
+  {
+    "step": "bad limit",
+    "status": 400,
+    "body": {
+      "error": {
+        "code": "invalid_argument",
+        "message": "limit must be between 1 and 20",
+        "field": "limit"
+      }
+    }
+  },
+  {
+    "step": "unknown session",
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "not_found",
+        "message": "session not found"
+      }
+    }
+  },
+  {
+    "step": "unknown project",
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "forbidden_scope",
+        "message": "project_id is outside the scope of this token"
+      }
+    }
+  },
+  {
+    "step": "a local server may not read",
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "forbidden_scope",
+        "message": "the bearer token lacks the sessions:read scope"
+      }
+    }
+  },
+  {
+    "step": "delete one",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "3"
+    },
+    "body": {
+      "revision": 3,
+      "results": [
+        {
+          "outcome": "applied"
+        }
+      ]
+    }
+  },
+  {
+    "step": "it is gone",
+    "status": 200,
+    "headers": {
+      "x-store-revision": "3"
+    },
+    "body": {
+      "items": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "status": "todo",
+          "executor": "CLAUDE_CODE",
+          "active_subagent": null,
+          "status_since": "2026-01-05T11:00:00Z",
+          "duration_bucket": ">4h",
+          "last_summary": null
+        }
+      ],
+      "next_cursor": null
+    }
+  }
+]

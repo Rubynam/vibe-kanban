@@ -3,6 +3,8 @@
 //! Every error response has the shape
 //! `{"error":{"code":"snake_case","message":"…"}}`.
 
+use std::borrow::Cow;
+
 use axum::{
     Json,
     http::{StatusCode, header},
@@ -27,7 +29,8 @@ pub enum ApiError {
     StorageFull,
     #[error("{message}")]
     InvalidArgument {
-        field: Option<&'static str>,
+        /// Owned only for argument names the caller made up.
+        field: Option<Cow<'static, str>>,
         message: String,
     },
     #[error("{0}")]
@@ -79,9 +82,9 @@ impl ApiError {
         }
     }
 
-    fn field(&self) -> Option<&'static str> {
+    fn field(&self) -> Option<&str> {
         match self {
-            Self::InvalidArgument { field, .. } => *field,
+            Self::InvalidArgument { field, .. } => field.as_deref(),
             Self::InBatch { error, .. } => error.field(),
             _ => None,
         }
@@ -106,7 +109,7 @@ struct EnvelopeBody<'a> {
     code: &'a str,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    field: Option<&'static str>,
+    field: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index: Option<usize>,
 }
@@ -121,8 +124,8 @@ impl IntoResponse for ApiError {
                 code: self.code(),
                 message: self.public_message(),
                 field: self.field(),
-                index: match self {
-                    Self::InBatch { index, .. } => Some(index),
+                index: match &self {
+                    Self::InBatch { index, .. } => Some(*index),
                     _ => None,
                 },
             },

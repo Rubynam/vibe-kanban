@@ -2,7 +2,8 @@
 title: 'Serve search, list and get over REST'
 type: 'feature'
 created: '2026-12-08'
-status: 'draft'
+status: 'done'
+baseline_commit: '9b92ea254a6595d46c58484f0d5cc38790cb07ba'
 route: 'dispatch'
 review_loop_iteration: 0
 context:
@@ -44,17 +45,13 @@ context:
 
 </frozen-after-approval>
 
-## Open Questions
+## Decisions
 
-1. **Routes.** No spec defines them; spec 04 fixes only the prefix `/v1/orgs/{org}/sessions…`.
-   - A (recommended): `POST …/sessions/search` with a JSON body, `GET …/sessions?status=idle,failed&…`, `GET …/sessions/{id}`. Query text stays out of URLs, so out of proxy access logs.
-   - B: `GET …/sessions/search?query=…`. Easier to try by hand, but every proxy that logs URLs logs the query.
-2. **A `related` route.** The story names search, list and get. Spec 04's scope matrix also lists `related`, and CAP-4 compares each MCP tool with "the matching REST call".
-   - A (recommended): also add `GET …/sessions/{id}/related`, a thin route over what 5a builds.
-   - B: leave it out. Story 7 can then compare `related_sessions` only with the trait.
-3. **Turn text in get.** Spec 03 bans full turn text for MCP only.
-   - A (recommended): 300-character snippets, as in MCP. This fits CAP-4 and the 2 MiB tab cache.
-   - B: full prompt and summary. The Web UI could show whole turns from other machines, at the cost of large responses and a second response shape.
+Approved by the user on 2026-12-08:
+
+1. **Routes:** `POST …/sessions/search` with a JSON body, `GET …/sessions?status=idle,failed&…`, `GET …/sessions/{id}`. Query text stays out of URLs, so out of proxy access logs.
+2. **A `related` route:** `GET …/sessions/{id}/related`, a thin route over what 5a builds.
+3. **Turn text in get:** 300-character snippets, as in MCP.
 
 ## Code Map
 
@@ -68,11 +65,11 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `src/session_api/`, `src/mcp/` -- move arguments, limits, cursors and response bodies; `mcp/` calls the new module -- one read surface.
-- [ ] `src/error.rs` -- `QueryError` to `ApiError`.
-- [ ] `src/http/sessions.rs`, `src/http/mod.rs` -- the routes.
-- [ ] `src/state.rs`, `src/lib.rs` -- wire `Search` in.
-- [ ] `tests/search_contract.rs`, `tests/integration_test/` -- every matrix row over HTTP, and the criteria below.
+- [x] `src/session_api/`, `src/mcp/` -- move arguments, limits, cursors and response bodies; `mcp/` calls the new module -- one read surface.
+- [x] `src/error.rs` -- `QueryError` to `ApiError`.
+- [x] `src/http/sessions.rs`, `src/http/mod.rs` -- the routes.
+- [x] `src/state.rs`, `src/lib.rs` -- wire `Search` in.
+- [x] `tests/search_contract.rs`, `tests/integration_test/` -- every matrix row over HTTP, and the criteria below.
 
 **Acceptance Criteria:**
 - Given a store that commits a write right after a read took its data, when that read is answered, then `X-Store-Revision` is the one from before the write (V9 of story 4).
@@ -81,9 +78,43 @@ context:
 
 ## Implementation Notes
 
+- `session_api` also holds the cursor code, so a cursor from REST works in MCP and the other way round.
+- `score` is now an `f64` in the response body. As an `f32`, serde_json wrote different digits for REST and MCP. MCP output is unchanged.
+- Checked on the real binary, on a free port, with throwaway tokens: ingest, search, list, get, related, a bad limit, a local-server token, and get after a delete. Its `trace` log held no session text, query or token.
+
 ## Spec Change Log
 
 ## Review Triage Log
+
+B = Blind Hunter, E = Edge Case Hunter, V = Verification Gap. Run on 2026-12-08.
+
+| # | Finding | Verdict | Route | Evidence |
+|---|---------|---------|-------|----------|
+| B1 | `?session_id=` is told "must be given only once" | false | reject | True as written: the path already gives it. |
+| B2 | MCP wording reaches REST ("this tool", "an array") | low | reject | `error.field` is right. Other wording would change the MCP tools, which the frozen block forbids. |
+| B3 | `unavailable` has another message than in MCP | low | reject | Code and status match. The in-memory store never returns it, and `ApiError` has one message for all routes. |
+| B4 | The test for hidden sources does not look at the body | low | patch | It now does. |
+| B5 | No store failure over HTTP | low | reject | The mapping has a unit test. Same as V10 of story 4: wait for an adapter that can fail. |
+| B6 | The log test has no cursor from a URL | medium | patch | A list cursor is now used and searched for, and every status is asserted. |
+| B7 | A repeated JSON key is accepted | low | reject | Usual JSON behaviour, the same as in `/mcp` and the other routes. |
+| B8 | No `Cache-Control` | medium | patch | `no-store`, as on the auth routes: a browser may otherwise write session text to disk. |
+| B9 | A wrong method gets an empty 405 | low | defer | Older than this story and true of every route. Needs an error code that the spine does not list. |
+| B10 | Every path rejection is a 404 | low | reject | The other cause is a wrong route definition, which fails every test of the route. |
+| B11 | `rest-routes.md` is half updated | low | patch | Updated. |
+| B12 | Scores show `f32` digits | low | reject | The schema says only the order has meaning. MCP already returns these digits. |
+| B13 | `related` with a foreign project is untested | low | patch | Added. |
+| B14 | After a delete only the list is checked | false | reject | `deletes_and_moves_show_in_the_next_read` checks search, list and get. |
+| B15 | No TypeScript types | low | defer | Story 8 or 9 is the first TypeScript reader. |
+| E1 | Same as B9 | low | defer | See B9. |
+| E2 | A bad id with a bad argument is 404, not 400 | low | reject | Both are errors of the caller. |
+| E3 | `%FF` as id has another 404 message | low | reject | Not a valid path, so it tells nothing about sessions. |
+| E4 | Same as B7 | low | reject | See B7. |
+| E5 | Same as B4 | low | patch | See B4. |
+| E6 | Same as B3 | low | reject | See B3. |
+| V1 | Rate limit on the new routes is untested | medium | patch | `sessions/search` added to the 429 test. |
+| V2 | List cursor and `project_id` | medium | patch | Test added. |
+| V3 | Length of repeated argument names | low | patch | Test added. |
+| V4 | Default limit of `related` | low | patch | Test added for search, list and related. |
 
 ## Design Notes
 
@@ -92,7 +123,7 @@ Routes, argument handling and the error table are in `crates/session-store/docs/
 ```json
 POST /v1/orgs/{org_id}/sessions/search
 {"query":"lỗi đăng nhập","status":["idle"],"limit":5}
-→ {"items":[{"session_id":"…","status":"idle","score":0.0219,"matched_keywords":["lỗi","nhập"],"snippet":"…"}],"next_cursor":null}
+→ {"items":[{"session_id":"…","status":"idle","score":0.0164,"matched_keywords":["lỗi","nhập"],"snippet":"…"}],"next_cursor":null}
 ```
 
 ## Verification

@@ -2,7 +2,14 @@
 # Session data lives in process RAM only; the local server refills it after
 # a restart (CAP-2).
 #
-#   cd crates/session-store && SESSION_STORE_CONFIG_FILE=/path/to/config.toml docker compose up --build
+#   cd crates/session-store
+#   export SESSION_STORE_JWT_SECRET="$(openssl rand -base64 32)"   # keep it: a new key signs everyone out
+#   SESSION_STORE_CONFIG_FILE=/path/to/config.toml docker compose up --build
+#
+# SESSION_STORE_PUBLIC_URL is the URL clients use. It must be https://, or
+# http:// on a loopback host. Sign-in also needs an OAuth app whose callback is
+# <public url>/v1/oauth/github/callback (or /google/callback); without one,
+# only sst_ tokens work.
 
 services:
   session-store:
@@ -17,6 +24,17 @@ services:
       SESSION_STORE_CONFIG: /etc/session-store/session-store.toml
       SESSION_STORE_MAX_BYTES: ${SESSION_STORE_MAX_BYTES:-}
       SESSION_STORE_MAX_SESSIONS: ${SESSION_STORE_MAX_SESSIONS:-}
+      SESSION_STORE_PUBLIC_URL: ${SESSION_STORE_PUBLIC_URL:-http://localhost:${SESSION_STORE_PORT:-8090}}
+      SESSION_STORE_JWT_SECRET: ${SESSION_STORE_JWT_SECRET:?set SESSION_STORE_JWT_SECRET, for example to the output of openssl rand -base64 32}
+      SESSION_STORE_GITHUB_CLIENT_ID: ${SESSION_STORE_GITHUB_CLIENT_ID:-}
+      SESSION_STORE_GITHUB_CLIENT_SECRET: ${SESSION_STORE_GITHUB_CLIENT_SECRET:-}
+      SESSION_STORE_GOOGLE_CLIENT_ID: ${SESSION_STORE_GOOGLE_CLIENT_ID:-}
+      SESSION_STORE_GOOGLE_CLIENT_SECRET: ${SESSION_STORE_GOOGLE_CLIENT_SECRET:-}
+      SESSION_STORE_WEB_UI_ORIGIN: ${SESSION_STORE_WEB_UI_ORIGIN:-}
+      SESSION_STORE_ACCESS_TOKEN_TTL_SECS: ${SESSION_STORE_ACCESS_TOKEN_TTL_SECS:-}
+      SESSION_STORE_REFRESH_TOKEN_TTL_DAYS: ${SESSION_STORE_REFRESH_TOKEN_TTL_DAYS:-}
+      SESSION_STORE_REFRESH_TOKEN_OVERLAP_SECS: ${SESSION_STORE_REFRESH_TOKEN_OVERLAP_SECS:-}
+      SESSION_STORE_AGENT_TOKEN_TTL_SECS: ${SESSION_STORE_AGENT_TOKEN_TTL_SECS:-}
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ${SESSION_STORE_CONFIG_FILE:?set SESSION_STORE_CONFIG_FILE to your config file}:/etc/session-store/session-store.toml:ro

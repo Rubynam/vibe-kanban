@@ -2,6 +2,7 @@
 # Build from the repository root:
 #   docker build -f crates/session-store/Dockerfile .
 # No config is baked in: mount the config file at /etc/session-store/session-store.toml (readable by uid 10001), or the container exits at startup.
+# SESSION_STORE_PUBLIC_URL and SESSION_STORE_JWT_SECRET (or SESSION_STORE_JWT_SECRET_FILE) are required too; see docker-compose.yml.
 
 FROM rust:1.93-slim-bookworm AS builder
 

@@ -1,15 +1,26 @@
 # Example static tenancy config for session-store (spec 02).
-# Point SESSION_STORE_CONFIG at this file for local development.
+# Run the server with it, from crates/session-store:
+#   SESSION_STORE_CONFIG=session-store.example.toml \
+#   SESSION_STORE_PUBLIC_URL=http://localhost:8090 \
+#   SESSION_STORE_JWT_SECRET="$(openssl rand -base64 32)" \
+#   cargo run --bin session-store-server
+# Secrets (the JWT key, OAuth client secrets) come from the environment or from
+# <VAR>_FILE, never from this file. The file is read once, at startup.
 #
 # Token `sha256` values are the lowercase hex SHA-256 of the full `sst_…`
-# token string. Generate one with:
-#   printf '%s' 'sst_your_token_here' | shasum -a 256
-# Never put the token itself in this file.
+# token string. Make a token and its hash with:
+#   token="sst_$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
+#   printf '%s' "$token" | shasum -a 256
+# Never put the token itself in this file. To revoke a token, delete its entry
+# and restart; the agent tokens it issued stop working too.
 
 [[orgs]]
 id = "00000000-0000-4000-8000-000000000001"
 name = "Dev Org"
 
+# Who may use the org after signing in. `provider` is github or google.
+# `provider_user_id` is the numeric GitHub id (https://api.github.com/users/<login>)
+# or the Google account's `sub`, not a login name or an email address.
 [[members]]
 org_id = "00000000-0000-4000-8000-000000000001"
 provider = "github"

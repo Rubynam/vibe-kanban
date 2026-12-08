@@ -15,10 +15,13 @@ fn example_config() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("session-store.example.toml")
 }
 
+/// `envs` come on top of valid auth variables.
 fn command(envs: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(BIN);
     cmd.env_clear()
         .env("RUST_LOG", "info")
+        .env("SESSION_STORE_PUBLIC_URL", "http://localhost:8090")
+        .env("SESSION_STORE_JWT_SECRET", "A".repeat(44))
         .envs(envs.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -101,6 +104,32 @@ fn invalid_max_bytes_is_fatal() {
         assert!(!out.status.success(), "{raw}");
         assert!(logs(&out).contains("SESSION_STORE_MAX_BYTES"));
         assert!(logs(&out).contains("invalid_config"));
+    }
+}
+
+/// CT-AG-06, and the other fatal auth settings.
+#[test]
+fn invalid_auth_vars_are_fatal() {
+    let cfg = example_config();
+    for (var, value) in [
+        ("SESSION_STORE_AGENT_TOKEN_TTL_SECS", "901"),
+        ("SESSION_STORE_JWT_SECRET", ""),
+        ("SESSION_STORE_JWT_SECRET", "c2hvcnQtc2VjcmV0"),
+        ("SESSION_STORE_PUBLIC_URL", ""),
+        ("SESSION_STORE_PUBLIC_URL", "http://store.example.com"),
+        ("SESSION_STORE_GITHUB_CLIENT_ID", "only-the-id"),
+    ] {
+        let out = run_to_exit(&[
+            ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+            (var, value),
+        ]);
+        assert!(!out.status.success(), "{var}={value}");
+        let logs = logs(&out);
+        assert!(
+            logs.contains(var) && logs.contains("invalid_config"),
+            "{logs}"
+        );
+        assert!(!logs.contains("c2hvcnQtc2VjcmV0"));
     }
 }
 

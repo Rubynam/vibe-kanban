@@ -18,6 +18,15 @@
 id = "00000000-0000-4000-8000-000000000001"
 name = "Dev Org"
 
+# A role is a named list of scopes. Two are built in:
+#   admin  = sessions:read, tokens:manage, admin:reindex
+#   member = sessions:read, tokens:manage
+# Add your own here, for all orgs. An entry named admin or member replaces the
+# built-in one. These three scopes are the only ones a role may hold.
+# [[roles]]
+# name = "viewer"
+# scopes = ["sessions:read"]
+
 # Who may use the org after signing in. `provider` is github or google.
 # `provider_user_id` is the numeric GitHub id (https://api.github.com/users/<login>)
 # or the Google account's `sub`, not a login name or an email address.
@@ -25,7 +34,7 @@ name = "Dev Org"
 org_id = "00000000-0000-4000-8000-000000000001"
 provider = "github"
 provider_user_id = "1"
-role = "admin" # admin | member
+role = "admin" # admin | member | the name of a [[roles]] entry
 
 # Local server token. Dev-only token: sst_dev_local_server_token
 [[tokens]]

@@ -955,6 +955,48 @@ async fn foreign_and_unknown_orgs_look_the_same() {
         .assert_error(404, "not_found");
 }
 
+#[tokio::test]
+async fn a_configured_role_decides_what_a_user_may_do() {
+    let mut server = Server::new();
+    server.tenancy.roles =
+        serde_json::from_value(json!([{"name": "viewer", "scopes": ["sessions:read"]}])).unwrap();
+    for member in &mut server.tenancy.members {
+        match member.provider_user_id.as_str() {
+            U_MEMBER => member.role = "viewer".into(),
+            U_OUT => member.role = "undefined".into(),
+            _ => {}
+        }
+    }
+    server.restart();
+
+    let org = |path: &str| format!("/v1/orgs/{ORG_A}/{path}");
+    let viewer = server.login(U_MEMBER).await.access;
+    let me = server.get("/v1/me", &viewer).await.json();
+    assert_eq!(me["memberships"][0]["role"], "viewer");
+    assert_eq!(server.get(&org("sessions"), &viewer).await.status, 200);
+    let tokens = server.get(&org("tokens"), &viewer).await;
+    tokens.assert_lacks("tokens:manage");
+    for (path, scope) in [
+        ("admin/reindex", "admin:reindex"),
+        ("events", "sessions:write"),
+    ] {
+        let reply = server.post(&org(path), &viewer, json!({})).await;
+        reply.assert_lacks(scope);
+    }
+
+    // The loader rejects an undefined role; if one gets here, it gives nothing.
+    let undefined = server.login(U_OUT).await.access;
+    server
+        .get(&format!("/v1/orgs/{ORG_B}/sessions"), &undefined)
+        .await
+        .assert_error(403, "forbidden_scope");
+
+    // Built-in roles are unaffected.
+    let admin = server.login(U_ADMIN).await.access;
+    let reply = server.post(&org("admin/reindex"), &admin, json!({})).await;
+    assert_eq!(reply.status, 200);
+}
+
 // --------------------------------------------------------- agent tokens
 
 /// CT-AG-01

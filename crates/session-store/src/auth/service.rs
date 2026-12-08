@@ -320,18 +320,14 @@ fn api_token_context(token: ApiTokenRow) -> AuthContext {
 }
 
 fn user_context(org_id: Uuid, user: UserIdentity, role: Role) -> AuthContext {
-    let mut scopes = BTreeSet::from([Scope::SessionsRead, Scope::TokensManage]);
-    if role == Role::Admin {
-        scopes.insert(Scope::AdminReindex);
-    }
     AuthContext {
         org_id,
         principal: Principal::User {
             user_id: user.user_id,
             auth_session_id: user.auth_session_id,
-            role,
+            role: role.name,
         },
-        scopes,
+        scopes: role.scopes,
         projects: ProjectScope::All,
         token_session_id: None,
     }

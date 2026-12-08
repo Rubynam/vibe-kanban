@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{
-        AuthError, Authenticator, Role,
+        AuthError, Authenticator,
         extract::{Authed, AuthedUser, TokensAgent},
         handoff::HandoffError,
         layer::{require_org_auth, require_user_auth},
@@ -272,13 +272,7 @@ async fn me(
     let (user, memberships) = state.auth.service.profile(&user).await?;
     let memberships: Vec<_> = memberships
         .into_iter()
-        .map(|m| {
-            let role = match m.role {
-                Role::Admin => "admin",
-                Role::Member => "member",
-            };
-            json!({"org_id": m.org_id, "org_name": m.org_name, "role": role})
-        })
+        .map(|m| json!({"org_id": m.org_id, "org_name": m.org_name, "role": m.role.name}))
         .collect();
     Ok(Json(json!({
         "user": {"id": user.id, "email": user.email, "username": user.username},

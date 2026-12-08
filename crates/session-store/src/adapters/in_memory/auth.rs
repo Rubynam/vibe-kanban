@@ -21,7 +21,7 @@ use crate::{
             UserRow,
         },
     },
-    config_file::{MemberRole, TenancyConfig, TokenConfig, TokenKind},
+    config_file::{TenancyConfig, TokenConfig, TokenKind},
 };
 
 /// Must be a pure function of its input, hence UUIDv5: the id computed from
@@ -70,12 +70,11 @@ impl MemIdentityStore {
             members: config
                 .members
                 .iter()
-                .map(|m| {
-                    let role = match m.role {
-                        MemberRole::Admin => Role::Admin,
-                        MemberRole::Member => Role::Member,
-                    };
-                    ((m.org_id, user_id(&m.provider, &m.provider_user_id)), role)
+                .filter_map(|m| {
+                    // `TenancyConfig::parse` rejects unknown roles. In a config
+                    // built any other way, one gives no access.
+                    let role = config.role(&m.role)?;
+                    Some(((m.org_id, user_id(&m.provider, &m.provider_user_id)), role))
                 })
                 .collect(),
             logins: Mutex::default(),
@@ -109,7 +108,7 @@ impl IdentityStore for MemIdentityStore {
     }
 
     async fn membership(&self, org_id: Uuid, user_id: Uuid) -> Result<Option<Role>, StoreError> {
-        Ok(self.members.get(&(org_id, user_id)).copied())
+        Ok(self.members.get(&(org_id, user_id)).cloned())
     }
 
     async fn memberships(&self, user_id: Uuid) -> Result<Vec<MembershipRow>, StoreError> {
@@ -120,7 +119,7 @@ impl IdentityStore for MemIdentityStore {
                 Some(MembershipRow {
                     org_id: *org_id,
                     org_name: name.clone(),
-                    role: *self.members.get(&(*org_id, user_id))?,
+                    role: self.members.get(&(*org_id, user_id))?.clone(),
                 })
             })
             .collect();

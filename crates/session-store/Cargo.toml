@@ -43,7 +43,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 unicode-normalization = "0.1.25"
 unicode-segmentation = "1.12"
 url = "2"
-uuid = { version = "1", features = ["serde", "v4", "v5"] }
+uuid = { version = "1", features = ["serde", "v4", "v5", "v7"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

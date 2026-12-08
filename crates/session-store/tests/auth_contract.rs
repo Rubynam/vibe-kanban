@@ -482,6 +482,8 @@ impl Server {
     async fn start(&self, provider: &str) -> (String, String) {
         let init = self.init(provider, RETURN_TO).await;
         assert_eq!(init.status, StatusCode::OK, "{init:?}");
+        let id: Uuid = init.json()["handoff_id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(id.get_version_num(), 7);
         let url = init.json()["authorize_url"].as_str().unwrap().to_owned();
         let path = url.strip_prefix(PUBLIC).unwrap().to_owned();
         let state = param(&self.get(&path, "").await.location(), "state").unwrap();

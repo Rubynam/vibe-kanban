@@ -24,7 +24,9 @@ use crate::{
     config_file::{MemberRole, TenancyConfig, TokenConfig, TokenKind},
 };
 
-/// Derived from the provider's id, so it survives a restart.
+/// Must be a pure function of its input, hence UUIDv5: the id computed from
+/// `[[members]]` at boot has to equal the one computed at sign-in, or the
+/// member has no access. It also keeps ids the same across restarts.
 pub fn user_id(provider: &str, provider_user_id: &str) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
@@ -132,7 +134,7 @@ impl IdentityStore for MemIdentityStore {
 
     async fn create_handoff(&self, new: NewHandoff) -> Result<HandoffRow, StoreError> {
         let row = HandoffRow {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             provider: new.provider,
             state: new.state,
             return_to: new.return_to,

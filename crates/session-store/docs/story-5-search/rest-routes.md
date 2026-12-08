@@ -1,0 +1,99 @@
+# REST read routes (story 5b)
+
+Pseudocode. Names marked *existing* are already in the crate.
+
+The routes, the `related` route and the use of snippets are **proposals**. They are open questions 1 to 3 of spec 5b.
+
+## Routes
+
+All are under `/v1/orgs/{org_id}` and need `sessions:read`.
+
+| Route | Arguments | Calls |
+| --- | --- | --- |
+| `POST /sessions/search` | JSON body: `query`, `status`, `project_id`, `limit`, `cursor` | `SessionQuery::search` |
+| `GET /sessions` | `status=idle,failed`, `project_id`, `limit`, `cursor` | `SessionQuery::list` |
+| `GET /sessions/{session_id}` | `turns_limit`, `turns_cursor` | `SessionQuery::get` |
+| `GET /sessions/{session_id}/related` | `status`, `project_id`, `limit` | `SessionQuery::related` |
+
+Search is a POST so that the query text is not in the URL, which proxies write to their logs.
+
+## Shared module: session_api
+
+The code below exists today inside `mcp/`. It moves to `session_api/`, and both `mcp/` and `http/` call it.
+
+```text
+search(query_service, auth, args: JSON object) -> SearchOutput or QueryError:
+    parse args                        # unknown name, wrong type, repeated status: InvalidArgument(field)
+    query: 1 to 500 characters, not blank
+    limit: 1 to 20, default 10        # outside the range is an error, never clamped
+    key    = fingerprint("search_sessions", query, status, project_id)
+    cursor = decode(args.cursor, key) # made for other arguments: InvalidArgument("cursor")
+
+    scope = auth.narrow(project_id)   # existing: can only narrow; outside the allowlist: ForbiddenScope
+    page  = query_service.search(scope, request)
+
+    return items       = page.hits, each with a snippet of at most 300 characters
+           next_cursor = encode(page.next, key)
+
+list, get and related follow the same steps with their own arguments.
+```
+
+A cursor is not signed. That is safe because scope is applied again on every call.
+
+## HTTP handlers
+
+```text
+search_route(auth: Authed<SessionsRead>, body: JSON object):
+    return 200 session_api::search(state.query, auth, body)
+
+list_route(auth: Authed<SessionsRead>, url_query):
+    return 200 session_api::list(state.query, auth, args_from(url_query))
+
+get_route / related_route(auth, session_id from the path, url_query):
+    session_id is not a UUID: NotFound, like any unknown id
+    args = args_from(url_query); session_id in args: InvalidArgument("session_id")
+    args.session_id = session_id from the path
+    return 200 session_api::get / related
+```
+
+```text
+args_from(url_query) -> JSON object:
+    for (name, value) in url_query:
+        name seen before: InvalidArgument(name)
+        "status"                 -> split at "," into a list
+        "limit", "turns_limit"   -> integer if it is one, else keep the text, which then fails the check
+        anything else            -> text
+```
+
+After `args_from`, REST and MCP arguments have the same form, so the same checks and messages apply.
+
+## Errors
+
+| `QueryError` | HTTP | `error.code` |
+| --- | --- | --- |
+| `InvalidArgument { field }` | 400 | `invalid_argument`, with `field` |
+| `ForbiddenScope` | 403 | `forbidden_scope` |
+| `NotFound` | 404 | `not_found`, always "session not found" |
+| `Unavailable` | 503 | `unavailable` |
+| `Internal` | 500 | `internal` |
+
+Authentication errors come from the existing middleware: 401 for an agent JWT, 403 for a local-server token or another org's token.
+
+## X-Store-Revision
+
+```text
+stamp_revision(request):                         # existing middleware
+    revision = store.revision(org)               # 1. first
+    response = run handler                       # 2. then the data is read
+    response.header["X-Store-Revision"] = revision
+```
+
+The header may be older than the data, which only causes one extra reload. If it were newer, the browser would keep old data and believe it is current.
+
+```text
+test:
+    store wrapper: list_sessions() reads the rows, then commits another event, then returns the rows
+    before   = revision
+    response = GET /sessions
+    assert response.header["X-Store-Revision"] == before     # not before + 1
+```

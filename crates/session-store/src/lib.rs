@@ -25,7 +25,7 @@ use tracing_subscriber::{
 use crate::{
     adapters::in_memory::{
         auth::{MemIdentityStore, StaticTokenStore},
-        records::InMemoryRecordStore,
+        records::{InMemoryRecordStore, Limits},
     },
     auth::{
         AuthService, Clock, OAuthHandoffService,
@@ -36,7 +36,7 @@ use crate::{
     config::{AuthConfig, ConfigError, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
     domain::KeepAll,
-    services::{ingest::Ingest, search::Search},
+    services::{ingest::Ingest, metrics::LatencyHistogram, search::Search},
     state::{AppState, Auth},
 };
 
@@ -141,10 +141,21 @@ pub fn in_memory_state(
     providers: ProviderRegistry,
     clock: Clock,
 ) -> AppState {
-    let records = Arc::new(InMemoryRecordStore::default());
+    // `max_sessions` has no effect yet: the cap is in bytes only.
+    let limits = Limits {
+        max_bytes: cfg.max_bytes,
+    };
+    let records = Arc::new(InMemoryRecordStore::new(limits));
     let auth = in_memory_auth(&cfg.auth, tenancy, providers, records.clone(), clock);
-    let query = Arc::new(Search::new(records.clone(), Arc::new(KeepAll)));
-    AppState::new(auth, Arc::new(Ingest::new(records)), query, cfg.max_bytes)
+    let latency = Arc::new(LatencyHistogram::default());
+    let search = Search::new(records.clone(), Arc::new(KeepAll)).with_latency(latency.clone());
+    AppState::new(
+        auth,
+        Arc::new(Ingest::new(records)),
+        Arc::new(search),
+        latency,
+        cfg.max_bytes,
+    )
 }
 
 /// Loads and validates config, then serves until SIGINT/SIGTERM.

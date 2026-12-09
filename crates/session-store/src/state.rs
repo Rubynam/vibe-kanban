@@ -7,7 +7,11 @@ use uuid::Uuid;
 use crate::{
     auth::{AuthService, OAuthHandoffService},
     http::rate_limit::RateLimits,
-    services::{ingest::Ingest, query::SessionQuery},
+    services::{
+        ingest::Ingest,
+        metrics::{LatencyHistogram, Metrics},
+        query::SessionQuery,
+    },
 };
 
 /// The auth services, wired to one set of adapters.
@@ -26,20 +30,25 @@ pub struct AppState {
     pub auth: Auth,
     pub ingest: Arc<Ingest>,
     pub query: Arc<dyn SessionQuery>,
+    pub metrics: Arc<Metrics>,
     pub rate_limits: RateLimits,
 }
 
 impl AppState {
     /// Mints a fresh `store_instance_id`. Call exactly once per process.
+    /// `search_latency` is the histogram `query` records searches in, which
+    /// `/metrics` shows.
     pub fn new(
         auth: Auth,
         ingest: Arc<Ingest>,
         query: Arc<dyn SessionQuery>,
+        search_latency: Arc<LatencyHistogram>,
         max_bytes: u64,
     ) -> Self {
         Self {
             store_instance_id: Uuid::new_v4(),
             max_bytes,
+            metrics: Arc::new(Metrics::new(ingest.clone(), max_bytes, search_latency)),
             auth,
             ingest,
             query,

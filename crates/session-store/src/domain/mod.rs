@@ -14,7 +14,7 @@ pub use duration::DurationBucket;
 pub use keyword::{Mention, mentions};
 pub use normalizer::{NORMALIZER_VERSION, Term, TermKind, key_ranges, normalize, query_keys};
 pub use payload::{Payload, PayloadKind};
-pub use retention::{KeepAll, Retention};
+pub use retention::{EvictionKey, KeepAll, Retention, eviction_key};
 pub use snippet::{SNIPPET_LEAD, SNIPPET_MAX, SnippetPolicy, snippet};
 pub use status::{
     SessionStatus, StateTransition, StatusError, TransitionKind, can_transition, snapshot,

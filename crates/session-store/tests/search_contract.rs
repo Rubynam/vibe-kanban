@@ -25,7 +25,7 @@ use session_store::{
     mcp::{self, McpConfig},
     ports::{
         KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
-        SessionView,
+        SessionView, StoreStats,
     },
     services::{
         ingest::{Event, Ingest},
@@ -112,6 +112,9 @@ impl RecordStore for WriteAfterRead {
     }
     async fn memory_bytes(&self) -> StoreResult<u64> {
         self.0.memory_bytes().await
+    }
+    async fn stats(&self) -> StoreResult<StoreStats> {
+        self.0.stats().await
     }
 }
 
@@ -203,7 +206,13 @@ impl Server {
             shutdown: Default::default(),
         };
         let mcp = mcp::router(query.clone(), auth.service.clone(), &mcp_cfg);
-        let state = AppState::new(auth, Arc::new(Ingest::new(records)), query, cfg.max_bytes);
+        let state = AppState::new(
+            auth,
+            Arc::new(Ingest::new(records)),
+            query,
+            Arc::default(),
+            cfg.max_bytes,
+        );
         let [local, local_b, personal, personal_b, limited] = secrets;
         Self {
             app: http::router(state).merge(mcp),

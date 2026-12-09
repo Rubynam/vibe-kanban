@@ -3,6 +3,7 @@
 pub mod record_store;
 
 pub use record_store::{
-    ChunkMention, KeywordHit, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError,
-    RecordTx, SessionFilter, SessionRecord, SessionView, StreamPosition, TurnHead, TurnRecord,
+    ChunkMention, EvictionCounts, KeywordHit, KeywordLookup, ProjectRecord, RecordStore,
+    RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats,
+    StreamPosition, TurnHead, TurnRecord,
 };

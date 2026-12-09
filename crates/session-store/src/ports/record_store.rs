@@ -28,6 +28,10 @@ pub enum RecordStoreError {
     Unavailable(#[source] anyhow::Error),
     #[error("record store failed")]
     Other(#[source] anyhow::Error),
+    /// The commit would pass the memory cap, and evicting every session that
+    /// may go would not make it fit. Nothing was changed.
+    #[error("storage is full and nothing can be evicted")]
+    Full,
 }
 
 type Result<T> = std::result::Result<T, RecordStoreError>;
@@ -188,6 +192,42 @@ pub struct KeywordLookup {
     pub sessions: HashMap<Uuid, Arc<SessionView>>,
 }
 
+/// Totals over all orgs. Counts only, so they can be published.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StoreStats {
+    /// As [`RecordStore::memory_bytes`].
+    pub memory_bytes: u64,
+    pub sessions: u64,
+    /// Sessions evicted since the store was created, by their status then.
+    pub evicted: EvictionCounts,
+    /// Commits refused because the store was full.
+    pub storage_full: u64,
+}
+
+/// Evicted sessions by status. Only these three statuses are ever evicted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EvictionCounts {
+    pub done: u64,
+    pub idle: u64,
+    pub failed: u64,
+}
+
+impl EvictionCounts {
+    /// Counts one more session evicted with `status`.
+    pub fn add(&mut self, status: SessionStatus) {
+        match status {
+            SessionStatus::Done => self.done += 1,
+            SessionStatus::Idle => self.idle += 1,
+            SessionStatus::Failed => self.failed += 1,
+            SessionStatus::Todo | SessionStatus::Pending | SessionStatus::Running => {}
+        }
+    }
+
+    pub fn total(&self) -> u64 {
+        self.done + self.idle + self.failed
+    }
+}
+
 #[async_trait]
 pub trait RecordStore: Send + Sync {
     /// Transactions do not overlap: this waits for the previous one to end.
@@ -223,13 +263,21 @@ pub trait RecordStore: Send + Sync {
     /// The number of commits in the org since the store was created.
     async fn revision(&self, org_id: Uuid) -> Result<u64>;
 
-    /// Estimated bytes held for all orgs.
+    /// Estimated bytes held for all orgs. A store with a memory cap keeps it
+    /// at or below the cap after every commit.
     async fn memory_bytes(&self) -> Result<u64>;
+
+    async fn stats(&self) -> Result<StoreStats>;
 }
 
 /// Changes to one org that take effect together at [`commit`](Self::commit),
 /// keywords included. Reads see the changes made so far. Dropping it undoes
 /// everything.
+///
+/// A store with a memory cap may evict finished sessions, of any org, in the
+/// same commit (`domain::eviction_key` gives the order). It remembers their
+/// ids until a `delete_session`, `forget_evicted` or `put_session` of the
+/// same id. A store without a cap never evicts.
 #[async_trait]
 pub trait RecordTx: Send {
     async fn project(&mut self, id: Uuid) -> Result<Option<ProjectRecord>>;
@@ -243,8 +291,13 @@ pub trait RecordTx: Send {
     /// Keeps the transitions and turns of an existing session.
     async fn put_session(&mut self, session: SessionRecord) -> Result<()>;
     /// Also deletes its transitions, turns and mentions, and the keywords and
-    /// aliases nothing else mentions.
+    /// aliases nothing else mentions. Forgets the id if it was evicted.
     async fn delete_session(&mut self, id: Uuid) -> Result<()>;
+    /// Whether the session was evicted and its id is still remembered. A
+    /// store that never evicts answers `false`.
+    async fn evicted(&mut self, id: Uuid) -> Result<bool>;
+    /// Forgets that the session was evicted, so that it can be created again.
+    async fn forget_evicted(&mut self, id: Uuid) -> Result<()>;
     /// The session must exist.
     async fn append_transition(&mut self, session_id: Uuid, t: StateTransition) -> Result<()>;
 
@@ -253,7 +306,10 @@ pub trait RecordTx: Send {
     /// existing turn must be in the same session.
     async fn put_turn(&mut self, turn: TurnRecord) -> Result<()>;
 
-    /// Returns the new revision of the org.
+    /// Returns the new revision of the org. Each other org that lost
+    /// sessions to eviction gets a new revision too. Fails with
+    /// [`RecordStoreError::Full`], changing nothing, if the changes raise the
+    /// memory used and do not fit under the cap even after evicting.
     async fn commit(self: Box<Self>) -> Result<u64>;
 }
 

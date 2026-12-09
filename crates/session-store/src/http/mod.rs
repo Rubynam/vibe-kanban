@@ -5,6 +5,7 @@ pub mod auth_routes;
 pub mod events;
 pub mod health;
 pub mod json;
+pub mod metrics;
 pub mod rate_limit;
 pub mod sessions;
 
@@ -43,6 +44,7 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
+        .route("/metrics", get(metrics::metrics))
         .nest(
             "/v1",
             auth_routes::router(&state)

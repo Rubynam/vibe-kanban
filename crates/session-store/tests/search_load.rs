@@ -1,4 +1,5 @@
-//! Measures search on a large store while events come in. Run it with
+//! Measures search on a store at its memory cap while events come in, so that
+//! every batch evicts. Run it with
 //!
 //! ```text
 //! cargo test --release --test search_load -- --ignored --nocapture
@@ -18,12 +19,12 @@ use chrono::{DateTime, Utc};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde_json::{Value, json};
 use session_store::{
-    adapters::in_memory::records::InMemoryRecordStore,
+    adapters::in_memory::records::{InMemoryRecordStore, Limits},
     auth::ProjectScope,
     domain::{KeepAll, SessionStatus},
     ports::{
         KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
-        SessionView,
+        SessionView, StoreStats,
     },
     services::{
         ingest::{Ingest, Ingested},
@@ -34,6 +35,7 @@ use session_store::{
 use uuid::Uuid;
 
 const ORG: Uuid = Uuid::from_u128(0xA);
+/// The memory cap.
 const TARGET_BYTES: u64 = 400 * 1024 * 1024;
 const PROJECTS: usize = 50;
 const VOCABULARY: f64 = 60_000.0;
@@ -94,6 +96,9 @@ impl RecordStore for Timed {
     async fn memory_bytes(&self) -> Result<u64> {
         self.inner.memory_bytes().await
     }
+    async fn stats(&self) -> Result<StoreStats> {
+        self.inner.stats().await
+    }
 }
 
 /// Word `n` is about `1/n` as frequent as word 1, as in natural text.
@@ -115,10 +120,11 @@ async fn send(ingest: &Ingest, events: Vec<Value>) -> Ingested {
     ingest.ingest(ORG, events.collect(), false).await.unwrap()
 }
 
-/// One session with five turns.
+/// One finished session with five turns, so that it can be evicted.
 fn session(rng: &mut StdRng, projects: &[Uuid]) -> Vec<Value> {
     let id = Uuid::from_u128(rng.random());
     let now = Utc::now();
+    let since = now - chrono::Duration::seconds(rng.random_range(0..86_400));
     let mut events = vec![json!({
         "kind": "session_upserted", "session_id": id,
         "project_id": projects[rng.random_range(0..projects.len())], "name": "n",
@@ -132,6 +138,10 @@ fn session(rng: &mut StdRng, projects: &[Uuid]) -> Vec<Value> {
             "summary": words(rng, 160), "created_at": now, "updated_at": now,
         }));
     }
+    events.push(json!({
+        "kind": "status_snapshot", "session_id": id, "stream_epoch": id, "seq": 1,
+        "status": "done", "active_subagent": null, "at": since,
+    }));
     events
 }
 
@@ -151,7 +161,9 @@ fn report(name: &str, mut times: Vec<Duration>) -> Duration {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "slow: fills about 400 MB"]
 async fn search_is_fast_on_a_large_store_during_ingest() {
-    let records = Arc::new(InMemoryRecordStore::default());
+    let records = Arc::new(InMemoryRecordStore::new(Limits {
+        max_bytes: TARGET_BYTES,
+    }));
     let ingest = Arc::new(Ingest::new(records.clone()));
     let timed = Arc::new(Timed {
         inner: records.clone(),
@@ -169,14 +181,16 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
         let done = send(&ingest, vec![event]).await;
         projects.push(done.results[0].project_id.unwrap());
     }
+    // Up to the cap.
     let mut sessions = 0;
-    while records.memory_bytes().await.unwrap() < TARGET_BYTES {
+    while records.stats().await.unwrap().evicted.total() == 0 {
         let events = (0..20).flat_map(|_| session(&mut rng, &projects));
         send(&ingest, events.collect()).await;
         sessions += 20;
     }
-    let mb = records.memory_bytes().await.unwrap() >> 20;
-    println!("{sessions} sessions, {} turns, {mb} MB", sessions * 5);
+    let stats = records.stats().await.unwrap();
+    let mb = stats.memory_bytes >> 20;
+    println!("{sessions} sessions sent, {} kept, {mb} MB", stats.sessions);
 
     let done = Arc::new(AtomicBool::new(false));
     let writer = tokio::spawn({
@@ -258,5 +272,10 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
     }
     done.store(true, Ordering::Relaxed);
     report("ingest of 1 session, 5 turns", writer.await.unwrap());
+    let after = records.stats().await.unwrap();
+    let evicted = after.evicted.total() - stats.evicted.total();
+    println!("{evicted} sessions evicted while searching");
+    assert!(evicted > 0, "nothing was evicted while searching");
+    assert!(after.memory_bytes <= TARGET_BYTES);
     assert!(slowest < P95_LIMIT, "p95 is {slowest:?}");
 }

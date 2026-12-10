@@ -4,6 +4,8 @@
 #   SESSION_STORE_PUBLIC_URL=http://localhost:8090 \
 #   SESSION_STORE_JWT_SECRET="$(openssl rand -base64 32)" \
 #   cargo run --bin session-store-server
+# /mcp also reads SESSION_STORE_MCP_LEGACY_SESSIONS (default true) and
+# SESSION_STORE_MCP_MAX_LEGACY_SESSIONS (default 20); see docs/story-7-mcp.
 # Secrets (the JWT key, OAuth client secrets) come from the environment or from
 # <VAR>_FILE, never from this file. The file is read once, at startup.
 #

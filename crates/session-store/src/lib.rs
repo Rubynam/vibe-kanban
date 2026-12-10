@@ -16,6 +16,7 @@ pub mod state;
 use std::{net::SocketAddr, sync::Arc};
 
 use thiserror::Error;
+use tokio_util::sync::CancellationToken;
 use tracing::{Level, Metadata, Subscriber};
 use tracing_subscriber::{
     EnvFilter, Layer, filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt,
@@ -36,6 +37,7 @@ use crate::{
     config::{AuthConfig, ConfigError, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
     domain::KeepAll,
+    mcp::McpConfig,
     services::{ingest::Ingest, metrics::LatencyHistogram, search::Search},
     state::{AppState, Auth},
 };
@@ -141,6 +143,17 @@ pub fn in_memory_state(
     providers: ProviderRegistry,
     clock: Clock,
 ) -> AppState {
+    in_memory_state_until(cfg, tenancy, providers, clock, CancellationToken::new())
+}
+
+/// [`in_memory_state`], whose `/mcp` streams end when `shutdown` is cancelled.
+pub fn in_memory_state_until(
+    cfg: &SessionStoreConfig,
+    tenancy: &TenancyConfig,
+    providers: ProviderRegistry,
+    clock: Clock,
+    shutdown: CancellationToken,
+) -> AppState {
     // `max_sessions` has no effect yet: the cap is in bytes only.
     let limits = Limits {
         max_bytes: cfg.max_bytes,
@@ -156,10 +169,21 @@ pub fn in_memory_state(
         latency,
         cfg.max_bytes,
     )
+    .with_mcp(McpConfig {
+        public_url: cfg.auth.public_url.clone(),
+        legacy_sessions: cfg.mcp_legacy_sessions,
+        max_legacy_sessions: cfg.mcp_max_legacy_sessions,
+        shutdown,
+    })
 }
 
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
 pub async fn run() -> Result<(), StartupError> {
+    // A panic payload can quote session content: log where, never what.
+    std::panic::set_hook(Box::new(|info| {
+        let location = info.location().map(ToString::to_string);
+        tracing::error!(location = location.as_deref().unwrap_or("unknown"), "panic");
+    }));
     let cfg = SessionStoreConfig::from_env()?;
     let tenancy = TenancyConfig::load(&cfg.config_path)?;
     let providers = providers(&cfg.auth)?;
@@ -171,10 +195,13 @@ pub async fn run() -> Result<(), StartupError> {
         providers = ?providers.names(),
         max_bytes = cfg.max_bytes,
         max_sessions = ?cfg.max_sessions,
+        mcp_legacy_sessions = cfg.mcp_legacy_sessions,
+        mcp_max_legacy_sessions = cfg.mcp_max_legacy_sessions,
         "config loaded"
     );
 
-    let state = in_memory_state(&cfg, &tenancy, providers, Clock::system());
+    let shutdown = CancellationToken::new();
+    let state = in_memory_state_until(&cfg, &tenancy, providers, Clock::system(), shutdown.clone());
     let store_instance_id = state.store_instance_id;
     let app = http::router(state);
 
@@ -188,7 +215,11 @@ pub async fn run() -> Result<(), StartupError> {
 
     let app = app.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Ends open `/mcp` streams, which would hold the shutdown up.
+            shutdown.cancel();
+        })
         .await
         .map_err(StartupError::Serve)
 }

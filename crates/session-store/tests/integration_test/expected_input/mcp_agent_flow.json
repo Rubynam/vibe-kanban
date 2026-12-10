@@ -1,0 +1,341 @@
+[
+  {
+    "step": "create a project",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "project_upserted",
+          "local_project_id": "00000000-0000-4000-8000-000000000011",
+          "name": "Web",
+          "updated_at": "2026-01-05T10:00:00Z"
+        }
+      ]
+    },
+    "save": {
+      "project": "/body/results/0/project_id"
+    }
+  },
+  {
+    "step": "create two sessions",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/events",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "events": [
+        {
+          "kind": "session_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "project_id": "{{project}}",
+          "name": "Đăng nhập",
+          "executor": "CLAUDE_CODE",
+          "created_at": "2026-01-05T10:00:00Z",
+          "updated_at": "2026-01-05T10:00:00Z"
+        },
+        {
+          "kind": "turn_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "turn_id": "00000000-0000-4000-8000-000000000071",
+          "content_hash": "h",
+          "prompt": "Lỗi đăng nhập OAuth callback",
+          "summary": "Đã sửa redirect",
+          "created_at": "2026-01-05T10:00:00Z",
+          "updated_at": "2026-01-05T10:00:00Z"
+        },
+        {
+          "kind": "session_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "project_id": "{{project}}",
+          "name": "Token",
+          "executor": "CLAUDE_CODE",
+          "created_at": "2026-01-05T11:00:00Z",
+          "updated_at": "2026-01-05T11:00:00Z"
+        },
+        {
+          "kind": "turn_upserted",
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "turn_id": "00000000-0000-4000-8000-000000000072",
+          "content_hash": "h",
+          "prompt": "Refresh token cho OAuth callback",
+          "summary": null,
+          "created_at": "2026-01-05T11:00:00Z",
+          "updated_at": "2026-01-05T11:00:00Z"
+        }
+      ]
+    }
+  },
+  {
+    "step": "mint an agent token",
+    "method": "POST",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/tokens/agent",
+    "bearer": "sst_dev_local_server_token",
+    "body": {
+      "session_id": "00000000-0000-4000-8000-000000000051"
+    },
+    "save": {
+      "agent": "/body/token"
+    }
+  },
+  {
+    "step": "discover",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "server/discover"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "server/discover",
+      "params": {
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "related to the agent's session",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "related_sessions"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "related_sessions",
+        "arguments": {},
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "the same over REST",
+    "method": "GET",
+    "url": "/v1/orgs/00000000-0000-4000-8000-00000000000a/sessions/00000000-0000-4000-8000-000000000051/related",
+    "bearer": "sst_integration_personal_token"
+  },
+  {
+    "step": "a personal token lists",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "sst_integration_personal_token",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "list_sessions"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {},
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "org_id is not an argument",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "sst_integration_personal_token",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "list_sessions"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {
+          "org_id": "00000000-0000-4000-8000-00000000000a"
+        },
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "legacy initialize",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "it",
+          "version": "1"
+        }
+      }
+    },
+    "save": {
+      "session": "/headers/mcp-session-id"
+    }
+  },
+  {
+    "step": "legacy initialized",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-session-id": "{{session}}",
+      "mcp-protocol-version": "2025-06-18"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "method": "notifications/initialized"
+    }
+  },
+  {
+    "step": "legacy related",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-session-id": "{{session}}",
+      "mcp-protocol-version": "2025-06-18"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "tools/call",
+      "params": {
+        "name": "related_sessions",
+        "arguments": {}
+      }
+    }
+  },
+  {
+    "step": "unknown legacy session",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-session-id": "no-such-session",
+      "mcp-protocol-version": "2025-06-18"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {}
+      }
+    }
+  },
+  {
+    "step": "a local server may not read",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "sst_dev_local_server_token",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "list_sessions"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {},
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "no bearer",
+    "method": "POST",
+    "url": "/mcp",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "list_sessions"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {},
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  },
+  {
+    "step": "a browser origin",
+    "method": "POST",
+    "url": "/mcp",
+    "bearer": "{{agent}}",
+    "headers": {
+      "accept": "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": "list_sessions",
+      "origin": "https://evil.example"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "tools/call",
+      "params": {
+        "name": "list_sessions",
+        "arguments": {},
+        "_meta": {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {}
+        }
+      }
+    }
+  }
+]

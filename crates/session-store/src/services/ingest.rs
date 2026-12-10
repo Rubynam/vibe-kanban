@@ -1,5 +1,5 @@
 //! Ingest (AD-5): applies the local server's events to the record store. The
-//! rules on ordering, idempotency and legality live here, not in adapters.
+//! rules on ordering, idempotency and legality live here, not in an adapter.
 
 use std::sync::{
     Arc,

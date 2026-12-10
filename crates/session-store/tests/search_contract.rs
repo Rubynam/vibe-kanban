@@ -22,7 +22,7 @@ use session_store::{
     config::SessionStoreConfig,
     domain::{KeepAll, SessionStatus},
     http, in_memory_auth,
-    mcp::{self, McpConfig},
+    mcp::McpConfig,
     ports::{
         KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
         SessionView, StoreStats,
@@ -200,22 +200,17 @@ impl Server {
             Clock::system(),
         );
         let query = Arc::new(Search::new(reads, Arc::new(KeepAll)));
-        let mcp_cfg = McpConfig {
-            public_url: cfg.auth.public_url.clone(),
-            legacy_sessions: false,
-            shutdown: Default::default(),
-        };
-        let mcp = mcp::router(query.clone(), auth.service.clone(), &mcp_cfg);
         let state = AppState::new(
             auth,
             Arc::new(Ingest::new(records)),
             query,
             Arc::default(),
             cfg.max_bytes,
-        );
+        )
+        .with_mcp(McpConfig::new(cfg.auth.public_url.clone()));
         let [local, local_b, personal, personal_b, limited] = secrets;
         Self {
-            app: http::router(state).merge(mcp),
+            app: http::router(state),
             local,
             local_b,
             personal,
@@ -299,6 +294,16 @@ impl Server {
 
     /// The result of an MCP tool call: its output, or its error.
     async fn tool(&self, name: &str, args: &Value) -> Value {
+        let result = &self.tool_reply(name, args).await.ok()["result"];
+        match result["isError"].as_bool() {
+            Some(true) => {
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+            }
+            _ => result["structuredContent"].clone(),
+        }
+    }
+
+    async fn tool_reply(&self, name: &str, args: &Value) -> Reply {
         let body = json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {
@@ -318,13 +323,7 @@ impl Server {
             .header("mcp-method", "tools/call")
             .header("mcp-name", name)
             .body(Body::from(body.to_string()));
-        let result = &self.send(req.unwrap()).await.ok()["result"];
-        match result["isError"].as_bool() {
-            Some(true) => {
-                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
-            }
-            _ => result["structuredContent"].clone(),
-        }
+        self.send(req.unwrap()).await
     }
 }
 
@@ -690,6 +689,20 @@ async fn rest_and_mcp_give_the_same_answers() {
         assert!(rest.is_object());
         assert_eq!(rest, server.tool(tool, &args).await, "{path}");
     }
+}
+
+/// `/mcp` is mounted with the other routes: it carries `X-Store-Instance`,
+/// but no revision, since a call names no org.
+#[tokio::test]
+async fn mcp_is_mounted_with_the_shared_layers() {
+    let server = Server::new();
+    let reply = server.tool_reply("list_sessions", &json!({})).await;
+    assert_eq!(reply.status, 200);
+    let instance = reply.headers["x-store-instance"].to_str().unwrap();
+    assert!(Uuid::parse_str(instance).is_ok());
+    assert!(!reply.headers.contains_key("x-store-revision"));
+    let rest = server.get("sessions").await;
+    assert_eq!(rest.headers["x-store-instance"], instance);
 }
 
 // ---------------------------------------------------------------- logs

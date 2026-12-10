@@ -1,4 +1,5 @@
-//! The memory cap and eviction (spec 02 CAP-6), over HTTP where possible.
+//! The memory cap and eviction (spec 02 CAP-6), over HTTP (REST and `/mcp`)
+//! where possible.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -273,6 +274,40 @@ impl Server {
         let token = &self.personal[Self::org(org)];
         let body = json!({"query": query, "limit": 20});
         self.request("POST", &uri, Some(token), body).await
+    }
+
+    /// `search_sessions` over the mounted `/mcp`: the ids it found.
+    async fn mcp_search(&self, org: Uuid, query: &str) -> Vec<Uuid> {
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "search_sessions", "arguments": {"query": query, "limit": 20},
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                },
+            },
+        });
+        let token = &self.personal[Self::org(org)];
+        let req = Request::post("/mcp")
+            .header(header::HOST, "localhost")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "search_sessions")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        let result = &reply["result"];
+        assert_eq!(result["isError"], false, "{result}");
+        let items = result["structuredContent"]["items"].as_array().unwrap();
+        let ids = items.iter().map(|i| i["session_id"].clone());
+        ids.map(|id| serde_json::from_value(id).unwrap()).collect()
     }
 
     /// Every session of the org, read page by page over HTTP.
@@ -784,9 +819,12 @@ async fn readers_never_meet_an_evicted_session() {
                 while !done.load(Ordering::Relaxed) {
                     for org in ORGS {
                         let found = server.search(org, query).await;
-                        searches.fetch_add(1, Ordering::Relaxed);
                         assert_eq!(found.status, 200, "{found:?}");
                         checked.fetch_add(found.ids().len(), Ordering::Relaxed);
+                        // The same search over `/mcp`, timed by the same histogram.
+                        let found = server.mcp_search(org, query).await;
+                        checked.fetch_add(found.len(), Ordering::Relaxed);
+                        searches.fetch_add(2, Ordering::Relaxed);
                     }
                     tokio::task::yield_now().await;
                 }

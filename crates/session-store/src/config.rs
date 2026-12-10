@@ -9,7 +9,7 @@ use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::auth::jwt::MAX_AGENT_TTL_SECS;
+use crate::{auth::jwt::MAX_AGENT_TTL_SECS, mcp::DEFAULT_MAX_LEGACY_SESSIONS};
 
 pub const ENV_PREFIX: &str = "SESSION_STORE_";
 pub const EMBEDDER_PREFIX: &str = "SESSION_STORE_EMBEDDER_";
@@ -18,6 +18,8 @@ pub const VAR_LISTEN_ADDR: &str = "SESSION_STORE_LISTEN_ADDR";
 pub const VAR_CONFIG: &str = "SESSION_STORE_CONFIG";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
+pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
+pub const VAR_MCP_MAX_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_MAX_LEGACY_SESSIONS";
 
 pub const VAR_PUBLIC_URL: &str = "SESSION_STORE_PUBLIC_URL";
 pub const VAR_JWT_SECRET: &str = "SESSION_STORE_JWT_SECRET";
@@ -98,6 +100,10 @@ pub struct SessionStoreConfig {
     pub config_path: PathBuf,
     pub max_bytes: u64,
     pub max_sessions: Option<u64>,
+    /// Serve MCP clients older than 2026-07-28 (`initialize` and sessions).
+    pub mcp_legacy_sessions: bool,
+    /// Open legacy MCP sessions at most.
+    pub mcp_max_legacy_sessions: usize,
     pub auth: AuthConfig,
 }
 
@@ -151,11 +157,24 @@ impl SessionStoreConfig {
             .map(|raw| parse_positive(VAR_MAX_SESSIONS, raw))
             .transpose()?;
 
+        let mcp_legacy_sessions = vars.boolean(VAR_MCP_LEGACY_SESSIONS, true)?;
+        let mcp_max_legacy_sessions = match vars.get(VAR_MCP_MAX_LEGACY_SESSIONS) {
+            None => DEFAULT_MAX_LEGACY_SESSIONS,
+            Some(raw) => parse_positive(VAR_MCP_MAX_LEGACY_SESSIONS, raw)?
+                .try_into()
+                .map_err(|_| ConfigError::InvalidVar {
+                    var: VAR_MCP_MAX_LEGACY_SESSIONS,
+                    reason: format!("is too large, got {raw:?}"),
+                })?,
+        };
+
         Ok(Self {
             listen_addr,
             config_path,
             max_bytes,
             max_sessions,
+            mcp_legacy_sessions,
+            mcp_max_legacy_sessions,
             auth: AuthConfig::from_vars(&vars)?,
         })
     }
@@ -190,6 +209,21 @@ impl Vars {
                     value => Ok(Some(value.into())),
                 }
             }
+        }
+    }
+
+    /// `true` or `false`, in any case.
+    fn boolean(&self, var: &'static str, default: bool) -> Result<bool, ConfigError> {
+        let Some(raw) = self.get(var) else {
+            return Ok(default);
+        };
+        match raw.to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(ConfigError::InvalidVar {
+                var,
+                reason: format!("must be true or false, got {raw:?}"),
+            }),
         }
     }
 
@@ -387,6 +421,40 @@ mod tests {
         assert_eq!(cfg.config_path, PathBuf::from("/etc/session-store.toml"));
         assert_eq!(cfg.max_bytes, 536_870_912);
         assert_eq!(cfg.max_sessions, None);
+        assert!(cfg.mcp_legacy_sessions);
+        assert_eq!(cfg.mcp_max_legacy_sessions, 20);
+    }
+
+    #[test]
+    fn mcp_legacy_sessions_is_a_boolean() {
+        for (raw, want) in [
+            ("false", false),
+            ("FALSE", false),
+            ("true", true),
+            ("", true),
+        ] {
+            let cfg = SessionStoreConfig::from_vars(with(&[(VAR_MCP_LEGACY_SESSIONS, raw)]));
+            assert_eq!(cfg.unwrap().mcp_legacy_sessions, want, "{raw:?}");
+        }
+        for bad in ["1", "yes", "off"] {
+            assert_eq!(
+                invalid(&[(VAR_MCP_LEGACY_SESSIONS, bad)]),
+                VAR_MCP_LEGACY_SESSIONS
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_max_legacy_sessions_is_at_least_one() {
+        let cfg = SessionStoreConfig::from_vars(with(&[(VAR_MCP_MAX_LEGACY_SESSIONS, "1")]));
+        assert_eq!(cfg.unwrap().mcp_max_legacy_sessions, 1);
+        for bad in ["0", "-1", "many", "99999999999999999999999"] {
+            assert_eq!(
+                invalid(&[(VAR_MCP_MAX_LEGACY_SESSIONS, bad)]),
+                VAR_MCP_MAX_LEGACY_SESSIONS,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ use uuid::Uuid;
 use crate::{
     auth::{AuthService, OAuthHandoffService},
     http::rate_limit::RateLimits,
+    mcp::McpConfig,
     services::{
         ingest::Ingest,
         metrics::{LatencyHistogram, Metrics},
@@ -32,12 +33,15 @@ pub struct AppState {
     pub query: Arc<dyn SessionQuery>,
     pub metrics: Arc<Metrics>,
     pub rate_limits: RateLimits,
+    /// How `/mcp` is served.
+    pub mcp: McpConfig,
 }
 
 impl AppState {
     /// Mints a fresh `store_instance_id`. Call exactly once per process.
     /// `search_latency` is the histogram `query` records searches in, which
-    /// `/metrics` shows.
+    /// `/metrics` shows. `/mcp` accepts only `Host: localhost` until
+    /// [`with_mcp`](Self::with_mcp) says otherwise.
     pub fn new(
         auth: Auth,
         ingest: Arc<Ingest>,
@@ -53,6 +57,12 @@ impl AppState {
             ingest,
             query,
             rate_limits: RateLimits::default(),
+            mcp: McpConfig::new("http://localhost".parse().expect("a valid URL")),
         }
+    }
+
+    pub fn with_mcp(mut self, mcp: McpConfig) -> Self {
+        self.mcp = mcp;
+        self
     }
 }

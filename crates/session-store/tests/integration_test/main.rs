@@ -6,6 +6,7 @@ use std::{
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use axum::{
@@ -23,7 +24,9 @@ use session_store::{
     },
     config::{ProviderCredentials, SessionStoreConfig},
     config_file::TenancyConfig,
-    http, in_memory_state,
+    http::{self, rate_limit::RateLimiter},
+    in_memory_state,
+    state::AppState,
 };
 use tokio::net::TcpListener;
 use url::Url;
@@ -36,6 +39,9 @@ struct Input {
     method: String,
     url: String,
     bearer: Option<String>,
+    /// Extra request headers.
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
     body: Option<Value>,
     /// Variable name to JSON pointer into the response.
     #[serde(default)]
@@ -129,6 +135,9 @@ async fn step(
     if let Some(bearer) = &input.bearer {
         req = req.bearer_auth(fill(bearer, vars)?);
     }
+    for (name, value) in &input.headers {
+        req = req.header(name, fill(value, vars)?);
+    }
     if let Some(body) = &input.body {
         req = req.json(&fill_all(body, vars)?);
     }
@@ -176,11 +185,23 @@ async fn response(
         url.set_query(None);
         got["redirect"] = json!({"url": url.as_str(), "query": query});
     }
+    let is_sse = text("content-type").is_some_and(|v| v.starts_with("text/event-stream"));
     let body = res.text().await.map_err(|e| e.to_string())?;
+    let body = if is_sse { last_sse_data(&body) } else { body };
     if !body.is_empty() {
         got["body"] = serde_json::from_str(&body).unwrap_or(Value::String(body));
     }
     Ok(got)
+}
+
+/// The last non-empty `data:` of an SSE body: the JSON-RPC response.
+fn last_sse_data(body: &str) -> String {
+    body.lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(str::trim)
+        .rfind(|data| !data.is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn compare(path: &str, want: &Value, got: &Value, diffs: &mut Vec<String>) {
@@ -254,11 +275,123 @@ fn fill_all(value: &Value, vars: &Vars) -> Result<Value, String> {
     })
 }
 
+/// The per-token limit covers `/mcp` and `/v1` together, over a real port.
+#[tokio::test]
+async fn mcp_shares_the_per_token_rate_limit() {
+    const LIMIT: u32 = 3;
+    let base_url = start_server_with(|state| {
+        state.rate_limits.per_token = Arc::new(RateLimiter::per_minute(LIMIT));
+    })
+    .await;
+    let client = reqwest::Client::new();
+    let token = "sst_integration_personal_token";
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {
+            "name": "list_sessions", "arguments": {},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    });
+    let call = || {
+        client
+            .post(format!("{base_url}/mcp"))
+            .bearer_auth(token)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "list_sessions")
+            .json(&body)
+            .send()
+    };
+    for _ in 0..LIMIT {
+        let res = call().await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert!(res.headers().contains_key("x-store-instance"));
+    }
+    let res = call().await.unwrap();
+    assert_eq!(res.status(), 429);
+    assert!(res.headers().contains_key("x-store-instance"));
+    let retry: u64 = res.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=61).contains(&retry));
+    let body: Value = res.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "rate_limited");
+
+    let org = "00000000-0000-4000-8000-00000000000a";
+    let rest = client
+        .get(format!("{base_url}/v1/orgs/{org}/sessions"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rest.status(), 429, "/v1 uses the same bucket");
+}
+
+/// A legacy `initialize` over a real port.
+async fn legacy_initialize(base_url: &str) -> reqwest::Response {
+    let body = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "it", "version": "1"},
+        },
+    });
+    reqwest::Client::new()
+        .post(format!("{base_url}/mcp"))
+        .bearer_auth("sst_integration_personal_token")
+        .header("accept", "application/json, text/event-stream")
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// `SESSION_STORE_MCP_MAX_LEGACY_SESSIONS` reaches the mounted `/mcp`.
+#[tokio::test]
+async fn the_legacy_session_cap_comes_from_the_environment() {
+    let base_url = start_server_env(&[("SESSION_STORE_MCP_MAX_LEGACY_SESSIONS", "1")]).await;
+    let first = legacy_initialize(&base_url).await;
+    assert_eq!(first.status(), 200);
+    assert!(first.headers().contains_key("mcp-session-id"));
+    let second = legacy_initialize(&base_url).await;
+    assert_eq!(second.status(), 503);
+    let body: Value = second.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unavailable");
+}
+
+/// `SESSION_STORE_MCP_LEGACY_SESSIONS=false` reaches the mounted `/mcp`.
+#[tokio::test]
+async fn legacy_sessions_can_be_turned_off_in_the_environment() {
+    let base_url = start_server_env(&[("SESSION_STORE_MCP_LEGACY_SESSIONS", "false")]).await;
+    let reply = legacy_initialize(&base_url).await;
+    assert!(!reply.headers().contains_key("mcp-session-id"));
+}
+
 // --------------------------------------------------------------- servers
 
 /// Serves what `session_store::run` serves, except that GitHub is a stub.
 /// Returns the base URL.
 async fn start_server() -> String {
+    start_server_with(|_| {}).await
+}
+
+/// [`start_server`], with `adjust` applied to the state first.
+async fn start_server_with(adjust: impl FnOnce(&mut AppState)) -> String {
+    start_server_full(&[], adjust).await
+}
+
+/// [`start_server`], with extra `SESSION_STORE_*` variables.
+async fn start_server_env(extra: &[(&str, &str)]) -> String {
+    start_server_full(extra, |_| {}).await
+}
+
+async fn start_server_full(extra: &[(&str, &str)], adjust: impl FnOnce(&mut AppState)) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let config = dir().join("config.toml");
@@ -268,13 +401,15 @@ async fn start_server() -> String {
         ("SESSION_STORE_JWT_SECRET", &"A".repeat(44)),
         ("SESSION_STORE_MAX_BYTES", "1048576"),
     ];
-    let vars = vars.map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let vars = vars.iter().chain(extra);
+    let vars = vars.map(|(k, v)| (k.to_string(), v.to_string()));
     let cfg = SessionStoreConfig::from_vars(vars).unwrap();
     let tenancy = TenancyConfig::load(&cfg.config_path).unwrap();
 
     let mut providers = ProviderRegistry::default();
     providers.register(github().await);
-    let state = in_memory_state(&cfg, &tenancy, providers, Clock::system());
+    let mut state = in_memory_state(&cfg, &tenancy, providers, Clock::system());
+    adjust(&mut state);
     let app = http::router(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, app).await });
     base_url

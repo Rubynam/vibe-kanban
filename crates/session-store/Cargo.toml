@@ -21,6 +21,7 @@ async-trait = "0.1"
 axum = { version = "0.8.4", features = ["macros"] }
 base64 = "0.22"
 chrono = { version = "0.4.44", features = ["serde"] }
+futures = "0.3"
 http = "1"
 jsonwebtoken = { version = "10.2.0", default-features = false, features = ["rust_crypto"] }
 rand = "0.9"
@@ -49,6 +50,7 @@ uuid = { version = "1", features = ["serde", "v4", "v5", "v7"] }
 http-body-util = "0.1"
 jsonschema = { version = "0.33", default-features = false }
 tempfile = "3"
+tokio = { version = "1.0", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 # Own workspace: excluded from the root workspace, with its own lockfile.

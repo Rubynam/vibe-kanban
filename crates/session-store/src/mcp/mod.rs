@@ -4,6 +4,7 @@
 
 mod map;
 mod server;
+mod sessions;
 
 use std::{sync::Arc, time::Duration};
 
@@ -20,7 +21,10 @@ use rmcp::transport::streamable_http_server::{
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-pub use self::server::SessionStoreMcp;
+pub use self::{
+    server::{SessionStoreMcp, TOOL_DEADLINE},
+    sessions::CappedSessions,
+};
 use crate::{
     auth::{Authenticator, require_mcp_auth},
     error::ApiError,
@@ -29,6 +33,8 @@ use crate::{
 
 /// Request bodies are capped at 1 MiB, like every other route.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// Open legacy sessions at most, unless configured otherwise.
+pub const DEFAULT_MAX_LEGACY_SESSIONS: usize = 20;
 
 #[derive(Debug, Clone)]
 pub struct McpConfig {
@@ -36,8 +42,22 @@ pub struct McpConfig {
     pub public_url: Url,
     /// Serve clients older than 2026-07-28, which need `initialize`.
     pub legacy_sessions: bool,
+    /// An `initialize` beyond this many open legacy sessions gets `503`.
+    pub max_legacy_sessions: usize,
     /// Cancelled on shutdown, so open legacy streams do not block it.
     pub shutdown: CancellationToken,
+}
+
+impl McpConfig {
+    /// Legacy sessions on, the default cap, and a shutdown token of its own.
+    pub fn new(public_url: Url) -> Self {
+        Self {
+            public_url,
+            legacy_sessions: true,
+            max_legacy_sessions: DEFAULT_MAX_LEGACY_SESSIONS,
+            shutdown: CancellationToken::new(),
+        }
+    }
 }
 
 /// The rmcp service without authentication; use [`router`] to serve it.
@@ -48,7 +68,7 @@ pub struct McpConfig {
 pub fn service(
     query: Arc<dyn SessionQuery>,
     cfg: &McpConfig,
-) -> StreamableHttpService<SessionStoreMcp, LocalSessionManager> {
+) -> StreamableHttpService<SessionStoreMcp, CappedSessions<LocalSessionManager>> {
     let host = cfg
         .public_url
         .host_str()
@@ -66,12 +86,16 @@ pub fn service(
     let server = SessionStoreMcp::new(query);
     StreamableHttpService::new(
         move || Ok(server.clone()),
-        Arc::new(LocalSessionManager::default()),
+        Arc::new(CappedSessions::new(
+            LocalSessionManager::default(),
+            cfg.max_legacy_sessions,
+        )),
         config,
     )
 }
 
-/// `/mcp` with authentication in front of rmcp on every request.
+/// `/mcp` with authentication in front of rmcp on every request. The caller
+/// adds the rate limit in front of it.
 pub fn router(
     query: Arc<dyn SessionQuery>,
     auth: Arc<dyn Authenticator>,
@@ -79,6 +103,7 @@ pub fn router(
 ) -> Router {
     Router::new()
         .route_service("/mcp", service(query, cfg))
+        .route_layer(middleware::from_fn(sessions::refuse_over_cap))
         .route_layer(middleware::map_request(drop_last_event_id))
         .route_layer(middleware::map_response(envelope_payload_too_large))
         .route_layer(middleware::from_fn_with_state(auth, require_mcp_auth))

@@ -1,5 +1,5 @@
-//! HTTP shell: routes, the 404 fallback, the body limit and the
-//! `X-Store-Instance` header stamped on every response.
+//! HTTP shell: routes (`/mcp` included), the 404 fallback, the body limit and
+//! the `X-Store-Instance` header stamped on every response.
 
 pub mod auth_routes;
 pub mod events;
@@ -27,6 +27,7 @@ use crate::{
     auth::{AuthContext, Authenticator, require_org_auth},
     error::ApiError,
     http::rate_limit::limit_by_token,
+    mcp,
     state::AppState,
 };
 
@@ -41,6 +42,13 @@ pub fn router(state: AppState) -> Router {
     let instance = HeaderValue::from_str(&state.store_instance_id.to_string())
         .expect("a UUID is always a valid header value");
 
+    // Rate limit (the `/v1` buckets) → auth → rmcp. No `X-Store-Revision`:
+    // a call does not name an org.
+    let auth: Arc<dyn Authenticator> = state.auth.service.clone();
+    let mcp = mcp::router(state.query.clone(), auth, &state.mcp).route_layer(
+        middleware::from_fn_with_state(state.rate_limits.clone(), limit_by_token),
+    );
+
     Router::new()
         .route("/healthz", get(health::healthz))
         .route("/readyz", get(health::readyz))
@@ -53,6 +61,7 @@ pub fn router(state: AppState) -> Router {
         )
         .fallback(not_found)
         .with_state(state)
+        .merge(mcp)
         .layer(
             // Outermost first: the header layer wraps everything, so 404s,
             // 413s and errors all carry X-Store-Instance.

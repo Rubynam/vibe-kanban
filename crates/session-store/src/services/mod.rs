@@ -1,4 +1,4 @@
-//! Application services (ingest, search, metrics) built on `ports/` only, never on concrete adapters.
+//! Application services (ingest, search, metrics) built on `ports/` only, never on a concrete adapter.
 
 pub mod ingest;
 pub mod metrics;

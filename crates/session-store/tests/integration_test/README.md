@@ -28,6 +28,7 @@ cargo test --manifest-path crates/session-store/Cargo.toml --test integration_te
 ```
 
 - `bearer` (optional) is sent as `Authorization: Bearer …`.
+- `headers` (optional) are sent as they are, such as the MCP headers.
 - `save` (optional) keeps values of the response, found by JSON pointer, for
   later steps. Write `{{name}}` to use one, in the input or the output.
   `{{base_url}}` is always set.
@@ -40,7 +41,9 @@ cargo test --manifest-path crates/session-store/Cargo.toml --test integration_te
 
 - `status`, `redirect` (the `Location` header, as `url` and `query`) and `body`
   must match in full. Leave `redirect` or `body` out when there is none.
-- `headers` (optional) lists the headers to check. Others are ignored.
+- `headers` (optional) lists the headers to check. Others are ignored. A
+  `save` can read one listed here, such as `/headers/mcp-session-id`.
+- An SSE body (a legacy MCP session) is compared as its last `data:` line.
 - For values that change on every run, write `<uuid>`, `<jwt>`, `<datetime>` or
   `<string>` (any non-empty string) in place of the whole value.
 

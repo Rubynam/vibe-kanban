@@ -46,7 +46,7 @@ use session_store::{
     domain::SessionStatus,
     http::{self, rate_limit::RateLimiter},
     in_memory_auth,
-    mcp::{self, McpConfig},
+    mcp::McpConfig,
     services::{
         ingest::Ingest,
         query::{
@@ -56,7 +56,6 @@ use session_store::{
     },
     state::AppState,
 };
-use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use tracing_subscriber::EnvFilter;
 use url::Url;
@@ -543,7 +542,7 @@ impl Server {
     }
 }
 
-/// The real router and `/mcp`, plus stand-ins for the org routes to come.
+/// The real router, `/mcp` included, plus stand-ins for the org routes to come.
 fn boot(
     cfg: &AuthConfig,
     tenancy: &TenancyConfig,
@@ -555,7 +554,8 @@ fn boot(
     let clock = Clock::from_fn(move || *now.lock().unwrap());
     let auth = in_memory_auth(cfg, tenancy, providers, records.clone(), clock);
     let ingest = Ingest::new(Arc::new(InMemoryRecordStore::default()));
-    let state = AppState::new(auth, Arc::new(ingest), records.clone(), Arc::default(), 1);
+    let state = AppState::new(auth, Arc::new(ingest), records.clone(), Arc::default(), 1)
+        .with_mcp(McpConfig::new(cfg.public_url.clone()));
     let authenticator: Arc<dyn Authenticator> = state.auth.service.clone();
     let org = Router::new()
         .route(
@@ -570,16 +570,7 @@ fn boot(
             authenticator.clone(),
             require_org_auth,
         ));
-    let mcp_cfg = McpConfig {
-        public_url: cfg.public_url.clone(),
-        legacy_sessions: true,
-        shutdown: CancellationToken::new(),
-    };
-    let app = http::router(state.clone()).merge(org).merge(mcp::router(
-        records.clone(),
-        authenticator,
-        &mcp_cfg,
-    ));
+    let app = http::router(state.clone()).merge(org);
     (app, state)
 }
 
@@ -1433,6 +1424,13 @@ async fn rate_limits_answer_429() {
             assert_eq!(reply.status, status, "{uri}");
         }
     }
+    // `/mcp` shares the buckets of `/v1`.
+    assert_eq!(server.list("a").await.status, 429);
+    assert_eq!(server.list("f").await.status, 401);
+    let limited = server.list("f").await;
+    limited.assert_error(429, "rate_limited");
+    assert!(limited.headers.contains_key(header::RETRY_AFTER));
+    assert!(limited.headers.contains_key("x-store-instance"));
     assert_eq!(server.get("/healthz", "").await.status, 200);
 }
 

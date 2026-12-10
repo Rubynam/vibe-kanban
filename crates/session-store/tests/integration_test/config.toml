@@ -39,3 +39,12 @@ org_id = "00000000-0000-4000-8000-00000000000a"
 kind = "local_server"
 sha256 = "5a1e4fa273657d9b29ecdf986b0acfbdd2895ece08d5f6f255c2afee3903a224"
 all_projects = true
+
+# A personal token that reads every project: sst_integration_personal_token
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a2"
+name = "personal reader"
+org_id = "00000000-0000-4000-8000-00000000000a"
+kind = "personal"
+sha256 = "43bf38fbed394a496d3a6721264270f95669bbe001ca85eed2dc0c1f0371c2d4"
+all_projects = true

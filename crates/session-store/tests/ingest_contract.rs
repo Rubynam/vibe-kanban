@@ -198,7 +198,13 @@ impl Server {
         let ingest = Arc::new(Ingest::new(records.clone()));
         let query = Arc::new(Search::new(records.clone(), Arc::new(KeepAll)));
         Self {
-            app: http::router(AppState::new(auth, ingest, query, cfg.max_bytes)),
+            app: http::router(AppState::new(
+                auth,
+                ingest,
+                query,
+                Arc::default(),
+                cfg.max_bytes,
+            )),
             records,
             auth: service,
             jwt: JwtService::new(&cfg.auth, Clock::system()),

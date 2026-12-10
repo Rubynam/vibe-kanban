@@ -63,6 +63,7 @@ async fn ingest(
             outcome: match r.outcome {
                 Outcome::Applied => "applied",
                 Outcome::Ignored => "ignored",
+                Outcome::Evicted => "evicted",
             },
             project_id: r.project_id,
         })
@@ -89,6 +90,8 @@ impl From<RecordStoreError> for ApiError {
                 Self::Unavailable
             }
             RecordStoreError::Other(source) => Self::Internal(format!("{source:#}")),
+            // About the whole batch, so without an `index`.
+            RecordStoreError::Full => Self::StorageFull,
         }
     }
 }

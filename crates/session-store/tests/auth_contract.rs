@@ -555,7 +555,7 @@ fn boot(
     let clock = Clock::from_fn(move || *now.lock().unwrap());
     let auth = in_memory_auth(cfg, tenancy, providers, records.clone(), clock);
     let ingest = Ingest::new(Arc::new(InMemoryRecordStore::default()));
-    let state = AppState::new(auth, Arc::new(ingest), records.clone(), 1);
+    let state = AppState::new(auth, Arc::new(ingest), records.clone(), Arc::default(), 1);
     let authenticator: Arc<dyn Authenticator> = state.auth.service.clone();
     let org = Router::new()
         .route(
@@ -1368,6 +1368,7 @@ async fn routes_without_providers() {
             auth,
             server.state.ingest.clone(),
             server.state.query.clone(),
+            Arc::default(),
             1,
         )),
         ..server

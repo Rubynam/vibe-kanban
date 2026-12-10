@@ -8,6 +8,7 @@ use std::{
     cmp::{Ordering, Reverse, min_by_key},
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::Instant,
 };
 
 use async_trait::async_trait;
@@ -21,10 +22,13 @@ use crate::{
         ChunkMention, KeywordLookup, RecordStore, RecordStoreError, SessionFilter, SessionView,
         TurnRecord,
     },
-    services::query::{
-        GetRequest, ListPage, ListRequest, Position, QueryError, QueryScope, RelatedPage,
-        RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage, SearchRequest, SessionDetail,
-        SessionQuery, SessionSummary, TurnView,
+    services::{
+        metrics::LatencyHistogram,
+        query::{
+            GetRequest, ListPage, ListRequest, Position, QueryError, QueryScope, RelatedPage,
+            RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage, SearchRequest, SessionDetail,
+            SessionQuery, SessionSummary, TurnView,
+        },
     },
 };
 
@@ -50,11 +54,22 @@ const MAX_TRANSITIONS: usize = 10;
 pub struct Search {
     store: Arc<dyn RecordStore>,
     retention: Arc<dyn Retention>,
+    latency: Arc<LatencyHistogram>,
 }
 
 impl Search {
     pub fn new(store: Arc<dyn RecordStore>, retention: Arc<dyn Retention>) -> Self {
-        Self { store, retention }
+        Self {
+            store,
+            retention,
+            latency: Arc::default(),
+        }
+    }
+
+    /// Records in `latency` how long each search takes, over REST and MCP.
+    pub fn with_latency(mut self, latency: Arc<LatencyHistogram>) -> Self {
+        self.latency = latency;
+        self
     }
 
     fn filter(&self, projects: &ProjectScope) -> SessionFilter {
@@ -124,11 +139,8 @@ impl Search {
         ranking.sessions.retain(|s| s.keys >= GRAPH_MIN_KEYS);
         Ok(ranking)
     }
-}
 
-#[async_trait]
-impl SessionQuery for Search {
-    async fn search(&self, scope: &QueryScope, req: SearchRequest) -> Result<SearchPage> {
+    async fn search_now(&self, scope: &QueryScope, req: SearchRequest) -> Result<SearchPage> {
         self.check_project(scope).await?;
         let offset = match req.page.cursor {
             None => 0,
@@ -175,6 +187,16 @@ impl SessionQuery for Search {
             hits: hits(page, &[&lexical, &graph]),
             next: (end < fused.len()).then_some(Position::Offset(end as u16)),
         })
+    }
+}
+
+#[async_trait]
+impl SessionQuery for Search {
+    async fn search(&self, scope: &QueryScope, req: SearchRequest) -> Result<SearchPage> {
+        let start = Instant::now();
+        let found = self.search_now(scope, req).await;
+        self.latency.observe(start.elapsed());
+        found
     }
 
     async fn related(&self, scope: &QueryScope, req: RelatedRequest) -> Result<RelatedPage> {
@@ -488,6 +510,8 @@ impl From<RecordStoreError> for QueryError {
         match err {
             RecordStoreError::Unavailable(source) => Self::Unavailable(source),
             RecordStoreError::Other(source) => Self::Internal(source),
+            // Reads never fill the store.
+            RecordStoreError::Full => Self::Internal(anyhow::anyhow!("record store full")),
         }
     }
 }

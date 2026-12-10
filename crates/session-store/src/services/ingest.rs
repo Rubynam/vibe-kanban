@@ -16,8 +16,8 @@ use crate::{
         Payload, SessionStatus, StateTransition, StatusError, TransitionKind, snapshot, transition,
     },
     ports::{
-        ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionRecord, StreamPosition,
-        TurnHead, TurnRecord,
+        ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionRecord, StoreStats,
+        StreamPosition, TurnHead, TurnRecord,
     },
 };
 
@@ -96,6 +96,9 @@ pub enum Outcome {
     Applied,
     /// A repeated or outdated event, which changed nothing.
     Ignored,
+    /// An event about a session evicted for lack of memory, which changed
+    /// nothing. Only a backfill brings the session back.
+    Evicted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +185,7 @@ impl Ingest {
         let mut results = Vec::with_capacity(events.len());
         for (index, event) in events.into_iter().enumerate() {
             let result = match event {
-                Ok(event) => apply(tx.as_mut(), org_id, event).await,
+                Ok(event) => apply(tx.as_mut(), org_id, event, backfill).await,
                 Err(err) => Err(err),
             };
             results.push(result.map_err(|source| BatchError { index, source })?);
@@ -210,6 +213,10 @@ impl Ingest {
         self.store.memory_bytes().await
     }
 
+    pub async fn stats(&self) -> Result<StoreStats, RecordStoreError> {
+        self.store.stats().await
+    }
+
     /// Whether a request marked as backfill has succeeded since boot. It does
     /// not mean the backfill is complete.
     pub fn backfill_seen(&self) -> bool {
@@ -217,11 +224,27 @@ impl Ingest {
     }
 }
 
+/// `backfill`: the event is part of a backfill request.
 async fn apply(
     tx: &mut dyn RecordTx,
     org_id: Uuid,
     event: Event,
+    backfill: bool,
 ) -> Result<EventResult, EventError> {
+    if let Some(session_id) = event.session_id()
+        && is_evicted(tx, session_id).await?
+    {
+        match &event {
+            // A backfill sends the whole session again: it comes back, as a
+            // new session, which its next events complete.
+            Event::SessionUpserted { .. } if backfill => tx.forget_evicted(session_id).await?,
+            Event::SessionDeleted { .. } => {
+                tx.forget_evicted(session_id).await?;
+                return Ok(Outcome::Applied.into());
+            }
+            _ => return Ok(Outcome::Evicted.into()),
+        }
+    }
     let outcome = match event {
         Event::ProjectUpserted {
             local_project_id,
@@ -337,6 +360,25 @@ async fn apply(
         },
     };
     Ok(outcome.into())
+}
+
+impl Event {
+    /// The session the event is about, if it is about one.
+    fn session_id(&self) -> Option<Uuid> {
+        match self {
+            Self::SessionUpserted { session_id, .. }
+            | Self::TurnUpserted { session_id, .. }
+            | Self::SessionMoved { session_id, .. }
+            | Self::SessionDeleted { session_id } => Some(*session_id),
+            Self::StatusChanged(e) | Self::StatusSnapshot(e) => Some(e.session_id),
+            Self::ProjectUpserted { .. } | Self::ProjectDeleted { .. } => None,
+        }
+    }
+}
+
+/// Whether the session is absent because it was evicted.
+async fn is_evicted(tx: &mut dyn RecordTx, session_id: Uuid) -> Result<bool, EventError> {
+    Ok(tx.session(session_id).await?.is_none() && tx.evicted(session_id).await?)
 }
 
 async fn upsert_project(

@@ -10,6 +10,17 @@
 # http:// on a loopback host. Sign-in also needs an OAuth app whose callback is
 # <public url>/v1/oauth/github/callback (or /google/callback); without one,
 # only sst_ tokens work.
+#
+# SESSION_STORE_MAX_BYTES (default 512 MiB) caps the stored data: sessions,
+# turns, their keyword index and the ids of evicted sessions, as an estimate
+# close to the heap they use. Past it, the oldest done sessions are evicted,
+# then idle and failed ones; if that is not enough, the batch gets 507
+# storage_full. The cap does not cover the rest of the process (runtime,
+# requests in flight, allocator slack): in trials the process took up to 1.55
+# times the cap, so give the container at least 1.6 times SESSION_STORE_MAX_BYTES
+# plus about 64 MiB, for example `mem_limit: 900m` for the default.
+# SESSION_STORE_MAX_SESSIONS is accepted but has no effect yet.
+# GET /metrics (no auth) shows memory, sessions, evictions and search latency.
 
 services:
   session-store:

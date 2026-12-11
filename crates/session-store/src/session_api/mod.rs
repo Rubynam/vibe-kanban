@@ -10,7 +10,10 @@ use chrono::Utc;
 
 pub use self::{
     args::{Args, bad_name},
-    body::{GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput, SearchSessionsOutput},
+    body::{
+        GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput, SearchSessionsOutput,
+        SessionDetailDto, SessionHitDto, SessionListItemDto, TransitionDto, TurnDto,
+    },
 };
 use self::{
     args::{GetSessionArgs, ListSessionsArgs, RelatedSessionsArgs, SearchSessionsArgs},

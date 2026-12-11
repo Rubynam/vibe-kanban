@@ -89,6 +89,7 @@ jobs:
               - '.github/actions/**'
             backend-session-store:
               - 'crates/session-store/**'
+              - 'shared/session-store-types.ts'
               - 'rust-toolchain.toml'
               - '.github/workflows/test.yml'
             backend-remote:
@@ -268,7 +269,11 @@ jobs:
 
       - name: Run Clippy
         run: |
-          cargo clippy --all-targets --manifest-path crates/session-store/Cargo.toml -- -D warnings
+          cargo clippy --all-targets --manifest-path crates/session-store/Cargo.toml --features ts -- -D warnings
+
+      - name: Check session-store TS types are up to date
+        run: |
+          cargo run --manifest-path crates/session-store/Cargo.toml --features ts --bin session-store-generate-types -- --check
 
       - name: Run tests
         run: |

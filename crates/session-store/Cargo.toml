@@ -14,6 +14,12 @@ path = "src/bin/server.rs"
 [[bin]]
 name = "session-store-generate-types"
 path = "src/bin/generate_types.rs"
+required-features = ["ts"]
+
+[features]
+# Derives TypeScript types for the `/v1` response bodies. Off by default, so
+# the server build does not pull in ts-rs.
+ts = ["dep:ts-rs"]
 
 [dependencies]
 anyhow = "1.0"
@@ -41,6 +47,7 @@ tower = "0.5"
 tower-http = { version = "0.5", features = ["limit", "set-header"] }
 tracing = "0.1.43"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+ts-rs = { git = "https://github.com/xazukx/ts-rs.git", branch = "use-ts-enum", features = ["uuid-impl", "chrono-impl", "no-serde-warnings", "serde-json-impl"], optional = true }
 unicode-normalization = "0.1.25"
 unicode-segmentation = "1.12"
 url = "2"

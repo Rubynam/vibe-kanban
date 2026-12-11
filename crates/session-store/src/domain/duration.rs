@@ -6,6 +6,7 @@ use serde::Serialize;
 /// How long a session has been in its current status. A boundary value
 /// belongs to the upper bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub enum DurationBucket {
     #[serde(rename = "<1m")]
     Lt1m,

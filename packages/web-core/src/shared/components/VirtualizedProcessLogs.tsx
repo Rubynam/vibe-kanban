@@ -1,20 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type HTMLAttributes,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  DataWithScrollModifier,
-  ScrollModifier,
-  VirtuosoMessageList,
-  VirtuosoMessageListLicense,
-  VirtuosoMessageListMethods,
-  VirtuosoMessageListProps,
-} from '@virtuoso.dev/message-list';
+  Virtuoso,
+  type ItemContent,
+  type VirtuosoHandle,
+} from 'react-virtuoso';
 import { WarningCircleIcon } from '@phosphor-icons/react/dist/ssr';
 import RawLogText from '@/shared/components/RawLogText';
-import {
-  INITIAL_TOP_ITEM,
-  InitialDataScrollModifier,
-  ScrollToBottomModifier as ScrollToLastItem,
-} from '@/shared/lib/virtuoso-modifiers';
 import type { PatchType } from 'shared/types';
 
 export type LogEntry = Extract<
@@ -30,26 +28,25 @@ export interface VirtualizedProcessLogsProps {
   currentMatchIndex: number;
 }
 
-type LogEntryWithKey = LogEntry & { key: string; originalIndex: number };
-
 interface SearchContext {
   searchQuery: string;
   matchIndices: number[];
   currentMatchIndex: number;
 }
 
-const computeItemKey: VirtuosoMessageListProps<
-  LogEntryWithKey,
-  SearchContext
->['computeItemKey'] = ({ data }) => data.key;
+const AT_BOTTOM_THRESHOLD_PX = 4;
+const SCROLL_UP_KEYS = ['ArrowUp', 'PageUp', 'Home'];
 
-const ItemContent: VirtuosoMessageListProps<
-  LogEntryWithKey,
-  SearchContext
->['ItemContent'] = ({ data, context }) => {
-  const isMatch = context.matchIndices.includes(data.originalIndex);
+const INITIAL_LOCATION = { index: 'LAST', align: 'end' } as const;
+
+const renderLogEntry: ItemContent<LogEntry, SearchContext> = (
+  index,
+  data,
+  context
+) => {
+  const isMatch = context.matchIndices.includes(index);
   const isCurrentMatch =
-    context.matchIndices[context.currentMatchIndex] === data.originalIndex;
+    context.matchIndices[context.currentMatchIndex] === index;
 
   return (
     <RawLogText
@@ -63,6 +60,73 @@ const ItemContent: VirtuosoMessageListProps<
   );
 };
 
+// Keeps the list pinned to the bottom until the user scrolls up. Virtuoso's
+// followOutput is not enough here: log history is replayed one entry per
+// message, which outruns its measuring and makes it stop following for good.
+// Scroll positions also move while items are measured, so only real user input
+// releases the pin.
+function useStickToBottom() {
+  const scrollerRef = useRef<HTMLElement | null>(null);
+  const isStuckRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const frameRef = useRef<number | null>(null);
+
+  const setScroller = useCallback((element: HTMLElement | Window | null) => {
+    scrollerRef.current = element instanceof HTMLElement ? element : null;
+    isStuckRef.current = true;
+    lastScrollTopRef.current = 0;
+    if (!element && frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+  }, []);
+
+  const release = useCallback(() => {
+    isStuckRef.current = false;
+  }, []);
+
+  const scrollerProps = useMemo<HTMLAttributes<HTMLDivElement>>(
+    () => ({
+      // Capture, to read the position before Virtuoso renders and resizes.
+      onScrollCapture: (event) => {
+        const { scrollTop, scrollHeight, clientHeight } = event.currentTarget;
+        const movedDown = scrollTop > lastScrollTopRef.current;
+        lastScrollTopRef.current = scrollTop;
+        const distance = scrollHeight - scrollTop - clientHeight;
+        if (movedDown && distance <= AT_BOTTOM_THRESHOLD_PX) {
+          isStuckRef.current = true;
+        }
+      },
+      onWheel: (event) => {
+        if (event.deltaY < 0) release();
+      },
+      onTouchMove: release,
+      onKeyDown: (event) => {
+        if (SCROLL_UP_KEYS.includes(event.key)) release();
+      },
+      onPointerDown: (event) => {
+        // Only the scrollbar targets the scroller itself.
+        if (event.target === event.currentTarget) release();
+      },
+    }),
+    [release]
+  );
+
+  const onHeightChanged = useCallback(() => {
+    if (frameRef.current !== null) return;
+    // Wait for the new height to reach the DOM.
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      const scroller = scrollerRef.current;
+      if (scroller && isStuckRef.current) {
+        scroller.scrollTop = scroller.scrollHeight;
+      }
+    });
+  }, []);
+
+  return { setScroller, scrollerProps, onHeightChanged, release };
+}
+
 export function VirtualizedProcessLogs({
   logs,
   error,
@@ -71,45 +135,10 @@ export function VirtualizedProcessLogs({
   currentMatchIndex,
 }: VirtualizedProcessLogsProps) {
   const { t } = useTranslation('tasks');
-  const [channelData, setChannelData] =
-    useState<DataWithScrollModifier<LogEntryWithKey> | null>(null);
-  const messageListRef = useRef<VirtuosoMessageListMethods<
-    LogEntryWithKey,
-    SearchContext
-  > | null>(null);
-  const hasInitializedRef = useRef(false);
+  const { setScroller, scrollerProps, onHeightChanged, release } =
+    useStickToBottom();
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
   const prevCurrentMatchRef = useRef<number | undefined>(undefined);
-  const isAtBottomRef = useRef(true);
-
-  useEffect(() => {
-    const timeoutId = setTimeout(() => {
-      const logsWithKeys: LogEntryWithKey[] = logs.map((entry, index) => ({
-        ...entry,
-        key: `log-${index}`,
-        originalIndex: index,
-      }));
-
-      // Use InitialDataScrollModifier (with purgeItemSizes) only on the
-      // very first data load. For all subsequent updates, use ScrollToLastItem
-      // which always jumps to the end — unlike auto-scroll-to-bottom which
-      // only follows if the viewport is already at the bottom.
-      let scrollModifier: ScrollModifier | null = null;
-      if (!hasInitializedRef.current && logs.length > 0) {
-        hasInitializedRef.current = true;
-        scrollModifier = InitialDataScrollModifier;
-      } else if (isAtBottomRef.current) {
-        scrollModifier = ScrollToLastItem;
-      }
-
-      if (scrollModifier) {
-        setChannelData({ data: logsWithKeys, scrollModifier });
-      } else {
-        setChannelData({ data: logsWithKeys });
-      }
-    }, 100);
-
-    return () => clearTimeout(timeoutId);
-  }, [logs]);
 
   // Scroll to current match when it changes
   useEffect(() => {
@@ -119,14 +148,15 @@ export function VirtualizedProcessLogs({
       currentMatchIndex !== prevCurrentMatchRef.current
     ) {
       const logIndex = matchIndices[currentMatchIndex];
-      messageListRef.current?.scrollToItem({
+      release();
+      // Not smooth: over unmeasured items a smooth scroll misses its target.
+      virtuosoRef.current?.scrollToIndex({
         index: logIndex,
         align: 'center',
-        behavior: 'smooth',
       });
       prevCurrentMatchRef.current = currentMatchIndex;
     }
-  }, [currentMatchIndex, matchIndices]);
+  }, [currentMatchIndex, matchIndices, release]);
 
   if (logs.length === 0 && !error) {
     return (
@@ -156,23 +186,16 @@ export function VirtualizedProcessLogs({
   };
 
   return (
-    <div className="virtuoso-license-wrapper h-full overflow-hidden">
-      <VirtuosoMessageListLicense
-        licenseKey={import.meta.env.VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY}
-      >
-        <VirtuosoMessageList<LogEntryWithKey, SearchContext>
-          ref={messageListRef}
-          className="h-full"
-          data={channelData}
-          context={context}
-          initialLocation={INITIAL_TOP_ITEM}
-          onScroll={(location) => {
-            isAtBottomRef.current = location.isAtBottom;
-          }}
-          computeItemKey={computeItemKey}
-          ItemContent={ItemContent}
-        />
-      </VirtuosoMessageListLicense>
-    </div>
+    <Virtuoso<LogEntry, SearchContext>
+      {...scrollerProps}
+      ref={virtuosoRef}
+      className="h-full"
+      data={logs}
+      context={context}
+      initialTopMostItemIndex={INITIAL_LOCATION}
+      scrollerRef={setScroller}
+      totalListHeightChanged={onHeightChanged}
+      itemContent={renderLogEntry}
+    />
   );
 }

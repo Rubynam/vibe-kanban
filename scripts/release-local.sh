@@ -30,7 +30,7 @@ ENV_FILES=("$ROOT/.env.release" "$ROOT/.env")
 IMAGE="vibe-kanban-release-cross"
 PLATFORMS=(macos-arm64 macos-x64 linux-x64 linux-arm64 windows-x64 windows-arm64)
 BINARIES=(vibe-kanban vibe-kanban-mcp vibe-kanban-review)
-REQUIRED_ENV=(VK_SHARED_API_BASE VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY)
+REQUIRED_ENV=(VK_SHARED_API_BASE)
 OPTIONAL_ENV=(VITE_VK_SHARED_API_BASE)
 # Releases never include analytics or crash reporting. These are cleared
 # before every build so nothing from .env or the shell can switch them on.
@@ -137,13 +137,6 @@ load_env() {
 
   echo "Build settings:"
   echo "  VK_SHARED_API_BASE=$VK_SHARED_API_BASE"
-  for name in VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY; do
-    if [[ -n "${!name:-}" ]]; then
-      echo "  $name: set"
-    else
-      echo "  $name: not set"
-    fi
-  done
   echo "  analytics and crash reporting: off (always, for releases)"
 }
 

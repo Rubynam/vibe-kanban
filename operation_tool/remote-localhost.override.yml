@@ -1,0 +1,6 @@
+# Keeps the remote stack's Postgres on localhost: crates/remote/docker-compose.yml
+# publishes it on every interface with a default password.
+services:
+  remote-db:
+    ports: !override
+      - "127.0.0.1:5433:5432"

@@ -55,12 +55,12 @@ RUN mkdir -p /app/bin
 
 # When building without FEATURES (self-hosted), strip the private billing dependency
 # and its feature flag from Cargo.toml so cargo doesn't try to fetch the private git repo.
-# Also remove the Cargo.lock which references the private repo.
+# Keep Cargo.lock: cargo drops the unused billing entry from it, and without the lock
+# it would resolve newer crates than the pinned toolchain can compile.
 RUN if [ -z "${FEATURES}" ]; then \
       sed -i '/^billing = {.*vibe-kanban-private.*/d' crates/remote/Cargo.toml; \
       sed -i '/^# private crate for billing/d' crates/remote/Cargo.toml; \
       sed -i 's/^vk-billing = \["dep:billing"\]/vk-billing = []/' crates/remote/Cargo.toml; \
-      rm -f crates/remote/Cargo.lock; \
     fi
 
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \

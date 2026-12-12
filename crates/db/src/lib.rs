@@ -151,4 +151,22 @@ impl DBService {
         run_migrations(&pool).await?;
         Ok(pool)
     }
+
+    /// A migrated in-memory database on one connection that is never closed,
+    /// for tests.
+    pub async fn new_in_memory() -> Result<DBService, Error> {
+        let options = SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(options)
+            .await?;
+        run_migrations(&pool).await?;
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await?;
+        Ok(DBService { pool })
+    }
 }

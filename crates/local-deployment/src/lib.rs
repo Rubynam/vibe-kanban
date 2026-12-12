@@ -215,6 +215,7 @@ impl Deployment for LocalDeployment {
             let rc = remote_client.clone().ok();
             PrMonitorService::spawn(db, analytics, container, rc, pr_sync_notify.clone()).await;
         }
+        services::services::session_store::start(db.pool.clone()).await;
 
         let deployment = Self {
             config,

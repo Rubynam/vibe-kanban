@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE store_meta SET normalizer_version = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "faf5a8ea6199dd29fb310a6d637b0e2c9aac819ea887260bc29aaa11dd031b37"
+}

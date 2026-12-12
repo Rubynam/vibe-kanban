@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO session\n                 (org_id, id, project_id, name, status, status_since, executor, active_subagent,\n                  stream_epoch, stream_seq, created_at, updated_at)\n             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)\n             ON CONFLICT (org_id, id) DO UPDATE SET\n                 project_id = excluded.project_id, name = excluded.name,\n                 status = excluded.status, status_since = excluded.status_since,\n                 executor = excluded.executor, active_subagent = excluded.active_subagent,\n                 stream_epoch = excluded.stream_epoch, stream_seq = excluded.stream_seq,\n                 created_at = excluded.created_at, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5c00538fff5959109e50483498f5f872f3f20ff69acea872239aa3a5b4cf3a79"
+}

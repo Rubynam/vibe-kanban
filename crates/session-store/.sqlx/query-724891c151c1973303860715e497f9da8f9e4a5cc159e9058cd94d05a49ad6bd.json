@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE chunk_keyword m SET project_id = $3\n                 FROM turn t JOIN chunk c ON c.org_id = t.org_id AND c.turn_id = t.id\n                 WHERE t.org_id = $1 AND t.session_id = $2\n                     AND m.org_id = $1 AND m.chunk_id = c.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "724891c151c1973303860715e497f9da8f9e4a5cc159e9058cd94d05a49ad6bd"
+}

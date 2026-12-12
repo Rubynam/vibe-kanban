@@ -3,6 +3,10 @@
 //! Search fuses two ranked lists (AD-11): sessions with the query's words, and
 //! sessions that share words with the best of those. The store filters by scope
 //! and retention, so hidden sessions never reach the code here.
+//!
+//! The index answers which sessions match; their texts are loaded after that,
+//! for the few that are needed. A session that was deleted, hidden or given
+//! another status in between is left out.
 
 use std::{
     cmp::{Ordering, Reverse, min_by_key},
@@ -106,6 +110,22 @@ impl Search {
             .ok_or(QueryError::NotFound)
     }
 
+    /// Adds to `views` those of `ids` that it lacks and `filter` admits.
+    async fn load(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        ids: impl Iterator<Item = Uuid>,
+        views: &mut Views,
+    ) -> Result<()> {
+        let missing: HashSet<Uuid> = ids.filter(|id| !views.contains_key(id)).collect();
+        if !missing.is_empty() {
+            let missing: Vec<Uuid> = missing.into_iter().collect();
+            views.extend(self.store.sessions(org_id, &missing, filter).await?);
+        }
+        Ok(())
+    }
+
     /// The graph branch: sessions that share words with `seeds`, apart from
     /// `skip`. The sessions of the seeds are among them. `source` is the session
     /// the seeds are from, if it is one; `filter` need not admit it.
@@ -161,12 +181,17 @@ impl Search {
             .lookup_keywords(scope.org_id, &keys, &filter, None)
             .await?;
         let mut lexical = Ranking::new(found);
-        let mut graph = {
-            let best = lexical.sessions.iter().take(SEED_CHUNKS);
-            let seeds: Vec<&str> = best.map(|s| lexical.text(s.session_id, s.best)).collect();
-            self.follow(scope.org_id, &filter, &seeds, &keys, None)
-                .await?
-        };
+        let mut views = Views::new();
+        let best = &lexical.sessions[..lexical.sessions.len().min(SEED_CHUNKS)];
+        let ids = best.iter().map(|s| s.session_id);
+        self.load(scope.org_id, &filter, ids, &mut views).await?;
+        let seeds: Vec<&str> = best
+            .iter()
+            .filter_map(|s| text(views.get(&s.session_id)?, s.best))
+            .collect();
+        let mut graph = self
+            .follow(scope.org_id, &filter, &seeds, &keys, None)
+            .await?;
 
         // Direct matches keep their order: graph points would lift those that
         // share words with others above better ones that do not.
@@ -183,8 +208,11 @@ impl Search {
         fused.truncate(usize::from(SEARCH_DEPTH_CAP));
         let end = offset + usize::from(req.page.limit);
         let page = fused.get(offset..end.min(fused.len())).unwrap_or_default();
+        let ids = page.iter().map(|(id, _)| *id);
+        self.load(scope.org_id, &filter, ids, &mut views).await?;
+        keep_status(&mut views, req.status.as_deref());
         Ok(SearchPage {
-            hits: hits(page, &[&lexical, &graph]),
+            hits: hits(page, &[&lexical, &graph], &views),
             next: (end < fused.len()).then_some(Position::Offset(end as u16)),
         })
     }
@@ -215,9 +243,14 @@ impl SessionQuery for Search {
         graph.sessions.retain(|s| s.session_id != req.session_id);
         graph.keep_status(req.status.as_deref());
         graph.sessions.truncate(usize::from(req.limit));
+        let fused = fuse(&Ranking::default(), &graph);
+        let mut views = Views::new();
+        let ids = fused.iter().map(|(id, _)| *id);
+        self.load(scope.org_id, &filter, ids, &mut views).await?;
+        keep_status(&mut views, req.status.as_deref());
         Ok(RelatedPage {
             source_session_id: req.session_id,
-            hits: hits(&fuse(&Ranking::default(), &graph), &[&graph]),
+            hits: hits(&fused, &[&graph], &views),
         })
     }
 
@@ -296,6 +329,21 @@ impl SessionQuery for Search {
     }
 }
 
+/// Sessions loaded for their texts, by id.
+type Views = HashMap<Uuid, Arc<SessionView>>;
+
+fn keep_status(views: &mut Views, wanted: Option<&[SessionStatus]>) {
+    if let Some(wanted) = wanted {
+        views.retain(|_, s| wanted.contains(&s.record.payload.status));
+    }
+}
+
+/// `None` if the turn was replaced by a shorter one since the lookup.
+fn text(session: &SessionView, (turn, part): ChunkRef) -> Option<&str> {
+    let chunk = session.turns.get(&turn)?.chunks().get(part as usize)?;
+    Some(&chunk.text)
+}
+
 /// The turn and part of a chunk.
 type ChunkRef = (Uuid, u32);
 
@@ -368,13 +416,8 @@ impl Ranking {
         if let Some(wanted) = wanted {
             let sessions = &self.lookup.sessions;
             self.sessions
-                .retain(|s| wanted.contains(&sessions[&s.session_id].record.payload.status));
+                .retain(|s| wanted.contains(&sessions[&s.session_id]));
         }
-    }
-
-    fn text(&self, session_id: Uuid, (turn, part): ChunkRef) -> &str {
-        let turn = &self.lookup.sessions[&session_id].turns[&turn];
-        &turn.chunks()[part as usize].text
     }
 
     /// The keys of some sessions, rarest first, each with a chunk that has it:
@@ -422,8 +465,9 @@ fn fuse(lexical: &Ranking, graph: &Ranking) -> Vec<(Uuid, f64)> {
     fused
 }
 
-/// Builds the hits of `page` from the rankings they are in.
-fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking]) -> Vec<SearchHit> {
+/// Builds the hits of `page` from the rankings they are in, without those that
+/// are not in `views` or no longer have a matching word.
+fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking], views: &Views) -> Vec<SearchHit> {
     let wanted: HashSet<Uuid> = page.iter().map(|(id, _)| *id).collect();
     let found: Vec<_> = rankings
         .iter()
@@ -433,19 +477,23 @@ fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking]) -> Vec<SearchHit> {
                 .filter(|s| wanted.contains(&s.session_id))
                 .map(|s| (s.session_id, s.best))
                 .collect();
-            (*ranking, ranking.keys_of(&best), best)
+            (ranking.keys_of(&best), best)
         })
         .collect();
 
     let hit = |&(id, score): &(Uuid, f64)| {
-        let (ranking, keys, best) = found
+        let session = views.get(&id)?;
+        let (keys, best) = found
             .iter()
-            .find_map(|(ranking, keys, best)| Some((*ranking, keys.get(&id)?, *best.get(&id)?)))?;
-        let best_chunk_text = ranking.text(id, best).to_owned();
-        let matched_keywords = written_forms(ranking, id, keys);
+            .find_map(|(keys, best)| Some((keys.get(&id)?, *best.get(&id)?)))?;
+        let best_chunk_text = text(session, best)?.to_owned();
+        let matched_keywords = written_forms(session, keys);
+        if matched_keywords.is_empty() {
+            return None;
+        }
         let keys = keys.iter().map(|(key, _)| *key).collect();
         Some(SearchHit {
-            session: summary(&ranking.lookup.sessions[&id]),
+            session: summary(session),
             score: score as f32,
             matched_keywords,
             match_offsets: key_ranges(&best_chunk_text, &keys),
@@ -457,12 +505,12 @@ fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking]) -> Vec<SearchHit> {
 
 /// How the session itself first writes each key. The index knows the forms too,
 /// but those of the whole org, hidden sessions included.
-fn written_forms(ranking: &Ranking, session: Uuid, keys: &[(&str, ChunkRef)]) -> Vec<String> {
+fn written_forms(session: &SessionView, keys: &[(&str, ChunkRef)]) -> Vec<String> {
     let mut forms: HashMap<ChunkRef, HashMap<String, String>> = HashMap::new();
     keys.iter()
         .filter_map(|(key, chunk)| {
             let forms = forms.entry(*chunk).or_insert_with(|| {
-                let mentions = mentions(ranking.text(session, *chunk)).into_iter();
+                let mentions = mentions(text(session, *chunk).unwrap_or_default()).into_iter();
                 mentions
                     .filter_map(|m| Some((m.key, m.aliases.into_iter().next()?)))
                     .collect()

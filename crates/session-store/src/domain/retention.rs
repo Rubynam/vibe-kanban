@@ -10,6 +10,11 @@ use super::{payload::Payload, status::SessionStatus};
 /// everywhere at once.
 pub trait Retention: Send + Sync {
     fn keeps(&self, session: &Payload) -> bool;
+
+    /// Whether every session is kept, so that a store need not ask for each.
+    fn keeps_all(&self) -> bool {
+        false
+    }
 }
 
 /// Retention is off.
@@ -17,6 +22,10 @@ pub struct KeepAll;
 
 impl Retention for KeepAll {
     fn keeps(&self, _: &Payload) -> bool {
+        true
+    }
+
+    fn keeps_all(&self) -> bool {
         true
     }
 }

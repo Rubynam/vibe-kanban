@@ -1,12 +1,15 @@
-//! Measures search on a store at its memory cap while events come in, so that
-//! every batch evicts. Run it with
+//! Measures search on a large store while events come in: in memory, at the
+//! cap, so that every batch evicts; or with four times the sessions in Postgres,
+//! if `SESSION_STORE_TEST_DATABASE_URL` is set. Run it with
 //!
 //! ```text
 //! cargo test --release --test search_load -- --ignored --nocapture
 //! ```
 
+mod common;
+
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -37,6 +40,8 @@ use uuid::Uuid;
 const ORG: Uuid = Uuid::from_u128(0xA);
 /// The memory cap.
 const TARGET_BYTES: u64 = 400 * 1024 * 1024;
+/// More than four times what fits under the cap.
+const SESSIONS_IN_POSTGRES: u64 = 10_000;
 const PROJECTS: usize = 50;
 const VOCABULARY: f64 = 60_000.0;
 /// Per searcher.
@@ -47,10 +52,10 @@ const P95_LIMIT: Duration = Duration::from_millis(500);
 
 type Result<T> = std::result::Result<T, RecordStoreError>;
 
-/// Times the keyword lookups, which hold the read lock for nearly all of their
-/// duration.
+/// Times the keyword lookups. In memory, they hold the read lock for nearly all
+/// of their duration.
 struct Timed {
-    inner: Arc<InMemoryRecordStore>,
+    inner: Arc<dyn RecordStore>,
     lookups: Mutex<Vec<Duration>>,
 }
 
@@ -58,6 +63,20 @@ struct Timed {
 impl RecordStore for Timed {
     async fn begin(&self, org: Uuid) -> Result<Box<dyn RecordTx>> {
         self.inner.begin(org).await
+    }
+    async fn check(&self) -> Result<()> {
+        self.inner.check().await
+    }
+    async fn sessions(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+    ) -> Result<HashMap<Uuid, Arc<SessionView>>> {
+        self.inner.sessions(org, ids, filter).await
+    }
+    async fn aliases(&self, org: Uuid, key: &str) -> Result<Vec<String>> {
+        self.inner.aliases(org, key).await
     }
     async fn session(&self, org: Uuid, id: Uuid) -> Result<Option<Arc<SessionView>>> {
         self.inner.session(org, id).await
@@ -93,7 +112,7 @@ impl RecordStore for Timed {
     async fn revision(&self, org: Uuid) -> Result<u64> {
         self.inner.revision(org).await
     }
-    async fn memory_bytes(&self) -> Result<u64> {
+    async fn memory_bytes(&self) -> Result<Option<u64>> {
         self.inner.memory_bytes().await
     }
     async fn stats(&self) -> Result<StoreStats> {
@@ -159,11 +178,15 @@ fn report(name: &str, mut times: Vec<Duration>) -> Duration {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "slow: fills about 400 MB"]
+#[ignore = "slow: stores about 400 MB"]
 async fn search_is_fast_on_a_large_store_during_ingest() {
-    let records = Arc::new(InMemoryRecordStore::new(Limits {
-        max_bytes: TARGET_BYTES,
-    }));
+    let records: Arc<dyn RecordStore> = match common::empty_database().await {
+        Some(url) => Arc::new(common::postgres(&url).await),
+        None => Arc::new(InMemoryRecordStore::new(Limits {
+            max_bytes: TARGET_BYTES,
+        })),
+    };
+    let in_memory = records.memory_bytes().await.unwrap().is_some();
     let ingest = Arc::new(Ingest::new(records.clone()));
     let timed = Arc::new(Timed {
         inner: records.clone(),
@@ -181,15 +204,21 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
         let done = send(&ingest, vec![event]).await;
         projects.push(done.results[0].project_id.unwrap());
     }
-    // Up to the cap.
     let mut sessions = 0;
-    while records.stats().await.unwrap().evicted.total() == 0 {
+    let is_full = async |sessions| {
+        if in_memory {
+            records.stats().await.unwrap().evicted.total() > 0
+        } else {
+            sessions >= SESSIONS_IN_POSTGRES
+        }
+    };
+    while !is_full(sessions).await {
         let events = (0..20).flat_map(|_| session(&mut rng, &projects));
         send(&ingest, events.collect()).await;
         sessions += 20;
     }
     let stats = records.stats().await.unwrap();
-    let mb = stats.memory_bytes >> 20;
+    let mb = stats.memory_bytes.unwrap_or_default() >> 20;
     println!("{sessions} sessions sent, {} kept, {mb} MB", stats.sessions);
 
     let done = Arc::new(AtomicBool::new(false));
@@ -253,7 +282,7 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
             let name = format!("{scope_name}, {query_name}");
             slowest = slowest.max(report(&name, times));
             let lookups = std::mem::take(&mut *timed.lookups.lock().unwrap());
-            report("  read lock held, at most", lookups);
+            report("  of which a keyword lookup", lookups);
         }
         let mut times = Vec::new();
         for _ in 0..SEARCHES {
@@ -275,7 +304,9 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
     let after = records.stats().await.unwrap();
     let evicted = after.evicted.total() - stats.evicted.total();
     println!("{evicted} sessions evicted while searching");
-    assert!(evicted > 0, "nothing was evicted while searching");
-    assert!(after.memory_bytes <= TARGET_BYTES);
+    if in_memory {
+        assert!(evicted > 0, "nothing was evicted while searching");
+        assert!(after.memory_bytes.unwrap() <= TARGET_BYTES);
+    }
     assert!(slowest < P95_LIMIT, "p95 is {slowest:?}");
 }

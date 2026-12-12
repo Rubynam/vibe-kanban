@@ -1,12 +1,13 @@
-//! `Search` over the in-memory store, with data that came in through `Ingest`
-//! (spec 02 CAP-2 and CAP-7).
+//! `Search` over a record store, with data that came in through `Ingest` (spec
+//! 02 CAP-2 and CAP-7). Runs on the store that `common` picks.
+
+mod common;
 
 use std::{collections::BTreeSet, sync::Arc};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use session_store::{
-    adapters::in_memory::records::InMemoryRecordStore,
     auth::ProjectScope,
     domain::{CHUNK_CHAR_BUDGET, KeepAll, Payload, Retention, SessionStatus},
     services::{
@@ -19,6 +20,8 @@ use session_store::{
     },
 };
 use uuid::Uuid;
+
+use self::common::Records;
 
 const ORG_A: Uuid = Uuid::from_u128(0xA);
 const ORG_B: Uuid = Uuid::from_u128(0xB);
@@ -70,18 +73,18 @@ impl Retention for Drops {
 }
 
 struct Store {
-    records: Arc<InMemoryRecordStore>,
+    records: Arc<dyn Records>,
     ingest: Ingest,
     search: Search,
 }
 
 impl Store {
-    fn new() -> Self {
-        Self::with_retention(KeepAll)
+    async fn new() -> Self {
+        Self::with_retention(KeepAll).await
     }
 
-    fn with_retention(retention: impl Retention + 'static) -> Self {
-        let records = Arc::new(InMemoryRecordStore::default());
+    async fn with_retention(retention: impl Retention + 'static) -> Self {
+        let records = common::records().await;
         Self {
             ingest: Ingest::new(records.clone()),
             search: Search::new(records.clone(), Arc::new(retention)),
@@ -203,7 +206,7 @@ fn marked(hit: &SearchHit) -> Vec<&str> {
 
 #[tokio::test]
 async fn vietnamese_is_found_with_and_without_diacritics() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(1, None, "Form nhập địa chỉ").await;
     store.add(2, None, "Lỗi đăng nhập khi mở trang").await;
     store.add(3, None, "loi dang nhap tren dien thoai").await;
@@ -222,7 +225,7 @@ async fn vietnamese_is_found_with_and_without_diacritics() {
 
 #[tokio::test]
 async fn english_is_found_in_another_word_form() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(1, None, "Add search to the sidebar").await;
     store.add(2, None, "Rename the sidebar").await;
     let hits = store.find("searching").await;
@@ -233,7 +236,7 @@ async fn english_is_found_in_another_word_form() {
 
 #[tokio::test]
 async fn a_query_without_usable_words_finds_nothing() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(1, None, "the and of …").await;
     for query in ["the", "đang", "… !", ""] {
         let found = store.search.search(&all(), request(query, None)).await;
@@ -245,7 +248,7 @@ async fn a_query_without_usable_words_finds_nothing() {
 
 #[tokio::test]
 async fn rare_words_and_more_words_rank_higher() {
-    let store = Store::new();
+    let store = Store::new().await;
     for n in 1..=5 {
         store.add(n, None, "token").await;
     }
@@ -259,7 +262,7 @@ async fn rare_words_and_more_words_rank_higher() {
 
 #[tokio::test]
 async fn sharing_words_does_not_lift_a_weaker_direct_match() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(99, None, "login login login").await;
     for n in 1..=30 {
         store.add(n, None, "login in the OAuth callback").await;
@@ -269,7 +272,7 @@ async fn sharing_words_does_not_lift_a_weaker_direct_match() {
 
 #[tokio::test]
 async fn every_direct_match_is_above_every_linked_session() {
-    let store = Store::new();
+    let store = Store::new().await;
     // Linked sessions have the lowest ids; only five direct matches link to them.
     for n in 1..=30 {
         store.add(n, None, "Refresh the OAuth callback").await;
@@ -298,7 +301,7 @@ async fn every_direct_match_is_above_every_linked_session() {
 
 #[tokio::test]
 async fn links_are_limited() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(500, None, "login test test").await;
     store.add(501, None, "test test walrus").await;
     // One shared word, however often it is repeated, is not a link.
@@ -325,7 +328,7 @@ async fn links_are_limited() {
 
 #[tokio::test]
 async fn a_session_is_shown_by_its_best_chunk() {
-    let store = Store::new();
+    let store = Store::new().await;
     let long = format!(
         "{} the Penguin swims",
         "filler ".repeat(CHUNK_CHAR_BUDGET / 5)
@@ -360,7 +363,7 @@ async fn a_session_is_shown_by_its_best_chunk() {
 
 #[tokio::test]
 async fn keywords_are_written_as_in_the_best_chunk() {
-    let store = Store::new();
+    let store = Store::new().await;
     store
         .send([
             session(1, None, 0),
@@ -374,7 +377,7 @@ async fn keywords_are_written_as_in_the_best_chunk() {
 
 #[tokio::test]
 async fn shared_words_lead_to_sessions_without_a_query_word() {
-    let store = Store::new();
+    let store = Store::new().await;
     store
         .add(9, None, "login fails in the OAuth callback")
         .await;
@@ -418,7 +421,7 @@ async fn equal_scores_order_by_id_whatever_the_ingest_order() {
         (1..=30).rev().collect(),
         (1..=30).map(|n| n * 7 % 31).collect(),
     ] {
-        let store = Store::new();
+        let store = Store::new().await;
         for n in order {
             store.add(n, None, texts(n)).await;
         }
@@ -434,7 +437,7 @@ async fn equal_scores_order_by_id_whatever_the_ingest_order() {
     assert_eq!(seen[0].len(), 20);
     assert!(seen.iter().all(|s| *s == seen[0]));
 
-    let store = Store::new();
+    let store = Store::new().await;
     for n in [3, 1, 2] {
         store.add(n, None, "walrus").await;
     }
@@ -443,7 +446,7 @@ async fn equal_scores_order_by_id_whatever_the_ingest_order() {
 
 #[tokio::test]
 async fn search_pages_stop_at_the_depth_cap() {
-    let store = Store::new();
+    let store = Store::new().await;
     for n in 1..=130 {
         store.add(n, None, "walrus").await;
     }
@@ -471,7 +474,7 @@ async fn search_pages_stop_at_the_depth_cap() {
 #[tokio::test]
 async fn the_status_filter_follows_the_live_status() {
     use SessionStatus::*;
-    let store = Store::new();
+    let store = Store::new().await;
     // More than the cap are `todo`, and they rank first.
     for n in 1..=120 {
         store.add(n, None, "walrus walrus").await;
@@ -492,7 +495,7 @@ async fn the_status_filter_follows_the_live_status() {
 
 #[tokio::test]
 async fn a_session_with_another_status_still_leads_to_others() {
-    let store = Store::new();
+    let store = Store::new().await;
     store
         .add(1, None, "login fails in the OAuth callback")
         .await;
@@ -511,7 +514,7 @@ async fn a_session_with_another_status_still_leads_to_others() {
 /// common enough to change weights, and write the words in their own way.
 #[tokio::test]
 async fn hidden_sessions_change_nothing() {
-    let store = Store::new();
+    let store = Store::new().await;
     let p1 = store.project(ORG_A, 1).await;
     let p2 = store.project(ORG_A, 2).await;
     for (n, text) in [
@@ -571,7 +574,7 @@ async fn hidden_sessions_change_nothing() {
 
 #[tokio::test]
 async fn deletes_and_moves_show_in_the_next_read() {
-    let store = Store::new();
+    let store = Store::new().await;
     let p1 = store.project(ORG_A, 1).await;
     let p2 = store.project(ORG_A, 2).await;
     store.add(1, Some(p1), "walrus").await;
@@ -606,7 +609,7 @@ async fn deletes_and_moves_show_in_the_next_read() {
 
 #[tokio::test]
 async fn every_unreadable_session_is_not_found() {
-    let store = Store::with_retention(Drops(vec![id(3)]));
+    let store = Store::with_retention(Drops(vec![id(3)])).await;
     let p1 = store.project(ORG_A, 1).await;
     let p2 = store.project(ORG_A, 2).await;
     store.add(1, Some(p1), "walrus").await;
@@ -625,7 +628,7 @@ async fn every_unreadable_session_is_not_found() {
 
 #[tokio::test]
 async fn a_project_outside_the_org_is_forbidden() {
-    let store = Store::new();
+    let store = Store::new().await;
     let p1 = store.project(ORG_A, 1).await;
     let other = store.project(ORG_B, 1).await;
     store.add(1, Some(p1), "walrus").await;
@@ -654,7 +657,7 @@ async fn a_project_outside_the_org_is_forbidden() {
 
 #[tokio::test]
 async fn related_finds_sessions_that_share_words() {
-    let store = Store::new();
+    let store = Store::new().await;
     let p1 = store.project(ORG_A, 1).await;
     let p2 = store.project(ORG_A, 2).await;
     store
@@ -708,7 +711,7 @@ async fn related_finds_sessions_that_share_words() {
 
 #[tokio::test]
 async fn get_returns_live_fields_turns_and_transitions() {
-    let store = Store::new();
+    let store = Store::new().await;
     let p1 = store.project(ORG_A, 1).await;
     let mut created = session(1, Some(p1), 0);
     created["updated_at"] = json!(at(9));
@@ -763,7 +766,7 @@ async fn get_returns_live_fields_turns_and_transitions() {
 
 #[tokio::test]
 async fn list_pages_survive_new_sessions() {
-    let store = Store::new();
+    let store = Store::new().await;
     // Three sessions per minute, so that pages end inside ties.
     for n in 1..=20_u128 {
         store.send([session(n, None, n as i64 / 3)]).await;
@@ -795,7 +798,7 @@ async fn list_pages_survive_new_sessions() {
 
 #[tokio::test]
 async fn a_cursor_of_another_call_is_invalid() {
-    let store = Store::new();
+    let store = Store::new().await;
     store.add(1, None, "walrus").await;
     let keyset = Some(Position::Keyset { at: at(0), id: X });
     let offset = Some(Position::Offset(1));

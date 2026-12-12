@@ -94,7 +94,7 @@ fn measure(sessions: usize, mut texts: impl FnMut(&mut StdRng) -> String) -> (f6
         }
     });
     let heap = LIVE.load(Ordering::Relaxed) - before;
-    let estimate = runtime.block_on(records.memory_bytes()).unwrap();
+    let estimate = runtime.block_on(records.memory_bytes()).unwrap().unwrap();
     (heap as f64, estimate as f64)
 }
 

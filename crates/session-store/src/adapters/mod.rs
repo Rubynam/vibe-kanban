@@ -1,3 +1,4 @@
-//! Port implementations; spec 02 adds only `in_memory`, and core must not depend on it.
+//! Port implementations. Core must not depend on them.
 
 pub mod in_memory;
+pub mod postgres;

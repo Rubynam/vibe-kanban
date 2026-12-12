@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.org_id, c.id, c.text, s.project_id FROM chunk c\n             JOIN turn t ON t.org_id = c.org_id AND t.id = c.turn_id\n             JOIN session s ON s.org_id = c.org_id AND s.id = t.session_id\n             WHERE (c.org_id, c.id) > ($1, $2) ORDER BY c.org_id, c.id LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "text",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "project_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "13471a1f8007f7e75c92252f9f17782ba680a6082fcedc1db31dbad323968be0"
+}

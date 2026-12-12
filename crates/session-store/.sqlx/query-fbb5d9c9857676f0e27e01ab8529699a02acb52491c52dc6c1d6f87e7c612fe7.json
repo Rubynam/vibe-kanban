@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT * FROM session\n             WHERE org_id = $1 AND ($2::uuid[] IS NULL OR project_id = ANY($2))\n                 AND id <> ALL($3) AND ($4::text[] IS NULL OR status = ANY($4))\n                 AND ($5::timestamptz IS NULL\n                     OR status_since < $5 OR (status_since = $5 AND id > $6))\n             ORDER BY status_since DESC, id LIMIT $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "status_since",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "executor",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "active_subagent",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "stream_epoch",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "stream_seq",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 11,
+        "name": "updated_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "TextArray",
+        "Timestamptz",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "fbb5d9c9857676f0e27e01ab8529699a02acb52491c52dc6c1d6f87e7c612fe7"
+}

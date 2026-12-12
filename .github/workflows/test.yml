@@ -246,6 +246,18 @@ jobs:
     needs: changes
     if: always() && (needs.changes.outputs['backend-session-store'] == 'true' || needs.changes.result == 'skipped')
     runs-on: *runner_label
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -258,6 +270,7 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
           cache-key: backend-session-store-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
+          setup-sqlx-cli: 'true'
 
       - name: Check session-store Cargo.lock is consistent
         run: |
@@ -275,9 +288,20 @@ jobs:
         run: |
           cargo run --manifest-path crates/session-store/Cargo.toml --features ts --bin session-store-generate-types -- --check
 
-      - name: Run tests
+      - name: Sqlx checks
+        run: crates/session-store/scripts/prepare-db.sh --check
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+
+      - name: Run tests (in memory)
         run: |
           cargo test --manifest-path crates/session-store/Cargo.toml
+
+      - name: Run tests (Postgres)
+        run: |
+          cargo test --manifest-path crates/session-store/Cargo.toml
+        env:
+          SESSION_STORE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
 
   backend-clippy:
     needs: changes

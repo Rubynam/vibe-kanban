@@ -73,18 +73,20 @@ impl Metrics {
             let _ = writeln!(out, "# TYPE {name} {kind}");
             let _ = writeln!(out, "{name} {value}");
         };
-        one(
-            "session_store_memory_bytes",
-            "gauge",
-            "Estimated bytes of stored data, evicted ids included.",
-            stats.memory_bytes,
-        );
-        one(
-            "session_store_memory_max_bytes",
-            "gauge",
-            "The cap on session_store_memory_bytes.",
-            self.max_bytes,
-        );
+        if let Some(memory_bytes) = stats.memory_bytes {
+            one(
+                "session_store_memory_bytes",
+                "gauge",
+                "Estimated bytes of stored data, evicted ids included.",
+                memory_bytes,
+            );
+            one(
+                "session_store_memory_max_bytes",
+                "gauge",
+                "The cap on session_store_memory_bytes.",
+                self.max_bytes,
+            );
+        }
         one(
             "session_store_sessions",
             "gauge",

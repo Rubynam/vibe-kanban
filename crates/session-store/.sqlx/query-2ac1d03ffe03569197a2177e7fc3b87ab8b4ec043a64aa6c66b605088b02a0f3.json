@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO org_revision AS r (org_id, revision) VALUES ($1, 0)\n             ON CONFLICT (org_id) DO UPDATE SET revision = r.revision\n             RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2ac1d03ffe03569197a2177e7fc3b87ab8b4ec043a64aa6c66b605088b02a0f3"
+}

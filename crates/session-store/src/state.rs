@@ -24,8 +24,9 @@ pub struct Auth {
 
 #[derive(Clone)]
 pub struct AppState {
-    /// Minted once per process (UUIDv4) and stamped on every response as
-    /// `X-Store-Instance` (AD-5, spec 02 rule).
+    /// Names the stored data, and is stamped on every response as
+    /// `X-Store-Instance` (AD-5). A new one tells local servers to send
+    /// everything again.
     pub store_instance_id: Uuid,
     pub max_bytes: u64,
     pub auth: Auth,
@@ -38,7 +39,8 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Mints a fresh `store_instance_id`. Call exactly once per process.
+    /// Mints a fresh `store_instance_id`, as a store in memory needs. Call
+    /// exactly once per process.
     /// `search_latency` is the histogram `query` records searches in, which
     /// `/metrics` shows. `/mcp` accepts only `Host: localhost` until
     /// [`with_mcp`](Self::with_mcp) says otherwise.
@@ -59,6 +61,12 @@ impl AppState {
             rate_limits: RateLimits::default(),
             mcp: McpConfig::new("http://localhost".parse().expect("a valid URL")),
         }
+    }
+
+    /// For a store that outlives the process, and so keeps its own id.
+    pub fn with_store_instance(mut self, id: Uuid) -> Self {
+        self.store_instance_id = id;
+        self
     }
 
     pub fn with_mcp(mut self, mcp: McpConfig) -> Self {

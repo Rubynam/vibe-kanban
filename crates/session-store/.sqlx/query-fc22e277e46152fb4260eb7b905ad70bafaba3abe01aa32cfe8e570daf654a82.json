@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT alias AS \"alias!\" FROM chunk_keyword, unnest(aliases) AS alias\n               WHERE org_id = $1 AND key_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "alias!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fc22e277e46152fb4260eb7b905ad70bafaba3abe01aa32cfe8e570daf654a82"
+}

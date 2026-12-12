@@ -1,5 +1,8 @@
 //! Runs the real `session-store-server` binary to check fatal startup paths
-//! and that two boots get different `store_instance_id`s.
+//! and that two boots get different `store_instance_id`s, unless a database
+//! keeps it.
+
+mod common;
 
 use std::{
     io::{Read, Write},
@@ -149,7 +152,7 @@ fn free_addr() -> String {
 
 /// Boots the server and returns the `X-Store-Instance` header and the
 /// `store_instance_id` from `/readyz`.
-fn boot_and_read_instance() -> (String, String) {
+fn boot_and_read_instance(database_url: &str) -> (String, String) {
     let addr = free_addr();
     let cfg = example_config();
     let _server = Server(
@@ -157,6 +160,7 @@ fn boot_and_read_instance() -> (String, String) {
             ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
             ("SESSION_STORE_LISTEN_ADDR", &addr),
             ("SESSION_STORE_EMBEDDER_MODEL", ""),
+            ("SESSION_STORE_DATABASE_URL", database_url),
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -198,9 +202,42 @@ fn boot_and_read_instance() -> (String, String) {
 
 #[test]
 fn two_boots_have_different_instance_ids() {
-    let (header_a, id_a) = boot_and_read_instance();
-    let (header_b, id_b) = boot_and_read_instance();
+    let (header_a, id_a) = boot_and_read_instance("");
+    let (header_b, id_b) = boot_and_read_instance("");
     assert_eq!(header_a, id_a);
     assert_eq!(header_b, id_b);
     assert_ne!(id_a, id_b);
+}
+
+#[tokio::test]
+async fn a_database_keeps_the_instance_id() {
+    let Some(url) = common::empty_database().await else {
+        return;
+    };
+    let other = common::empty_database().await.unwrap();
+    let (header, id) = boot_and_read_instance(&url);
+    assert_eq!(header, id);
+    assert_eq!(boot_and_read_instance(&url), (id.clone(), id.clone()));
+    assert_ne!(boot_and_read_instance(&other).1, id);
+}
+
+/// It must not start over with an empty store in memory instead.
+#[test]
+fn an_unusable_database_is_fatal() {
+    let cfg = example_config();
+    let closed = format!("postgres://u:hunter2@{}/x", free_addr());
+    for (url, code) in [
+        (closed.as_str(), "database_unavailable"),
+        ("mysql://u:hunter2@localhost/x", "invalid_config"),
+    ] {
+        let out = run_to_exit(&[
+            ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+            ("SESSION_STORE_DATABASE_URL", url),
+            ("RUST_LOG", "trace"),
+        ]);
+        assert!(!out.status.success());
+        let logs = logs(&out);
+        assert!(logs.contains(code), "{logs}");
+        assert!(!logs.contains("hunter2"), "{logs}");
+    }
 }

@@ -16,6 +16,8 @@ pub const EMBEDDER_PREFIX: &str = "SESSION_STORE_EMBEDDER_";
 
 pub const VAR_LISTEN_ADDR: &str = "SESSION_STORE_LISTEN_ADDR";
 pub const VAR_CONFIG: &str = "SESSION_STORE_CONFIG";
+pub const VAR_DATABASE_URL: &str = "SESSION_STORE_DATABASE_URL";
+pub const VAR_DATABASE_URL_FILE: &str = "SESSION_STORE_DATABASE_URL_FILE";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
 pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
@@ -98,6 +100,10 @@ pub struct SessionStoreConfig {
     pub listen_addr: SocketAddr,
     /// Path of the static TOML file holding orgs, members and token hashes.
     pub config_path: PathBuf,
+    /// The Postgres database to keep sessions in. Without one they are in
+    /// memory, and a restart loses them.
+    pub database_url: Option<SecretString>,
+    /// The cap on the sessions kept in memory.
     pub max_bytes: u64,
     pub max_sessions: Option<u64>,
     /// Serve MCP clients older than 2026-07-28 (`initialize` and sessions).
@@ -147,6 +153,11 @@ impl SessionStoreConfig {
             .map(PathBuf::from)
             .ok_or(ConfigError::MissingVar(VAR_CONFIG))?;
 
+        let database_url = vars.secret(VAR_DATABASE_URL, VAR_DATABASE_URL_FILE)?;
+        if let Some(url) = &database_url {
+            check_database_url(url)?;
+        }
+
         let max_bytes = match vars.get(VAR_MAX_BYTES) {
             None => DEFAULT_MAX_BYTES,
             Some(raw) => parse_positive(VAR_MAX_BYTES, raw)?,
@@ -171,6 +182,7 @@ impl SessionStoreConfig {
         Ok(Self {
             listen_addr,
             config_path,
+            database_url,
             max_bytes,
             max_sessions,
             mcp_legacy_sessions,
@@ -353,6 +365,19 @@ fn decode_jwt_secret(raw: &SecretString) -> Result<SecretSlice<u8>, ConfigError>
         })
 }
 
+/// The reason never quotes the value, which holds a password.
+fn check_database_url(raw: &SecretString) -> Result<(), ConfigError> {
+    let url = Url::parse(raw.expose_secret()).ok();
+    url.filter(|url| matches!(url.scheme(), "postgres" | "postgresql"))
+        .map(|_| ())
+        .ok_or_else(|| ConfigError::InvalidVar {
+            var: VAR_DATABASE_URL,
+            reason: "must be a postgres:// URL, with special characters in the password \
+                     percent-encoded"
+                .into(),
+        })
+}
+
 fn is_loopback(url: &Url) -> bool {
     match url.host() {
         Some(Host::Domain(name)) => name == "localhost",
@@ -531,6 +556,30 @@ mod tests {
                     ..
                 }
             ));
+        }
+    }
+
+    #[test]
+    fn database_url_is_optional_and_never_shown() {
+        assert!(
+            SessionStoreConfig::from_vars(base())
+                .unwrap()
+                .database_url
+                .is_none()
+        );
+        let good = "postgres://u:hunter2@db:5432/store";
+        let cfg = SessionStoreConfig::from_vars(with(&[(VAR_DATABASE_URL, good)])).unwrap();
+        assert!(!format!("{cfg:?}").contains("hunter2"));
+        assert_eq!(cfg.database_url.unwrap().expose_secret(), good);
+        for bad in [
+            "mysql://u:hunter2@db/store",
+            "hunter2",
+            "postgres://u:hunter2/@db:x",
+        ] {
+            let vars = with(&[(VAR_DATABASE_URL, bad)]);
+            let err = SessionStoreConfig::from_vars(vars).unwrap_err();
+            assert!(!err.to_string().contains("hunter2"), "{err}");
+            assert_eq!(invalid(&[(VAR_DATABASE_URL, bad)]), VAR_DATABASE_URL);
         }
     }
 

@@ -16,6 +16,7 @@ const KEYWORDS_MAX: usize = 10;
 const KEYWORD_LEN_MAX: usize = 64;
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionHitDto {
     pub session_id: Uuid,
     pub project_id: Uuid,
@@ -32,18 +33,21 @@ pub struct SessionHitDto {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SearchSessionsOutput {
     pub items: Vec<SessionHitDto>,
     pub next_cursor: Option<String>,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct RelatedSessionsOutput {
     pub source_session_id: Uuid,
     pub items: Vec<SessionHitDto>,
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionDetailDto {
     pub session_id: Uuid,
     pub project_id: Uuid,
@@ -60,6 +64,7 @@ pub struct SessionDetailDto {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TransitionDto {
     pub from: Option<SessionStatus>,
     pub to: SessionStatus,
@@ -68,6 +73,7 @@ pub struct TransitionDto {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct TurnDto {
     pub turn_id: Uuid,
     pub created_at: DateTime<Utc>,
@@ -76,6 +82,7 @@ pub struct TurnDto {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct GetSessionOutput {
     pub session: SessionDetailDto,
     pub transitions: Vec<TransitionDto>,
@@ -84,6 +91,7 @@ pub struct GetSessionOutput {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct SessionListItemDto {
     pub session_id: Uuid,
     pub project_id: Uuid,
@@ -97,6 +105,7 @@ pub struct SessionListItemDto {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ListSessionsOutput {
     pub items: Vec<SessionListItemDto>,
     pub next_cursor: Option<String>,

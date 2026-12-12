@@ -35,6 +35,8 @@
     "generate-types:check": "cargo run --bin generate_types -- --check",
     "remote:generate-types": "cargo run --manifest-path crates/remote/Cargo.toml --bin remote-generate-types",
     "remote:generate-types:check": "cargo run --manifest-path crates/remote/Cargo.toml --bin remote-generate-types -- --check",
+    "session-store:generate-types": "cargo run --manifest-path crates/session-store/Cargo.toml --features ts --bin session-store-generate-types",
+    "session-store:generate-types:check": "cargo run --manifest-path crates/session-store/Cargo.toml --features ts --bin session-store-generate-types -- --check",
     "prepare-db": "node scripts/prepare-db.js",
     "prepare-db:check": "node scripts/prepare-db.js --check",
     "build:bippy-bundle": "node scripts/build-bippy-bundle.mjs",

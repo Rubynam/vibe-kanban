@@ -37,7 +37,6 @@ is read-only now but still serving. Leave it alone so they keep working.
    `.env`. Only the lines the script needs are read, so other secrets in `.env`
    stay out of it. Required:
    - `VK_SHARED_API_BASE` (`https://api.vibekanban.com`)
-   - `VITE_PUBLIC_REACT_VIRTUOSO_LICENSE_KEY` (the log viewer needs it)
 
    Releases never include analytics or crash reporting. `build` clears every
    `POSTHOG_*` and `SENTRY_*` variable before compiling, whatever `.env` or your

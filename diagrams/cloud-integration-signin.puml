@@ -1,0 +1,53 @@
+@startuml cloud-integration-signin
+' How sign-in to Vibe Kanban Cloud works (OAuth handoff).
+' Source: crates/server/src/routes/oauth.rs (handoff_init, handoff_complete, finalize_login)
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam SequenceLifeLineBorderColor #9aa0ad
+skinparam ParticipantBorderColor #2d3142
+skinparam ParticipantBackgroundColor #ffffff
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #b5b8c0
+
+title How sign-in to Vibe Kanban Cloud works
+
+actor "Web UI + browser\n<size:10>Sign in button</size>" as UI #e6e8ec
+participant "Local server\n<size:10>/api/auth/handoff/*</size>" as LS #fbeae4
+participant "Vibe Kanban Cloud\n<size:10>VK_SHARED_API_BASE</size>" as CLOUD
+participant "OAuth provider\n<size:10>e.g. GitHub, Google</size>" as OAUTH #f2f2f3
+
+UI -[#2e5aa8]> LS : HANDOFF INIT
+activate LS
+LS -[#2e5aa8]> CLOUD : PKCE CHALLENGE
+activate CLOUD
+CLOUD --> LS : AUTHORIZE URL
+deactivate CLOUD
+LS --> UI : OPEN URL
+
+UI -[#2e5aa8]> OAUTH : USER SIGNS IN
+activate OAUTH
+OAUTH --> CLOUD : CALLBACK
+deactivate OAUTH
+activate CLOUD
+CLOUD --> LS : APP CODE\n<size:9>(browser redirect to /auth/handoff/complete)</size>
+deactivate CLOUD
+
+LS -[#2e5aa8]> CLOUD : REDEEM CODE + verifier
+activate CLOUD
+CLOUD -[#bf4520]> LS : <color:#bf4520>ACCESS TOKEN</color>
+deactivate CLOUD
+
+LS -> LS : SAVE TOKENS\n<size:9>credentials.json</size>
+LS ->> CLOUD : SYNC\n<size:9>sync linked workspaces, PR sync</size>
+deactivate LS
+
+note over LS, CLOUD
+  The local server never sees the provider password or token.
+  The one-time code is useless without the PKCE verifier it kept.
+end note
+
+@enduml

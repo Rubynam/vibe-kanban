@@ -275,6 +275,33 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
                   Retry
                 </Button>
               )}
+              {!isAuthMethodsError &&
+                hasOAuthProviders &&
+                oauthProviders.includes('github') && (
+                  <OAuthSignInButton
+                    provider="github"
+                    className="w-full"
+                    onClick={() => handleProviderSelect('github')}
+                    disabled={isSubmittingLocal}
+                  />
+                )}
+              {!isAuthMethodsError &&
+                hasOAuthProviders &&
+                oauthProviders.includes('google') && (
+                  <OAuthSignInButton
+                    provider="google"
+                    className="w-full"
+                    onClick={() => handleProviderSelect('google')}
+                    disabled={isSubmittingLocal}
+                  />
+                )}
+              {!isAuthMethodsError && hasLocalAuth && hasOAuthProviders && (
+                <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                  <div className="h-px flex-1 bg-border" />
+                  <span>{t('oauth.orUseEmail')}</span>
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+              )}
               {!isAuthMethodsError && hasLocalAuth && (
                 <>
                   <Input
@@ -310,26 +337,6 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
                   </button>
                 </>
               )}
-              {!isAuthMethodsError &&
-                hasOAuthProviders &&
-                oauthProviders.includes('github') && (
-                  <OAuthSignInButton
-                    provider="github"
-                    className="w-full"
-                    onClick={() => handleProviderSelect('github')}
-                    disabled={isSubmittingLocal}
-                  />
-                )}
-              {!isAuthMethodsError &&
-                hasOAuthProviders &&
-                oauthProviders.includes('google') && (
-                  <OAuthSignInButton
-                    provider="google"
-                    className="w-full"
-                    onClick={() => handleProviderSelect('google')}
-                    disabled={isSubmittingLocal}
-                  />
-                )}
             </div>
 
             <DialogFooter>

@@ -1,0 +1,63 @@
+@startuml session-status-lifecycle
+' SessionStatus state machine + how a change reaches session-store.
+' Source: crates/session-store/src/domain/status.rs (can_transition), services/ingest.rs,
+'         crates/services/src/services/session_store/{status,outbox,worker}.rs,
+'         crates/db/migrations/20261210000000_add_session_store_outbox.sql (triggers)
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam StateBorderColor #2d3142
+skinparam StateBackgroundColor #ffffff
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #b5b8c0
+skinparam state<<hot>> {
+  BackgroundColor #fbeae4
+  BorderColor #bf4520
+}
+
+title SessionStatus lifecycle (local SQLite → session-store in RAM)
+
+[*] --> todo : session created
+
+state todo
+state pending
+state running <<hot>>
+state idle
+state failed
+state done
+
+todo --> pending : coding agent process created
+pending --> running : same trigger, right after pending
+running --> running : sub-agent start / stop\n<size:10>(active_subagent changes)</size>
+running --> idle : process Completed\n<size:10>waiting for user</size>
+running --> failed : process Failed / Killed
+idle --> pending : follow-up process created
+failed --> pending : new process created
+idle --> done : workspace archived
+failed --> done : workspace archived
+todo --> done : workspace archived
+done --> [*]
+
+note right of running
+  <b>Local server</b> (SQLite)
+  Triggers write 1 outbox row per status,
+  in the same transaction as the change.
+  The worker polls every 1 s and sends
+  each session's events in order.
+  active_subagent is always sent as null today.
+end note
+
+note bottom of done
+  <b>session-store</b> (RAM, lost on restart)
+  Each applied change appends 1 StateTransition.
+  <b>status_changed</b>: must follow an arrow here,
+  else 409 illegal_transition.
+  <b>status_snapshot</b>: sets any status directly
+  (kind = resync); sent for a jump outside the
+  arrows and to refill the store after a restart.
+end note
+
+@enduml

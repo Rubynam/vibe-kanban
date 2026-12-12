@@ -1,0 +1,63 @@
+@startuml slash-command-discovery
+' How vibe-kanban finds Claude slash commands.
+' PlantUML version of slash-command-discovery.html.
+' Source: crates/executors/src/executors/claude.rs, claude/slash_commands.rs,
+'         crates/executors/src/executors/utils.rs (DEFAULT_CACHE_TTL)
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam SequenceLifeLineBorderColor #9aa0ad
+skinparam SequenceGroupBorderColor #b5b8c0
+skinparam SequenceGroupBackgroundColor #f0f0f0
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #bf4520
+skinparam ParticipantBorderColor #2d3142
+skinparam ParticipantBackgroundColor #ffffff
+skinparam DatabaseBorderColor #4f5d75
+skinparam DatabaseBackgroundColor #ececec
+
+title How vibe-kanban finds Claude slash commands
+
+actor "Web UI\n<size:10>slash menu</size>" as UI #e6e8ec
+participant "Claude executor\n<size:10>claude.rs</size>" as EX #fbeae4
+participant "Claude Code CLI\n<size:10>cwd = project</size>" as CLI
+database "Project folder\n<size:10>.claude/skills/</size>" as FS
+
+note over EX #ffffff
+  options are cached per repo
+  for 5 minutes
+end note
+
+UI -[#2e5aa8]> EX : GET OPTIONS
+activate EX
+
+alt same repo asked < 5 min ago
+  EX --> UI : CACHED LIST
+else cache miss
+  EX -[#2e5aa8]> CLI : claude -p "/"
+  activate CLI
+  CLI -> FS : SCAN SKILLS
+  activate FS
+  FS --> CLI : SKILL FOLDERS
+  deactivate FS
+  CLI --> EX : init event: slash_commands
+  deactivate CLI
+
+  EX -> FS : READ SKILL.md
+  activate FS
+  FS --> EX : DESCRIPTIONS
+  deactivate FS
+
+  EX -[#bf4520]> UI : <color:#bf4520>COMMAND LIST</color>
+end
+deactivate EX
+
+note over FS
+  no .claude/skills/bmad-* here
+  = no /bmad-build in the list
+end note
+
+@enduml

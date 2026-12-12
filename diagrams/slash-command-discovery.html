@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Slash command discovery</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Noto+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;
+      --color-ink:     #2d3142;
+      --color-muted:   #4f5d75;
+      --color-accent:  #bf4520;
+      --font-sans:     'Geist', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 960px; display: block; }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Sequence · vibe-kanban</p>
+    <h1>How vibe-kanban finds Claude slash commands</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 720" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="slash-command-discovery-title slash-command-discovery-desc">
+        <title id="slash-command-discovery-title">How vibe-kanban finds Claude slash commands</title>
+        <desc id="slash-command-discovery-desc">The web UI asks the Claude executor for options; on a cache miss the executor runs claude -p "/" in the project, takes the slash command list from its init event, reads each SKILL.md for a description, and returns the list, which is then cached per repository for five minutes.</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#bf4520"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+
+        <!-- LIFELINES — UI 128 · Executor 360 · CLI 592 · Project 824 -->
+        <line x1="128" y1="128" x2="128" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="360" y1="128" x2="360" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="592" y1="128" x2="592" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+        <line x1="824" y1="128" x2="824" y2="640" stroke="rgba(45,49,66,0.22)" stroke-width="1" stroke-dasharray="3,3"/>
+
+        <!-- ALT FRAME — x=72 y=208 w=800 h=408 -->
+        <rect x="72" y="208" width="800" height="408" rx="4" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <rect x="72" y="208" width="40" height="16" rx="2" fill="#f5f5f5" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="92" y="220" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">ALT</text>
+        <text x="84" y="240" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.04em">[same repo asked &lt; 5 min ago]</text>
+        <line x1="80" y1="296" x2="864" y2="296" stroke="rgba(45,49,66,0.20)" stroke-width="1" stroke-dasharray="4,3"/>
+        <text x="84" y="320" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.04em">[cache miss]</text>
+
+        <!-- ACTIVATION BARS -->
+        <rect x="356" y="172" width="8" height="424" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="588" y="348" width="8" height="128" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="820" y="388" width="8" height="48" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+        <rect x="820" y="508" width="8" height="48" fill="rgba(45,49,66,0.06)" stroke="#4f5d75" stroke-width="0.8"/>
+
+        <!-- M1: UI → Executor -->
+        <line x1="128" y1="176" x2="356" y2="176" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="204" y="156" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="242" y="165" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">GET OPTIONS</text>
+
+        <!-- Region 1: cached return -->
+        <line x1="356" y1="272" x2="132" y2="272" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="204" y="252" width="76" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="242" y="261" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CACHED LIST</text>
+
+        <!-- M2: Executor → CLI -->
+        <line x1="364" y1="352" x2="588" y2="352" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <rect x="432" y="332" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="476" y="341" fill="#2e5aa8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CLAUDE -P "/"</text>
+
+        <!-- M3: CLI → Project -->
+        <line x1="596" y1="392" x2="820" y2="392" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="668" y="372" width="80" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="708" y="381" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SCAN SKILLS</text>
+
+        <!-- M4: Project → CLI -->
+        <line x1="820" y1="432" x2="596" y2="432" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="664" y="412" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="708" y="421" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SKILL FOLDERS</text>
+
+        <!-- M5: CLI → Executor (init event) -->
+        <line x1="588" y1="472" x2="364" y2="472" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="428" y="452" width="96" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="476" y="461" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SLASH_COMMANDS</text>
+
+        <!-- M6: Executor → Project -->
+        <line x1="364" y1="512" x2="820" y2="512" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <rect x="664" y="492" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="708" y="501" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">READ SKILL.MD</text>
+
+        <!-- M7: Project → Executor -->
+        <line x1="820" y1="552" x2="364" y2="552" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <rect x="664" y="532" width="88" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="708" y="541" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DESCRIPTIONS</text>
+
+        <!-- M8: Executor → UI (headline) -->
+        <line x1="356" y1="592" x2="132" y2="592" stroke="#bf4520" stroke-width="1.4" marker-end="url(#arrow-accent)"/>
+        <rect x="200" y="572" width="84" height="12" rx="2" fill="#f5f5f5"/>
+        <text x="242" y="581" fill="#bf4520" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">COMMAND LIST</text>
+
+        <!-- CALLOUTS (top margin) -->
+        <text x="56" y="40" fill="#2d3142" font-size="14" font-style="italic" font-family="'Instrument Serif', serif">cached per repo for 5 minutes</text>
+        <path d="M 236 46 Q 300 52 316 68" fill="none" stroke="rgba(45,49,66,0.40)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="316" cy="70" r="2" fill="#2d3142"/>
+
+        <text x="904" y="40" fill="#bf4520" font-size="14" font-style="italic" font-family="'Instrument Serif', serif" text-anchor="end">no bmad-* folder here, no /bmad-build</text>
+        <path d="M 760 46 Q 776 54 780 68" fill="none" stroke="rgba(191,69,32,0.50)" stroke-width="1" stroke-dasharray="4,3"/>
+        <circle cx="780" cy="70" r="2" fill="#bf4520"/>
+
+        <!-- ACTOR BOXES — drawn after arrows -->
+        <!-- Web UI (input) -->
+        <rect x="48" y="72" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="48" y="72" width="160" height="56" rx="6" fill="rgba(79,93,117,0.10)" stroke="#5a6580" stroke-width="1"/>
+        <rect x="56" y="80" width="32" height="12" rx="2" fill="transparent" stroke="rgba(90,101,128,0.40)" stroke-width="0.8"/>
+        <text x="72" y="89" fill="#5a6580" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">APP</text>
+        <text x="128" y="104" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Web UI</text>
+        <text x="128" y="119" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">slash menu</text>
+
+        <!-- Executor (focal) -->
+        <rect x="280" y="72" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="280" y="72" width="160" height="56" rx="6" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <rect x="288" y="80" width="48" height="12" rx="2" fill="transparent" stroke="rgba(191,69,32,0.50)" stroke-width="0.8"/>
+        <text x="312" y="89" fill="#bf4520" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">SERVER</text>
+        <text x="360" y="104" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Claude executor</text>
+        <text x="360" y="119" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">claude.rs</text>
+
+        <!-- Claude CLI (external) -->
+        <rect x="512" y="72" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="512" y="72" width="160" height="56" rx="6" fill="rgba(45,49,66,0.03)" stroke="rgba(45,49,66,0.30)" stroke-width="1"/>
+        <rect x="520" y="80" width="32" height="12" rx="2" fill="transparent" stroke="rgba(45,49,66,0.30)" stroke-width="0.8"/>
+        <text x="536" y="89" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">CLI</text>
+        <text x="592" y="104" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Claude Code CLI</text>
+        <text x="592" y="119" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">cwd = project</text>
+
+        <!-- Project folder (store) -->
+        <rect x="744" y="72" width="160" height="56" rx="6" fill="#f5f5f5"/>
+        <rect x="744" y="72" width="160" height="56" rx="6" fill="rgba(45,49,66,0.05)" stroke="#4f5d75" stroke-width="1"/>
+        <rect x="752" y="80" width="36" height="12" rx="2" fill="transparent" stroke="rgba(79,93,117,0.40)" stroke-width="0.8"/>
+        <text x="770" y="89" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">DISK</text>
+        <text x="824" y="104" fill="#2d3142" font-size="12" font-weight="600" font-family="'Geist', sans-serif" text-anchor="middle">Project folder</text>
+        <text x="824" y="119" fill="#4f5d75" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">.claude/skills/</text>
+
+        <!-- LEGEND -->
+        <line x1="56" y1="664" x2="904" y2="664" stroke="rgba(45,49,66,0.10)" stroke-width="0.8"/>
+        <text x="56" y="680" fill="#4f5d75" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+
+        <rect x="56" y="692" width="14" height="10" rx="2" fill="rgba(191,69,32,0.08)" stroke="#bf4520" stroke-width="1"/>
+        <text x="76" y="700" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Focal / result</text>
+
+        <line x1="176" y1="697" x2="204" y2="697" stroke="#2e5aa8" stroke-width="1.2" marker-end="url(#arrow-link)"/>
+        <text x="212" y="700" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Call / process spawn</text>
+
+        <line x1="336" y1="697" x2="364" y2="697" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)"/>
+        <text x="372" y="700" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">File read</text>
+
+        <line x1="448" y1="697" x2="476" y2="697" stroke="#4f5d75" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow)"/>
+        <text x="484" y="700" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Return</text>
+
+        <rect x="552" y="690" width="28" height="16" rx="2" fill="rgba(45,49,66,0.02)" stroke="rgba(45,49,66,0.22)" stroke-width="1"/>
+        <text x="558" y="701" fill="#4f5d75" font-size="7" font-family="'Geist Mono', monospace">ALT</text>
+        <text x="588" y="700" fill="#4f5d75" font-size="8.5" font-family="'Geist', sans-serif">Cache hit or miss</text>
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

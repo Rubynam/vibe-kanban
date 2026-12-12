@@ -1,0 +1,88 @@
+@startuml container-service-component
+' ContainerService: the workspace runtime.
+' PlantUML version of container-service-component.html.
+' Source: crates/services/src/services/container.rs (trait ContainerService),
+'         crates/local-deployment/src/container.rs (LocalContainerService)
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam linetype ortho
+skinparam nodesep 60
+skinparam ranksep 70
+skinparam RectangleBorderColor #2d3142
+skinparam RectangleBackgroundColor #ffffff
+skinparam DatabaseBorderColor #4f5d75
+skinparam DatabaseBackgroundColor #ececec
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #b5b8c0
+skinparam rectangle<<focal>> {
+  BackgroundColor #fbeae4
+  BorderColor #bf4520
+  BorderThickness 2
+}
+skinparam rectangle<<user>> {
+  BackgroundColor #e6e8ec
+  BorderColor #5a6580
+}
+skinparam rectangle<<external>> {
+  BackgroundColor #f2f2f3
+  BorderColor #9aa0ad
+}
+skinparam rectangle<<scope>> {
+  BackgroundColor #fafafa
+  BorderColor #9aa0ad
+  BorderStyle dashed
+}
+hide stereotype
+
+title ContainerService: the workspace runtime
+
+left to right direction
+
+rectangle "Web UI\n<size:10>local-web · web-core</size>" as UI <<user>>
+rectangle "Server\n<size:10>crates/server · Axum</size>" as SRV
+database "SQLite\n<size:10>crates/db</size>" as DB
+
+rectangle "ContainerService scope" as SCOPE <<scope>> {
+  rectangle "ContainerService\n<size:10>services/container.rs</size>\n<size:10>impl: LocalContainerService</size>\n<size:9>exit monitor · commit · next action</size>" as CS <<focal>>
+  rectangle "Workspace manager\n<size:10>worktree-manager</size>" as WM
+  rectangle "Executors\n<size:10>one adapter per agent</size>" as EXE
+  database "MsgStore\n<size:10>log buffer per process</size>" as MS
+}
+
+database "Git repos\n<size:10>branch per workspace</size>" as GIT
+rectangle "Coding agent CLI\n<size:10>claude · codex · gemini</size>" as CLI <<external>>
+
+UI -[#2e5aa8]-> SRV : REST / WS
+SRV --> CS : START / STOP
+CS --> WM : CREATE
+WM --> GIT : GIT WORKTREE
+CS -[#bf4520,bold]-> EXE : SPAWN
+EXE --> CLI : CHILD PROCESS
+EXE --> MS : LOG PATCHES
+MS ..> SRV : LIVE STREAM
+SRV --> DB : SQLX
+CS --> DB : PROCESS ROWS
+
+note bottom of CS
+  <b>Why</b>: many agents run on the same repos at once;
+  each needs its own branch/folder and a managed
+  setup → agent → cleanup → commit chain.
+  A trait, so the server does not care where
+  workspaces live (deployments split, 3ed134d7).
+end note
+
+note bottom of MS
+  <b>How</b>
+  1. create(): worktree per repo, copy files, save container_ref
+  2. Session + action chain: setup → coding agent → cleanup
+  3. start_execution: record HEAD per repo, spawn executor,
+     logs → MsgStore → streamed to UI
+  4. exit monitor: commit, next action
+     (cleanup only if the agent changed something), finalize
+end note
+
+@enduml

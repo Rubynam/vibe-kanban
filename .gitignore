@@ -102,4 +102,8 @@ release-out/
 
 # BMAD install and local Claude Code config
 /_bmad/
+/_bmad-output/
 /.claude/
+
+# Local runtime data (SQLite DBs, logs, signing key)
+/data/

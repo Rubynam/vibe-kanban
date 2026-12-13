@@ -434,9 +434,12 @@ impl RecordTx for Tx {
         }))
     }
 
-    async fn put_turn(&mut self, turn: TurnRecord) -> Result<()> {
+    async fn put_turn(&mut self, mut turn: TurnRecord) -> Result<()> {
         let (id, session_id) = (turn.id, turn.head.session_id);
         let session = self.edit_session(session_id)?;
+        if let Some(old) = session.turns.get(&id) {
+            turn.keep_chunk_ids(old.chunks().iter().map(|c| c.id));
+        }
         session.turns.insert(id, Arc::new(turn));
         self.turns.insert(id, session_id);
         Ok(())

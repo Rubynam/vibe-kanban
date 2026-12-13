@@ -1147,3 +1147,35 @@ async fn logs_hold_no_session_text_and_no_token() {
         assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
     }
 }
+
+#[tokio::test]
+async fn a_part_keeps_its_chunk_id_when_the_turn_is_sent_again() {
+    let records = common::records().await;
+    let (org_a, org_b) = (ORG_A, ORG_B);
+    let ids = async |org: Uuid, prompt: String, updated: u32| {
+        let ingest = session_store::services::ingest::Ingest::new(records.clone());
+        let events = [
+            session(S1, None),
+            json!({
+                "kind": "turn_upserted", "turn_id": Uuid::from_u128(0x99), "session_id": S1,
+                "prompt": prompt, "summary": null, "content_hash": format!("h{updated}"),
+                "created_at": "2026-12-08T10:00:00Z",
+                "updated_at": format!("2026-12-08T10:00:{updated:02}Z"),
+            }),
+        ];
+        let events = events.map(|e| Ok(serde_json::from_value(e).unwrap()));
+        ingest.ingest(org, events.into(), false).await.unwrap();
+        let view = records.session(org, S1).await.unwrap().unwrap();
+        let turn = view.turns.values().next().unwrap();
+        turn.chunks().iter().map(|c| c.id).collect::<Vec<Uuid>>()
+    };
+    let part = "x".repeat(session_store::domain::CHUNK_CHAR_BUDGET);
+    let two = ids(org_a, part.repeat(2), 1).await;
+    assert_eq!(two.len(), 2);
+    assert!(two.iter().all(|id| id.get_version_num() == 7));
+    let three = ids(org_a, part.repeat(3), 2).await;
+    assert_eq!((three.len(), &three[..2]), (3, &two[..]));
+    assert_eq!(ids(org_a, "short".into(), 3).await, two[..1]);
+    // The same turn in another org is another chunk.
+    assert!(!two.contains(&ids(org_b, "short".into(), 1).await[0]));
+}

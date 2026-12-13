@@ -2,14 +2,18 @@
 //!
 //! An empty (or whitespace-only) value counts as unset.
 
-use std::{collections::BTreeMap, net::SocketAddr, ops::RangeInclusive, path::PathBuf};
+use std::{
+    collections::BTreeMap, net::SocketAddr, ops::RangeInclusive, path::PathBuf, time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use thiserror::Error;
 use url::{Host, Url};
 
-use crate::{auth::jwt::MAX_AGENT_TTL_SECS, mcp::DEFAULT_MAX_LEGACY_SESSIONS};
+use crate::{
+    auth::jwt::MAX_AGENT_TTL_SECS, domain::EmbedderType, mcp::DEFAULT_MAX_LEGACY_SESSIONS,
+};
 
 pub const ENV_PREFIX: &str = "SESSION_STORE_";
 pub const EMBEDDER_PREFIX: &str = "SESSION_STORE_EMBEDDER_";
@@ -18,6 +22,11 @@ pub const VAR_LISTEN_ADDR: &str = "SESSION_STORE_LISTEN_ADDR";
 pub const VAR_CONFIG: &str = "SESSION_STORE_CONFIG";
 pub const VAR_DATABASE_URL: &str = "SESSION_STORE_DATABASE_URL";
 pub const VAR_DATABASE_URL_FILE: &str = "SESSION_STORE_DATABASE_URL_FILE";
+pub const VAR_QDRANT_URL: &str = "SESSION_STORE_QDRANT_URL";
+pub const VAR_QDRANT_HEALTH_INTERVAL: &str = "SESSION_STORE_QDRANT_HEALTH_INTERVAL_MS";
+pub const VAR_EMBEDDER_BASE_URL: &str = "SESSION_STORE_EMBEDDER_BASE_URL";
+pub const VAR_EMBEDDER_DEPLOYMENT: &str = "SESSION_STORE_EMBEDDER_DEPLOYMENT";
+pub const VAR_EMBEDDER_MODEL: &str = "SESSION_STORE_EMBEDDER_MODEL";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
 pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
@@ -50,8 +59,8 @@ pub enum ConfigError {
     MissingVar(&'static str),
     #[error("{var} is invalid: {reason}")]
     InvalidVar { var: &'static str, reason: String },
-    #[error("embedder_unsupported: {var} is set, but this build has no embedder")]
-    EmbedderUnsupported { var: String },
+    #[error("embedder_unsupported: {var}: {reason}")]
+    EmbedderUnsupported { var: String, reason: String },
 }
 
 impl ConfigError {
@@ -95,6 +104,17 @@ impl AuthConfig {
     }
 }
 
+/// Where the vector index and the embedder that fills it are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexConfig {
+    /// Qdrant's gRPC address (port 6334).
+    pub qdrant_url: Url,
+    pub qdrant_health_interval: Duration,
+    pub embedder: EmbedderType,
+    /// `/embeddings` is below it.
+    pub embedder_base_url: Url,
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionStoreConfig {
     pub listen_addr: SocketAddr,
@@ -103,6 +123,8 @@ pub struct SessionStoreConfig {
     /// The Postgres database to keep sessions in. Without one they are in
     /// memory, and a restart loses them.
     pub database_url: Option<SecretString>,
+    /// Only with a database. Without it, search is by keyword only.
+    pub index: Option<IndexConfig>,
     /// The cap on the sessions kept in memory.
     pub max_bytes: u64,
     pub max_sessions: Option<u64>,
@@ -134,11 +156,6 @@ impl SessionStoreConfig {
                 .collect(),
         );
 
-        // AD-14 (simplified): any non-empty embedder var is fatal, no fallback.
-        if let Some(var) = vars.0.keys().find(|k| k.starts_with(EMBEDDER_PREFIX)) {
-            return Err(ConfigError::EmbedderUnsupported { var: var.clone() });
-        }
-
         let listen_addr = vars
             .get(VAR_LISTEN_ADDR)
             .unwrap_or(DEFAULT_LISTEN_ADDR)
@@ -157,6 +174,7 @@ impl SessionStoreConfig {
         if let Some(url) = &database_url {
             check_database_url(url)?;
         }
+        let index = IndexConfig::from_vars(&vars, database_url.is_some())?;
 
         let max_bytes = match vars.get(VAR_MAX_BYTES) {
             None => DEFAULT_MAX_BYTES,
@@ -183,6 +201,7 @@ impl SessionStoreConfig {
             listen_addr,
             config_path,
             database_url,
+            index,
             max_bytes,
             max_sessions,
             mcp_legacy_sessions,
@@ -190,6 +209,108 @@ impl SessionStoreConfig {
             auth: AuthConfig::from_vars(&vars)?,
         })
     }
+}
+
+impl IndexConfig {
+    fn from_vars(vars: &Vars, has_database: bool) -> Result<Option<Self>, ConfigError> {
+        let embedder = embedder_type(vars)?;
+        let interval = vars.integer(VAR_QDRANT_HEALTH_INTERVAL, 500, 50..=60_000)?;
+        let qdrant_url = vars
+            .get(VAR_QDRANT_URL)
+            .map(|raw| http_url(VAR_QDRANT_URL, raw))
+            .transpose()?;
+        if qdrant_url.as_ref().is_some_and(|url| url.path() != "/") {
+            return Err(ConfigError::InvalidVar {
+                var: VAR_QDRANT_URL,
+                reason: "must not have a path".into(),
+            });
+        }
+        let embedder_base_url = vars
+            .get(VAR_EMBEDDER_BASE_URL)
+            .map(|raw| http_url(VAR_EMBEDDER_BASE_URL, raw))
+            .transpose()?;
+        // Session text must not leave the host.
+        if embedder_base_url
+            .as_ref()
+            .is_some_and(|url| !is_this_host(url))
+        {
+            return Err(ConfigError::EmbedderUnsupported {
+                var: VAR_EMBEDDER_BASE_URL.into(),
+                reason: "the embedder must run on this host: use a loopback address, \
+                         or host.docker.internal from a container"
+                    .into(),
+            });
+        }
+        let (qdrant_url, embedder_base_url) = match (qdrant_url, embedder_base_url) {
+            (Some(qdrant), Some(embedder)) => (qdrant, embedder),
+            (Some(_), None) => return Err(ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL)),
+            (None, Some(_)) => return Err(ConfigError::MissingVar(VAR_QDRANT_URL)),
+            (None, None) => {
+                return match [VAR_EMBEDDER_DEPLOYMENT, VAR_EMBEDDER_MODEL]
+                    .iter()
+                    .any(|var| vars.get(var).is_some())
+                {
+                    true => Err(ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL)),
+                    false => Ok(None),
+                };
+            }
+        };
+        if !has_database {
+            return Err(ConfigError::MissingVar(VAR_DATABASE_URL));
+        }
+        Ok(Some(Self {
+            qdrant_url,
+            qdrant_health_interval: Duration::from_millis(interval as u64),
+            embedder,
+            embedder_base_url,
+        }))
+    }
+}
+
+/// AD-14: anything this build does not support is fatal, with no fallback.
+fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
+    const KNOWN: [&str; 3] = [
+        VAR_EMBEDDER_BASE_URL,
+        VAR_EMBEDDER_DEPLOYMENT,
+        VAR_EMBEDDER_MODEL,
+    ];
+    let mut names = vars.0.keys();
+    if let Some(var) =
+        names.find(|name| name.starts_with(EMBEDDER_PREFIX) && !KNOWN.contains(&name.as_str()))
+    {
+        return Err(ConfigError::EmbedderUnsupported {
+            var: var.clone(),
+            reason: "this build does not support it".into(),
+        });
+    }
+    let deployment = vars.get(VAR_EMBEDDER_DEPLOYMENT);
+    let model = vars.get(VAR_EMBEDDER_MODEL);
+    EmbedderType::parse(
+        deployment.unwrap_or(EmbedderType::DEFAULT_DEPLOYMENT),
+        model.unwrap_or(EmbedderType::DEFAULT_MODEL),
+    )
+    .map_err(|err| ConfigError::EmbedderUnsupported {
+        var: match deployment {
+            Some(name) if name != EmbedderType::DEFAULT_DEPLOYMENT => VAR_EMBEDDER_DEPLOYMENT,
+            _ => VAR_EMBEDDER_MODEL,
+        }
+        .into(),
+        reason: format!("this build does not support {err}"),
+    })
+}
+
+/// The address of a service on a private network. Its reason never quotes the
+/// value.
+fn http_url(var: &'static str, raw: &str) -> Result<Url, ConfigError> {
+    Url::parse(raw)
+        .ok()
+        .filter(|url| url.scheme() == "http" && url.has_host())
+        .filter(|url| url.query().is_none() && url.fragment().is_none())
+        .filter(|url| url.username().is_empty() && url.password().is_none())
+        .ok_or_else(|| ConfigError::InvalidVar {
+            var,
+            reason: "must be an http:// URL without credentials, query or fragment".into(),
+        })
 }
 
 /// The non-empty `SESSION_STORE_*` variables.
@@ -420,6 +541,11 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
+/// As seen from this host, or from a container on it.
+fn is_this_host(url: &Url) -> bool {
+    is_loopback(url) || url.host_str() == Some("host.docker.internal")
+}
+
 fn parse_positive(var: &'static str, raw: &str) -> Result<u64, ConfigError> {
     match raw.parse::<u64>() {
         Ok(0) => Err(ConfigError::InvalidVar {
@@ -532,13 +658,102 @@ mod tests {
     fn embedder_var_set_is_fatal() {
         let err = SessionStoreConfig::from_vars(with(&[("SESSION_STORE_EMBEDDER_MODEL", "x")]))
             .unwrap_err();
-        assert_eq!(
-            err,
-            ConfigError::EmbedderUnsupported {
-                var: "SESSION_STORE_EMBEDDER_MODEL".into()
-            }
-        );
+        assert!(err.to_string().contains("SESSION_STORE_EMBEDDER_MODEL"));
         assert_eq!(err.code(), "embedder_unsupported");
+    }
+
+    const INDEX: [(&str, &str); 3] = [
+        (VAR_DATABASE_URL, "postgres://u:p@db/store"),
+        (VAR_QDRANT_URL, "http://qdrant:6334"),
+        (VAR_EMBEDDER_BASE_URL, "http://host.docker.internal:8088/v1"),
+    ];
+
+    /// [`INDEX`] with `extra` on top.
+    fn index_with(extra: &[(&str, &str)]) -> Result<SessionStoreConfig, ConfigError> {
+        let mut pairs = INDEX.to_vec();
+        pairs.retain(|(name, _)| extra.iter().all(|(other, _)| other != name));
+        pairs.extend(extra);
+        SessionStoreConfig::from_vars(with(&pairs))
+    }
+
+    #[test]
+    fn index_settings_apply() {
+        assert_eq!(SessionStoreConfig::from_vars(base()).unwrap().index, None);
+        let index = index_with(&[]).unwrap().index.unwrap();
+        assert_eq!(index.qdrant_url.as_str(), "http://qdrant:6334/");
+        assert_eq!(index.qdrant_health_interval, Duration::from_millis(500));
+        assert_eq!(index.embedder, EmbedderType::default());
+        let index = index_with(&[
+            (VAR_QDRANT_HEALTH_INTERVAL, "2000"),
+            (VAR_EMBEDDER_DEPLOYMENT, "on_premise"),
+            (VAR_EMBEDDER_MODEL, "qwen3-embedding-0.6b"),
+        ]);
+        let index = index.unwrap().index.unwrap();
+        assert_eq!(index.qdrant_health_interval, Duration::from_secs(2));
+        for bad in ["0", "49", "60001", "0.5s"] {
+            let err = index_with(&[(VAR_QDRANT_HEALTH_INTERVAL, bad)]).unwrap_err();
+            assert!(err.to_string().contains(VAR_QDRANT_HEALTH_INTERVAL));
+        }
+    }
+
+    #[test]
+    fn index_settings_go_together() {
+        for var in INDEX.map(|(var, _)| var) {
+            let err = index_with(&[(var, "")]).unwrap_err();
+            assert_eq!(err, ConfigError::MissingVar(var));
+        }
+        assert_eq!(
+            invalid(&[(VAR_EMBEDDER_MODEL, EmbedderType::DEFAULT_MODEL)]),
+            VAR_EMBEDDER_BASE_URL
+        );
+    }
+
+    #[test]
+    fn other_embedders_are_unsupported() {
+        for (var, value) in [
+            (VAR_EMBEDDER_MODEL, "bge-m3"),
+            (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+            ("SESSION_STORE_EMBEDDER_DIM", "1024"),
+            ("SESSION_STORE_EMBEDDER_API_KEY", "hunter2"),
+            ("SESSION_STORE_EMBEDDER_ALLOW_CLOUD", "true"),
+            ("SESSION_STORE_EMBEDDER_URL", "http://localhost:8088"),
+            (VAR_EMBEDDER_BASE_URL, "http://api.example.com/v1"),
+            (VAR_EMBEDDER_BASE_URL, "http://192.168.1.5:8088/v1"),
+        ] {
+            let err = index_with(&[(var, value)]).unwrap_err();
+            assert_eq!(err.code(), "embedder_unsupported", "{var}");
+            assert!(err.to_string().contains(var), "{err}");
+            assert!(!err.to_string().contains("hunter2"), "{err}");
+        }
+        for good in [
+            "http://127.0.0.1:9000/v1",
+            "http://[::1]:1",
+            "http://localhost",
+        ] {
+            assert!(
+                index_with(&[(VAR_EMBEDDER_BASE_URL, good)]).is_ok(),
+                "{good}"
+            );
+        }
+    }
+
+    #[test]
+    fn index_urls_are_plain_http_addresses() {
+        for var in [VAR_QDRANT_URL, VAR_EMBEDDER_BASE_URL] {
+            for bad in [
+                "localhost:6334",
+                "https://localhost",
+                "http://u:hunter2@localhost",
+                "http://localhost?key=hunter2",
+                "http://localhost#hunter2",
+            ] {
+                let err = index_with(&[(var, bad)]).unwrap_err();
+                assert_eq!(err.code(), "invalid_config", "{bad}");
+                assert!(err.to_string().contains(var), "{err}");
+                assert!(!err.to_string().contains("hunter2"), "{err}");
+            }
+        }
+        assert!(index_with(&[(VAR_QDRANT_URL, "http://qdrant:6334/x")]).is_err());
     }
 
     #[test]

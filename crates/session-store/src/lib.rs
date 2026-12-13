@@ -14,7 +14,7 @@ pub mod services;
 pub mod session_api;
 pub mod state;
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
@@ -30,7 +30,9 @@ use crate::{
             auth::{MemIdentityStore, StaticTokenStore},
             records::{InMemoryRecordStore, Limits},
         },
+        openai_compat::OpenAiCompatEmbedder,
         postgres::PostgresRecordStore,
+        qdrant::QdrantIndex,
     },
     auth::{
         AuthService, Clock, OAuthHandoffService,
@@ -38,12 +40,14 @@ use crate::{
         ports::SessionLocator,
         provider::{GitHubOAuthProvider, GoogleOAuthProvider, ProviderError, ProviderRegistry},
     },
-    config::{AuthConfig, ConfigError, SessionStoreConfig},
+    config::{AuthConfig, ConfigError, IndexConfig, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
     domain::KeepAll,
     mcp::McpConfig,
-    ports::{RecordStore, RecordStoreError},
-    services::{ingest::Ingest, metrics::LatencyHistogram, search::Search},
+    ports::{EmbedMode, Embedder, EmbedderError, RecordStore, RecordStoreError, VectorIndexError},
+    services::{
+        index_health::IndexHealth, ingest::Ingest, metrics::LatencyHistogram, search::Search,
+    },
     state::{AppState, Auth},
 };
 
@@ -58,6 +62,10 @@ pub enum StartupError {
     /// The source names no values: see `adapters::postgres`.
     #[error("cannot use the database: {0:?}")]
     Database(#[source] RecordStoreError),
+    #[error("cannot use the embedder: {0}")]
+    Embedder(#[source] EmbedderError),
+    #[error("cannot use the vector index: {0}")]
+    Index(#[source] VectorIndexError),
     #[error("cannot bind {addr}: {source}")]
     Bind {
         addr: SocketAddr,
@@ -74,6 +82,10 @@ impl StartupError {
             Self::Config(e) => e.code(),
             Self::ConfigFile(_) => "invalid_config",
             Self::Database(_) => "database_unavailable",
+            Self::Embedder(
+                EmbedderError::WrongModel { .. } | EmbedderError::DimMismatch { .. },
+            ) => "embedder_unsupported",
+            Self::Embedder(_) | Self::Index(_) => "invalid_config",
             Self::Provider(_) | Self::Bind { .. } | Self::Serve(_) => "internal",
         }
     }
@@ -82,16 +94,22 @@ impl StartupError {
 /// `false` for events that can carry session content or secrets: below `warn`,
 /// rmcp logs whole MCP messages, with query text and snippets, and cancellation
 /// reasons; axum logs why it rejected a request, quoting its input; the HTTP
-/// client stack logs its connections; and sqlx logs statements and notices.
+/// and gRPC clients log their connections; and sqlx logs statements and
+/// notices. tonic also warns with what a server sent, so it logs nothing.
 fn is_loggable(meta: &Metadata<'_>) -> bool {
-    const QUIET: [&str; 6] = [
+    const QUIET: [&str; 8] = [
         "rmcp",
         "axum::rejection",
+        "h2",
         "hyper",
         "reqwest",
         "rustls",
         "sqlx",
+        "tower",
     ];
+    if meta.target().starts_with("tonic") {
+        return false;
+    }
     *meta.level() <= Level::WARN || !QUIET.iter().any(|target| meta.target().starts_with(target))
 }
 
@@ -206,6 +224,47 @@ pub fn state_over<R: RecordStore + SessionLocator + 'static>(
     })
 }
 
+/// How long startup waits for the first vector. An embedder that was idle for a
+/// day needed 10 s.
+const EMBEDDER_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Fails if the embedder answers but is not the configured one. An embedder
+/// that is off is fine (spec 05): it checks every reply, so nothing wrong gets
+/// through once it is on.
+async fn check_embedder(embedder: &dyn Embedder) -> Result<(), EmbedderError> {
+    let text = ["session-store startup check".to_owned()];
+    let probe = embedder.embed(&text, &EmbedMode::Passage);
+    let result = tokio::time::timeout(EMBEDDER_PROBE_TIMEOUT, probe)
+        .await
+        .unwrap_or(Err(EmbedderError::Unavailable("no answer in time")));
+    match result {
+        Ok(_) => {
+            tracing::info!(model = embedder.spec().model_id, "embedder is ready");
+            Ok(())
+        }
+        Err(EmbedderError::Unavailable(reason)) => {
+            tracing::warn!(reason, "embedder is not available: starting without it");
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Checks both services and starts watching the index. Nothing else uses them
+/// yet.
+async fn start_index(
+    cfg: &IndexConfig,
+    shutdown: CancellationToken,
+) -> Result<Arc<IndexHealth>, StartupError> {
+    let spec = cfg.embedder.spec();
+    let embedder = OpenAiCompatEmbedder::new(&cfg.embedder_base_url, spec);
+    check_embedder(&embedder.map_err(StartupError::Embedder)?)
+        .await
+        .map_err(StartupError::Embedder)?;
+    let index = QdrantIndex::new(&cfg.qdrant_url, spec).map_err(StartupError::Index)?;
+    Ok(IndexHealth::watch(Arc::new(index), cfg.qdrant_health_interval, shutdown).await)
+}
+
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
 pub async fn run() -> Result<(), StartupError> {
     // A panic payload can quote session content: log where, never what.
@@ -223,6 +282,7 @@ pub async fn run() -> Result<(), StartupError> {
         tokens = tenancy.tokens.len(),
         providers = ?providers.names(),
         database = cfg.database_url.is_some(),
+        index = cfg.index.is_some(),
         max_bytes = cfg.max_bytes,
         max_sessions = ?cfg.max_sessions,
         mcp_legacy_sessions = cfg.mcp_legacy_sessions,
@@ -231,6 +291,9 @@ pub async fn run() -> Result<(), StartupError> {
     );
 
     let shutdown = CancellationToken::new();
+    if let Some(index) = &cfg.index {
+        start_index(index, shutdown.clone()).await?;
+    }
     let clock = Clock::system();
     let state = match &cfg.database_url {
         Some(url) => {

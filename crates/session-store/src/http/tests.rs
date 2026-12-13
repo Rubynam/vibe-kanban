@@ -121,5 +121,5 @@ async fn each_boot_mints_a_new_instance_id() {
     let (_, _, ready_a) = send(&a, get("/readyz")).await;
     let (_, _, ready_b) = send(&b, get("/readyz")).await;
     assert_ne!(ready_a["store_instance_id"], ready_b["store_instance_id"]);
-    assert_eq!(uuid::Uuid::parse_str(&id_a).unwrap().get_version_num(), 4);
+    assert_eq!(uuid::Uuid::parse_str(&id_a).unwrap().get_version_num(), 7);
 }

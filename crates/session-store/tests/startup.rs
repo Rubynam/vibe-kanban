@@ -153,6 +153,10 @@ fn free_addr() -> String {
 /// Boots the server and returns the `X-Store-Instance` header and the
 /// `store_instance_id` from `/readyz`.
 fn boot_and_read_instance(database_url: &str) -> (String, String) {
+    boot(&[("SESSION_STORE_DATABASE_URL", database_url)])
+}
+
+fn boot(envs: &[(&str, &str)]) -> (String, String) {
     let addr = free_addr();
     let cfg = example_config();
     let _server = Server(
@@ -160,8 +164,8 @@ fn boot_and_read_instance(database_url: &str) -> (String, String) {
             ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
             ("SESSION_STORE_LISTEN_ADDR", &addr),
             ("SESSION_STORE_EMBEDDER_MODEL", ""),
-            ("SESSION_STORE_DATABASE_URL", database_url),
         ])
+        .envs(envs.iter().copied())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -240,4 +244,105 @@ fn an_unusable_database_is_fatal() {
         assert!(logs.contains(code), "{logs}");
         assert!(!logs.contains("hunter2"), "{logs}");
     }
+}
+
+/// Answers every request with `status` and `body`.
+fn fake_embedder(status: u16, body: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let length = body.len();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} x\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            );
+            let _ = stream.flush();
+        }
+    });
+    url
+}
+
+fn embeddings(model: &str, dim: usize) -> String {
+    let data = serde_json::json!([{"index": 0, "embedding": vec![0.5; dim]}]);
+    serde_json::json!({"model": model, "data": data}).to_string()
+}
+
+/// The logs of a start that fails, at the latest because of its database.
+fn index_logs(embedder: &str, qdrant: &str) -> String {
+    let cfg = example_config();
+    let closed = format!("postgres://u:p@{}/x", free_addr());
+    let out = run_to_exit(&[
+        ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+        ("SESSION_STORE_DATABASE_URL", &closed),
+        ("SESSION_STORE_QDRANT_URL", qdrant),
+        ("SESSION_STORE_EMBEDDER_BASE_URL", embedder),
+    ]);
+    assert!(!out.status.success());
+    logs(&out)
+}
+
+#[test]
+fn a_wrong_embedder_is_fatal() {
+    let qdrant = format!("http://{}", free_addr());
+    for (status, body, code) in [
+        // As many dimensions as the right one.
+        (200, embeddings("bge-m3", 1024), "embedder_unsupported"),
+        (200, embeddings("qwen3-0.6b", 768), "embedder_unsupported"),
+        (200, "<html>walrusmarker</html>".into(), "invalid_config"),
+        (404, "walrusmarker".into(), "invalid_config"),
+        (400, "walrusmarker".into(), "invalid_config"),
+    ] {
+        let logs = index_logs(&fake_embedder(status, body), &qdrant);
+        assert!(logs.contains(code), "{logs}");
+        assert!(!logs.contains("database_unavailable"), "{logs}");
+        assert!(!logs.contains("walrusmarker"), "{logs}");
+    }
+}
+
+#[test]
+fn an_absent_embedder_or_index_is_not_fatal() {
+    let off = format!("http://{}", free_addr());
+    for (embedder, ready) in [
+        (fake_embedder(200, embeddings("qwen3-0.6b", 1024)), true),
+        (fake_embedder(503, "loading".into()), false),
+        (format!("{off}/v1"), false),
+    ] {
+        let logs = index_logs(&embedder, &off);
+        assert_eq!(logs.contains("embedder is ready"), ready, "{logs}");
+        assert_eq!(logs.contains("starting without it"), !ready, "{logs}");
+        assert!(logs.contains("vector_index_unavailable"), "{logs}");
+        assert!(logs.contains("database_unavailable"), "{logs}");
+    }
+}
+
+#[test]
+fn half_an_index_is_fatal() {
+    let cfg = example_config();
+    let out = run_to_exit(&[
+        ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+        ("SESSION_STORE_DATABASE_URL", "postgres://u:p@localhost/x"),
+        ("SESSION_STORE_QDRANT_URL", "http://localhost:6334"),
+    ]);
+    assert!(!out.status.success());
+    let logs = logs(&out);
+    assert!(logs.contains("invalid_config"), "{logs}");
+    assert!(logs.contains("SESSION_STORE_EMBEDDER_BASE_URL"), "{logs}");
+}
+
+#[tokio::test]
+async fn the_server_serves_without_embedder_and_index() {
+    let Some(url) = common::empty_database().await else {
+        return;
+    };
+    let off = format!("http://{}", free_addr());
+    let (header, id) = boot(&[
+        ("SESSION_STORE_DATABASE_URL", &url),
+        ("SESSION_STORE_QDRANT_URL", &off),
+        ("SESSION_STORE_EMBEDDER_BASE_URL", &off),
+    ]);
+    assert_eq!(header, id);
 }

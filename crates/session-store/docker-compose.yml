@@ -6,7 +6,7 @@
 #
 # Run one session-store server per database. After restoring an old copy of the
 # database, give it a new id, or local servers will not send what it lacks:
-#   docker compose exec postgres psql -U session_store -c "UPDATE store_meta SET instance_id = gen_random_uuid()"
+#   docker compose exec postgres psql -U session_store -c "UPDATE store_meta SET instance_id = new_uuid_v7()"
 #   docker compose restart session-store
 #
 #   cd crates/session-store

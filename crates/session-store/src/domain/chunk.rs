@@ -1,5 +1,5 @@
 //! AD-9 chunking: a turn's `prompt` and `summary`, split by a char budget,
-//! with stable UUIDv5 ids.
+//! with UUIDv7 ids.
 
 use uuid::Uuid;
 
@@ -14,13 +14,9 @@ pub struct Chunk {
     pub text: String,
 }
 
-/// Chunk id = UUIDv5(namespace = `turn_id`, name = decimal `part`).
-pub fn chunk_id(turn_id: Uuid, part: u32) -> Uuid {
-    Uuid::new_v5(&turn_id, part.to_string().as_bytes())
-}
-
 /// Chunks one turn. Absent or blank parts are skipped; the rest are joined by
 /// `"\n\n"` and split into parts `0..n` of at most [`CHUNK_CHAR_BUDGET`] chars.
+/// Each gets a new id; a store that has the turn already keeps the old ones.
 pub fn chunk_turn(turn_id: Uuid, prompt: Option<&str>, summary: Option<&str>) -> Vec<Chunk> {
     let source = [prompt, summary]
         .into_iter()
@@ -34,7 +30,7 @@ pub fn chunk_turn(turn_id: Uuid, prompt: Option<&str>, summary: Option<&str>) ->
         .map(|(i, text)| {
             let part = i as u32;
             Chunk {
-                id: chunk_id(turn_id, part),
+                id: Uuid::now_v7(),
                 turn_id,
                 part,
                 text: text.to_string(),
@@ -89,7 +85,6 @@ mod tests {
         assert_eq!(c[0].text, "hello\n\nworld");
         assert_eq!(c[0].part, 0);
         assert_eq!(c[0].turn_id, turn());
-        assert_eq!(c[0].id, chunk_id(turn(), 0));
 
         let c = chunk_turn(turn(), Some("  "), Some("only summary"));
         assert_eq!(c[0].text, "only summary");
@@ -138,11 +133,12 @@ mod tests {
     }
 
     #[test]
-    fn chunk_id_is_stable_uuid_v5() {
-        assert_eq!(chunk_id(turn(), 7), chunk_id(turn(), 7));
-        assert_eq!(chunk_id(turn(), 7), Uuid::new_v5(&turn(), b"7"));
-        assert_ne!(chunk_id(turn(), 7), chunk_id(turn(), 8));
-        assert_ne!(chunk_id(turn(), 7), chunk_id(Uuid::from_u128(9), 7));
-        assert_eq!(chunk_id(turn(), 0).get_version_num(), 5);
+    fn chunk_ids_are_unique_uuid_v7() {
+        let source = "x".repeat(CHUNK_CHAR_BUDGET + 1);
+        let chunks = || chunk_turn(turn(), Some(&source), None).into_iter();
+        let ids: Vec<Uuid> = chunks().chain(chunks()).map(|c| c.id).collect();
+        assert!(ids.iter().all(|id| id.get_version_num() == 7));
+        let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), 4);
     }
 }

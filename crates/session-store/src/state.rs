@@ -52,7 +52,7 @@ impl AppState {
         max_bytes: u64,
     ) -> Self {
         Self {
-            store_instance_id: Uuid::new_v4(),
+            store_instance_id: Uuid::now_v7(),
             max_bytes,
             metrics: Arc::new(Metrics::new(ingest.clone(), max_bytes, search_latency)),
             auth,

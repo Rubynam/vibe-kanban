@@ -6,6 +6,7 @@
 
 mod error;
 mod keywords;
+mod outbox;
 mod read;
 mod tx;
 

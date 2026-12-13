@@ -1,9 +1,12 @@
 //! Ingest (AD-5): applies the local server's events to the record store. The
 //! rules on ordering, idempotency and legality live here, not in an adapter.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
 use chrono::{DateTime, Datelike, Utc};
@@ -16,7 +19,7 @@ use crate::{
         Payload, SessionStatus, StateTransition, StatusError, TransitionKind, snapshot, transition,
     },
     ports::{
-        ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionRecord, StoreStats,
+        ProjectRecord, Queued, RecordStore, RecordStoreError, RecordTx, SessionRecord, StoreStats,
         StreamPosition, TurnHead, TurnRecord,
     },
 };
@@ -181,6 +184,7 @@ impl Ingest {
         events: Vec<Result<Event, EventError>>,
         backfill: bool,
     ) -> Result<Ingested, IngestError> {
+        let started = Instant::now();
         let mut tx = self.store.begin(org_id).await?;
         let mut results = Vec::with_capacity(events.len());
         for (index, event) in events.into_iter().enumerate() {
@@ -194,11 +198,27 @@ impl Ingest {
             results.push(result.map_err(|source| BatchError { index, source })?);
         }
         let changed = results.iter().any(|r| r.outcome == Outcome::Applied);
+        let queued = tx.queued();
         let revision = if changed {
             tx.commit().await?
         } else {
             tx.revision().await?
         };
+        if queued != Queued::default() {
+            tracing::info!(
+                event = "outbox_queued",
+                input.org_id = %org_id,
+                input.events = results.len(),
+                input.backfill = backfill,
+                output.revision = revision,
+                output.session_state = queued.session_state,
+                output.chunk_upsert = queued.chunk_upsert,
+                output.chunk_delete = queued.chunk_delete,
+                output.session_purge = queued.session_purge,
+                took_ms = started.elapsed().as_millis() as u64,
+                "changes queued for the vector index"
+            );
+        }
         if backfill {
             self.backfill_seen.store(true, Ordering::Relaxed);
         }

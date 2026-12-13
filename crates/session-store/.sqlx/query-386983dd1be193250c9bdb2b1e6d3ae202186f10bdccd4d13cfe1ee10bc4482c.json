@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO outbox (org_id, kind, entity_id)\n         SELECT $1, $2, id FROM unnest($3::uuid[]) AS id\n         ON CONFLICT (org_id, kind, entity_id) DO UPDATE SET\n             seq = excluded.seq, attempts = 0, next_attempt_at = excluded.next_attempt_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "386983dd1be193250c9bdb2b1e6d3ae202186f10bdccd4d13cfe1ee10bc4482c"
+}

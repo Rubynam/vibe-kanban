@@ -1,0 +1,55 @@
+[
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "a turn of three parts",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": "a session",
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000071",
+        "content_hash": "1-10",
+        "prompt": {
+          "parts": [
+            "a",
+            "b",
+            "c"
+          ]
+        },
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "the turn has one part left",
+    "events": [
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000071",
+        "content_hash": "1-11",
+        "prompt": {
+          "parts": [
+            "a"
+          ]
+        },
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T11:00:00Z"
+      }
+    ]
+  }
+]

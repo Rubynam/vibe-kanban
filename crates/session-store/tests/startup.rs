@@ -157,6 +157,12 @@ fn boot_and_read_instance(database_url: &str) -> (String, String) {
 }
 
 fn boot(envs: &[(&str, &str)]) -> (String, String) {
+    let (header, ready) = ready(envs);
+    (header, ready["store_instance_id"].as_str().unwrap().into())
+}
+
+/// Boots the server and returns its `X-Store-Instance` header and `/readyz`.
+fn ready(envs: &[(&str, &str)]) -> (String, serde_json::Value) {
     let addr = free_addr();
     let cfg = example_config();
     let _server = Server(
@@ -199,9 +205,7 @@ fn boot(envs: &[(&str, &str)]) -> (String, String) {
         })
         .expect("X-Store-Instance header");
     let body = raw.split("\r\n\r\n").nth(1).unwrap();
-    let json: serde_json::Value = serde_json::from_str(body).unwrap();
-    let id = json["store_instance_id"].as_str().unwrap().to_string();
-    (header, id)
+    (header, serde_json::from_str(body).unwrap())
 }
 
 #[test]
@@ -314,8 +318,8 @@ fn an_absent_embedder_or_index_is_not_fatal() {
         let logs = index_logs(&embedder, &off);
         assert_eq!(logs.contains("embedder is ready"), ready, "{logs}");
         assert_eq!(logs.contains("starting without it"), !ready, "{logs}");
-        assert!(logs.contains("vector_index_unavailable"), "{logs}");
         assert!(logs.contains("database_unavailable"), "{logs}");
+        assert!(!logs.contains("index_off"), "{logs}");
     }
 }
 
@@ -339,10 +343,27 @@ async fn the_server_serves_without_embedder_and_index() {
         return;
     };
     let off = format!("http://{}", free_addr());
-    let (header, id) = boot(&[
+    let (header, ready) = ready(&[
         ("SESSION_STORE_DATABASE_URL", &url),
         ("SESSION_STORE_QDRANT_URL", &off),
         ("SESSION_STORE_EMBEDDER_BASE_URL", &off),
     ]);
-    assert_eq!(header, id);
+    assert_eq!(header, ready["store_instance_id"]);
+    let index = serde_json::json!({"state": "qdrant_unavailable", "waiting": 0, "oldest_secs": 0});
+    assert_eq!(ready["index"], index);
+}
+
+#[test]
+fn a_server_without_an_index_says_so() {
+    let cfg = example_config();
+    let closed = format!("postgres://u:p@{}/x", free_addr());
+    let out = run_to_exit(&[
+        ("SESSION_STORE_CONFIG", cfg.to_str().unwrap()),
+        ("SESSION_STORE_DATABASE_URL", &closed),
+    ]);
+    let logs = logs(&out);
+    let line = logs.lines().find(|l| l.contains("index_off")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert_eq!(line["fields"]["input.configured"], false);
+    assert_eq!(line["fields"]["output.state"], "off");
 }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO outbox (org_id, kind, entity_id) SELECT org_id, $1, id FROM session\n         ON CONFLICT (org_id, kind, entity_id) DO UPDATE SET\n             seq = excluded.seq, attempts = 0, next_attempt_at = excluded.next_attempt_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f935f4ef782c74399981e6a066357598b83921698fb2ba8f25173138c20ba063"
+}

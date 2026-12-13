@@ -4,7 +4,7 @@ use axum::{Json, extract::State};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{error::ApiError, state::AppState};
+use crate::{error::ApiError, services::index_status::IndexState, state::AppState};
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -23,6 +23,18 @@ pub struct ReadyResponse {
     pub max_bytes: Option<u64>,
     /// Since this process started. A store that kept its data needs none.
     pub backfill_seen: bool,
+    pub index: IndexBody,
+}
+
+/// Information only: whatever it says, the server can serve.
+#[derive(Debug, Serialize)]
+pub struct IndexBody {
+    pub state: IndexState,
+    /// Changes the index does not have yet. Absent when it is off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_secs: Option<u64>,
 }
 
 pub async fn healthz() -> Json<HealthResponse> {
@@ -32,11 +44,27 @@ pub async fn healthz() -> Json<HealthResponse> {
 pub async fn readyz(State(state): State<AppState>) -> Result<Json<ReadyResponse>, ApiError> {
     state.ingest.check().await?;
     let memory_bytes = state.ingest.memory_bytes().await?;
+    let index = match &state.index {
+        Some(index) => {
+            let backlog = index.backlog().await?;
+            IndexBody {
+                state: index.state(),
+                waiting: Some(backlog.waiting),
+                oldest_secs: Some(backlog.oldest.as_secs()),
+            }
+        }
+        None => IndexBody {
+            state: IndexState::Off,
+            waiting: None,
+            oldest_secs: None,
+        },
+    };
     Ok(Json(ReadyResponse {
         status: "ok",
         store_instance_id: state.store_instance_id,
         memory_bytes,
         max_bytes: memory_bytes.map(|_| state.max_bytes),
         backfill_seen: state.ingest.backfill_seen(),
+        index,
     }))
 }

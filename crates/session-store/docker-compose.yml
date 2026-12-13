@@ -1,4 +1,5 @@
-# session-store and the Postgres database that keeps its sessions (spec 05).
+# session-store, the Postgres database that keeps its sessions, and the Qdrant
+# index made from it (spec 05).
 # Projects, sessions, turns and their text survive a restart, an update and
 # `docker compose down`. `docker compose down -v` deletes them; the local server
 # then notices the new, empty store and sends everything again. Sign-ins are
@@ -14,7 +15,17 @@
 #   export SESSION_STORE_POSTGRES_PASSWORD="$(openssl rand -hex 32)"   # keep it: the database is created with it
 #   SESSION_STORE_CONFIG_FILE=/path/to/config.toml docker compose up --build
 #
-# The database holds conversations in plain text. It has no port on the host.
+# Qdrant holds vectors and ids, never text, and can be lost: the server builds
+# it again from Postgres. That needs the embedder, which runs on this host, not
+# here. Without it the server works, and indexes later. Set
+# SESSION_STORE_EMBEDDER_BASE_URL if it is not on port 8088. On Linux it must
+# also listen on the Docker bridge, not only on 127.0.0.1. GET /readyz shows
+# what the index is doing. An M2 embeds about 5 chunks of 2,000 characters per
+# second, so 50,000 of them take about 2.5 hours.
+# One Qdrant is for one session-store: it drops the collections of any other.
+#
+# The database holds conversations in plain text. Neither it nor Qdrant has a
+# port on the host.
 # Its password goes into a URL, so use letters and digits only. Changing the
 # variable later does not change the password of an existing database.
 #
@@ -53,7 +64,23 @@ services:
       retries: 10
       start_period: 30s
 
+  qdrant:
+    image: qdrant/qdrant:v1.20.2
+    restart: unless-stopped
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      # The image has bash, but neither curl nor wget.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
   session-store:
+    # Not on Qdrant: the server works without it.
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,12 +88,17 @@ services:
       context: ../..
       dockerfile: crates/session-store/Dockerfile
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${SESSION_STORE_PORT:-8090}:8090"
     environment:
       SESSION_STORE_LISTEN_ADDR: 0.0.0.0:8090
       SESSION_STORE_CONFIG: /etc/session-store/session-store.toml
       SESSION_STORE_DATABASE_URL: postgres://session_store:${SESSION_STORE_POSTGRES_PASSWORD}@postgres:5432/session_store
+      SESSION_STORE_QDRANT_URL: http://qdrant:6334
+      SESSION_STORE_QDRANT_HEALTH_INTERVAL_MS: ${SESSION_STORE_QDRANT_HEALTH_INTERVAL_MS:-500}
+      SESSION_STORE_EMBEDDER_BASE_URL: ${SESSION_STORE_EMBEDDER_BASE_URL:-http://host.docker.internal:8088/v1}
       SESSION_STORE_PUBLIC_URL: ${SESSION_STORE_PUBLIC_URL:-http://localhost:${SESSION_STORE_PORT:-8090}}
       SESSION_STORE_JWT_SECRET: ${SESSION_STORE_JWT_SECRET:?set SESSION_STORE_JWT_SECRET, for example to the output of openssl rand -base64 32}
       SESSION_STORE_GITHUB_CLIENT_ID: ${SESSION_STORE_GITHUB_CLIENT_ID:-}
@@ -84,3 +116,4 @@ services:
 
 volumes:
   postgres-data:
+  qdrant-data:

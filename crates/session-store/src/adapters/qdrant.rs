@@ -3,17 +3,18 @@
 //! Every filter starts with the org. An error keeps only the gRPC code, since
 //! the message of the server can quote the request.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use async_trait::async_trait;
 use chrono::SecondsFormat;
 use qdrant_client::{
     Payload as PointPayload, Qdrant, QdrantError,
     qdrant::{
-        Condition, CreateAliasBuilder, CreateCollectionBuilder, CreateFieldIndexCollectionBuilder,
-        DeletePointsBuilder, Distance, FieldType, Filter, PointStruct, QueryPointsBuilder,
-        SetPayloadPointsBuilder, UpsertPointsBuilder, UuidIndexParamsBuilder, Value,
-        VectorParamsBuilder, point_id::PointIdOptions, value,
+        Condition, CountPointsBuilder, CreateAliasBuilder, CreateCollectionBuilder,
+        CreateFieldIndexCollectionBuilder, DeletePointsBuilder, Distance, FieldType, Filter,
+        GetPointsBuilder, PointId, PointStruct, QueryPointsBuilder, SetPayloadPointsBuilder,
+        UpsertPointsBuilder, UuidIndexParamsBuilder, Value, VectorParamsBuilder,
+        point_id::PointIdOptions, value,
     },
 };
 use url::Url;
@@ -79,7 +80,16 @@ impl QdrantIndex {
         format!("{}chunks", self.prefix)
     }
 
-    async fn delete(&self, filter: Filter) -> Result<()> {
+    async fn count_in(&self, collection: &str, filter: Filter) -> Result<u64> {
+        let request = CountPointsBuilder::new(collection)
+            .filter(filter)
+            .exact(true);
+        let found = self.client.count(request).await.map_err(index_error)?;
+        Ok(found.result.map_or(0, |r| r.count))
+    }
+
+    async fn delete(&self, filter: Filter) -> Result<u64> {
+        let count = self.count_in(&self.alias(), filter.clone()).await?;
         let request = DeletePointsBuilder::new(self.alias())
             .points(filter)
             .wait(true);
@@ -87,7 +97,7 @@ impl QdrantIndex {
             .delete_points(request)
             .await
             .map_err(index_error)?;
-        Ok(())
+        Ok(count)
     }
 }
 
@@ -128,10 +138,10 @@ impl VectorIndex for QdrantIndex {
     async fn create(&self, collection: &str) -> Result<()> {
         let vectors = VectorParamsBuilder::new(self.spec.dim.into(), Distance::Cosine);
         let request = CreateCollectionBuilder::new(collection).vectors_config(vectors);
-        self.client
-            .create_collection(request)
-            .await
-            .map_err(index_error)?;
+        match self.client.create_collection(request).await {
+            Err(err) if !is_there_already(&err) => return Err(index_error(err)),
+            _ => {}
+        }
         let tenant = CreateFieldIndexCollectionBuilder::new(collection, "org_id", FieldType::Uuid)
             .field_index_params(UuidIndexParamsBuilder::default().is_tenant(true));
         let others = FIELDS
@@ -164,6 +174,19 @@ impl VectorIndex for QdrantIndex {
         }
     }
 
+    async fn count(&self, collection: &str) -> Result<u64> {
+        self.count_in(collection, Filter::default()).await
+    }
+
+    async fn existing(&self, collection: &str, ids: &[Uuid]) -> Result<HashSet<Uuid>> {
+        let ids: Vec<PointId> = ids.iter().map(|id| id.to_string().into()).collect();
+        let request = GetPointsBuilder::new(collection, ids)
+            .with_payload(false)
+            .with_vectors(false);
+        let found = self.client.get_points(request).await.map_err(index_error)?;
+        found.result.into_iter().map(|p| uuid(p.id)).collect()
+    }
+
     async fn upsert(&self, target: Target<'_>, points: Vec<Point>) -> Result<()> {
         if points.is_empty() {
             return Ok(());
@@ -186,27 +209,23 @@ impl VectorIndex for QdrantIndex {
         Ok(())
     }
 
-    async fn delete_points(&self, org_id: Uuid, ids: &[Uuid]) -> Result<()> {
+    async fn delete_points(&self, org_id: Uuid, ids: &[Uuid]) -> Result<u64> {
         if ids.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let ids = Condition::has_id(ids.iter().map(Uuid::to_string));
         self.delete(Filter::must([of_org(org_id), ids])).await
     }
 
-    async fn delete_session(&self, org_id: Uuid, session_id: Uuid) -> Result<()> {
+    async fn delete_session(&self, org_id: Uuid, session_id: Uuid) -> Result<u64> {
         let session = Condition::matches("session_id", session_id.to_string());
         self.delete(Filter::must([of_org(org_id), session])).await
     }
 
-    async fn delete_project(&self, org_id: Uuid, project_id: Uuid) -> Result<()> {
-        let project = Condition::matches("project_id", project_id.to_string());
-        self.delete(Filter::must([of_org(org_id), project])).await
-    }
-
-    async fn set_session(&self, payload: &Payload) -> Result<()> {
+    async fn set_session(&self, payload: &Payload) -> Result<u64> {
         let session = Condition::matches("session_id", payload.session_id.to_string());
         let filter = Filter::must([of_org(payload.org_id), session]);
+        let count = self.count_in(&self.alias(), filter.clone()).await?;
         let payload = fields(&payload.clone().with_model(self.spec));
         // The whole payload: `set_payload` would remove a field that is null.
         let request = SetPayloadPointsBuilder::new(self.alias(), payload)
@@ -216,7 +235,7 @@ impl VectorIndex for QdrantIndex {
             .overwrite_payload(request)
             .await
             .map_err(index_error)?;
-        Ok(())
+        Ok(count)
     }
 
     async fn search(&self, org_id: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>> {
@@ -245,18 +264,21 @@ impl VectorIndex for QdrantIndex {
         }
         let found = self.client.query(request).await.map_err(index_error)?;
         let hits = found.result.into_iter().map(|point| {
-            let chunk_id = match point.id.and_then(|id| id.point_id_options) {
-                Some(PointIdOptions::Uuid(id)) => id.parse().ok(),
-                _ => None,
-            };
             Ok(VectorHit {
-                chunk_id: chunk_id
-                    .ok_or_else(|| VectorIndexError::Other("invalid point id".into()))?,
+                chunk_id: uuid(point.id)?,
                 score: point.score,
             })
         });
         hits.collect()
     }
+}
+
+fn uuid(id: Option<PointId>) -> Result<Uuid> {
+    let id = match id.and_then(|id| id.point_id_options) {
+        Some(PointIdOptions::Uuid(id)) => id.parse().ok(),
+        _ => None,
+    };
+    id.ok_or_else(|| VectorIndexError::Other("invalid point id".into()))
 }
 
 fn of_org(org_id: Uuid) -> Condition {
@@ -309,6 +331,11 @@ fn null() -> Value {
     Value {
         kind: Some(value::Kind::NullValue(0)),
     }
+}
+
+fn is_there_already(err: &QdrantError) -> bool {
+    matches!(err, QdrantError::ResponseError { status }
+        if format!("{:?}", status.code()) == "AlreadyExists")
 }
 
 fn index_error(err: QdrantError) -> VectorIndexError {

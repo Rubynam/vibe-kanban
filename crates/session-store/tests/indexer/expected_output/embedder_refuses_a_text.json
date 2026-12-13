@@ -1,0 +1,107 @@
+[
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "output.embedded": 0,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 0
+  },
+  {
+    "step": "the embedder refuses a word",
+    "log": []
+  },
+  {
+    "step": "three turns, one with that word",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 4,
+        "input.backfill": false,
+        "output.revision": 1,
+        "output.session_state": 0,
+        "output.chunk_upsert": 3,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      },
+      {
+        "level": "warn",
+        "event": "chunk_refused",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.chunk_id": "<uuid>",
+        "input.chars": 8,
+        "input.attempt": 1,
+        "output.retry_in_s": 2,
+        "code": "the embedder refused the text with status 400"
+      },
+      {
+        "level": "info",
+        "event": "chunks_indexed",
+        "input.org_ids": "00000000-0000-0000-0000-00000000000a",
+        "input.session_ids": "00000000-0000-4000-8000-000000000051",
+        "input.chunks": 3,
+        "input.chars": 54,
+        "output.embedded": 2,
+        "output.upserted": 2,
+        "output.gone": 0,
+        "output.refused": 1
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 1
+    },
+    "points": 2
+  },
+  {
+    "step": "it takes the word now",
+    "log": [
+      {
+        "level": "info",
+        "event": "chunks_indexed",
+        "input.org_ids": "00000000-0000-0000-0000-00000000000a",
+        "input.session_ids": "00000000-0000-4000-8000-000000000051",
+        "input.chunks": 1,
+        "input.chars": 8,
+        "output.embedded": 1,
+        "output.upserted": 1,
+        "output.gone": 0,
+        "output.refused": 0
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 3
+  }
+]

@@ -1,0 +1,60 @@
+[
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "the embedder refuses a word",
+    "embedder": {
+      "refuses": "walrus"
+    }
+  },
+  {
+    "step": "three turns, one with that word",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": "a session",
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000071",
+        "content_hash": "1-10",
+        "prompt": "how does the cache work",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000072",
+        "content_hash": "2-10",
+        "prompt": "a walrus",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000073",
+        "content_hash": "3-10",
+        "prompt": "how does the cache work",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "it takes the word now",
+    "embedder": "up"
+  }
+]

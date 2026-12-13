@@ -1,12 +1,17 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM chunk WHERE org_id = $1 AND turn_id = $2 ORDER BY part",
+  "query": "SELECT id, text FROM chunk WHERE org_id = $1 AND turn_id = $2 ORDER BY part",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
         "name": "id",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "text",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -16,8 +21,9 @@
       ]
     },
     "nullable": [
+      false,
       false
     ]
   },
-  "hash": "b65b72a59bf5b8ad2e22c8fd8501fb122d7fedf3817e131935121522c936c723"
+  "hash": "5389ef9cf1c3453301f87bdaaa40a6607e212fc4e70b85079ec091c845c1bf16"
 }

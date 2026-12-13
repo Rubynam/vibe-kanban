@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use crate::{ports::RecordStoreError, services::ingest::Ingest};
+use crate::{
+    ports::RecordStoreError,
+    services::{index_status::IndexStatus, ingest::Ingest},
+};
 
 /// Upper bounds of the latency buckets, in seconds.
 const BUCKETS: [f64; 13] = [
@@ -49,10 +52,12 @@ impl LatencyHistogram {
     }
 }
 
+#[derive(Clone)]
 pub struct Metrics {
     ingest: Arc<Ingest>,
     max_bytes: u64,
     search: Arc<LatencyHistogram>,
+    index: Option<Arc<IndexStatus>>,
 }
 
 impl Metrics {
@@ -61,7 +66,13 @@ impl Metrics {
             ingest,
             max_bytes,
             search,
+            index: None,
         }
+    }
+
+    pub fn with_index(mut self, index: Arc<IndexStatus>) -> Self {
+        self.index = Some(index);
+        self
     }
 
     /// The text exposition format, version 0.0.4.
@@ -115,8 +126,57 @@ impl Metrics {
             "session_store_search_duration_seconds",
             "Time taken by searches, over REST and MCP.",
         );
+        if let Some(index) = &self.index {
+            render_index(&mut out, index).await?;
+        }
         Ok(out)
     }
+}
+
+async fn render_index(out: &mut String, index: &IndexStatus) -> Result<(), RecordStoreError> {
+    let backlog = index.backlog().await?;
+    let (embedded, refused) = index.chunks();
+    for (name, kind, help, value) in [
+        (
+            "session_store_index_waiting",
+            "gauge",
+            "Changes the vector index does not have yet.",
+            backlog.waiting,
+        ),
+        (
+            "session_store_index_oldest_waiting_seconds",
+            "gauge",
+            "How long the oldest of them waits.",
+            backlog.oldest.as_secs(),
+        ),
+        (
+            "session_store_index_chunks_embedded_total",
+            "counter",
+            "Chunks embedded.",
+            embedded,
+        ),
+        (
+            "session_store_index_chunks_refused_total",
+            "counter",
+            "Chunks the embedder refused, each try counted.",
+            refused,
+        ),
+    ] {
+        let _ = writeln!(out, "# HELP {name} {help}");
+        let _ = writeln!(out, "# TYPE {name} {kind}");
+        let _ = writeln!(out, "{name} {value}");
+    }
+    index.embed_time.render(
+        out,
+        "session_store_index_embed_duration_seconds",
+        "Time taken to embed one batch of chunks.",
+    );
+    index.flush_time.render(
+        out,
+        "session_store_index_flush_duration_seconds",
+        "Time taken to write one batch of changes to the vector index.",
+    );
+    Ok(())
 }
 
 #[cfg(test)]

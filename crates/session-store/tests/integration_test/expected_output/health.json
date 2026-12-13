@@ -17,7 +17,8 @@
       "store_instance_id": "<uuid>",
       "memory_bytes": 0,
       "max_bytes": 1048576,
-      "backfill_seen": false
+      "backfill_seen": false,
+      "index": { "state": "off" }
     }
   },
   {

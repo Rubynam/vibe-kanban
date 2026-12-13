@@ -1,0 +1,118 @@
+[
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "output.embedded": 0,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 0
+  },
+  {
+    "step": "a session with two turns",
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  },
+  {
+    "step": "the collection is deleted by hand",
+    "log": [
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 2,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 2,
+        "output.embedded": 2,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  },
+  {
+    "step": "the indexer stops",
+    "log": []
+  },
+  {
+    "step": "the collection is deleted again",
+    "log": [],
+    "points": 0
+  },
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 2,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 2,
+        "output.embedded": 2,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  }
+]

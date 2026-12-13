@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH gone AS (DELETE FROM outbox)\n             UPDATE store_meta SET index_collection = $1, index_instance_id = instance_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4563ef35cc3696090ea89089945e65bec13e264b298ab0cd05a00503424d3fbc"
+}

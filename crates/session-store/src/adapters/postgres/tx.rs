@@ -9,11 +9,12 @@ use super::{
     Result,
     error::store_error,
     keywords::{self, IndexedChunk},
+    outbox,
     read::{SessionRow, kind_name},
 };
 use crate::{
-    domain::StateTransition,
-    ports::{ProjectRecord, RecordTx, SessionRecord, TurnHead, TurnRecord},
+    domain::{Chunk, StateTransition},
+    ports::{ChangeKind, ProjectRecord, Queued, RecordTx, SessionRecord, TurnHead, TurnRecord},
 };
 
 /// Dropped without a commit, it rolls back.
@@ -22,6 +23,7 @@ pub(super) struct Tx {
     org_id: Uuid,
     /// Before this transaction. Its row stays locked until the end.
     revision: i64,
+    queued: Queued,
     /// Held until the end.
     _turn: OwnedMutexGuard<()>,
 }
@@ -47,8 +49,16 @@ impl Tx {
             tx,
             org_id,
             revision,
+            queued: Queued::default(),
             _turn: turn,
         })
+    }
+
+    /// Queues changes for the vector index, as part of this transaction.
+    async fn queue(&mut self, kind: ChangeKind, ids: &[Uuid]) -> Result<()> {
+        let queued = outbox::queue(&mut self.tx, self.org_id, kind, ids).await?;
+        self.queued.add(kind, queued);
+        Ok(())
     }
 }
 
@@ -103,6 +113,16 @@ impl RecordTx for Tx {
     }
 
     async fn delete_project(&mut self, id: Uuid) -> Result<()> {
+        // By session: points of one that just moved still name its old project.
+        let sessions = sqlx::query_scalar!(
+            "SELECT id FROM session WHERE org_id = $1 AND project_id = $2",
+            self.org_id,
+            id,
+        )
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(store_error)?;
+        self.queue(ChangeKind::SessionPurge, &sessions).await?;
         sqlx::query!(
             "DELETE FROM project WHERE org_id = $1 AND id = $2",
             self.org_id,
@@ -129,14 +149,7 @@ impl RecordTx for Tx {
 
     async fn put_session(&mut self, session: SessionRecord) -> Result<()> {
         let payload = &session.payload;
-        let old_project = sqlx::query_scalar!(
-            "SELECT project_id FROM session WHERE org_id = $1 AND id = $2",
-            self.org_id,
-            session.id(),
-        )
-        .fetch_optional(&mut *self.tx)
-        .await
-        .map_err(store_error)?;
+        let old = self.session(session.id()).await?.map(|old| old.payload);
         sqlx::query!(
             "INSERT INTO session
                  (org_id, id, project_id, name, status, status_since, executor, active_subagent,
@@ -165,7 +178,12 @@ impl RecordTx for Tx {
         .execute(&mut *self.tx)
         .await
         .map_err(store_error)?;
-        if old_project.is_some_and(|old| old != payload.project_id) {
+        // A new session has no points yet.
+        if old.as_ref().is_some_and(|old| old != payload) {
+            self.queue(ChangeKind::SessionState, &[session.id()])
+                .await?;
+        }
+        if old.is_some_and(|old| old.project_id != payload.project_id) {
             sqlx::query!(
                 "UPDATE chunk_keyword m SET project_id = $3
                  FROM turn t JOIN chunk c ON c.org_id = t.org_id AND c.turn_id = t.id
@@ -183,6 +201,7 @@ impl RecordTx for Tx {
     }
 
     async fn delete_session(&mut self, id: Uuid) -> Result<()> {
+        self.queue(ChangeKind::SessionPurge, &[id]).await?;
         sqlx::query!(
             "DELETE FROM session WHERE org_id = $1 AND id = $2",
             self.org_id,
@@ -258,15 +277,23 @@ impl RecordTx for Tx {
         .execute(&mut *self.tx)
         .await
         .map_err(store_error)?;
-        let old_ids = sqlx::query_scalar!(
-            "SELECT id FROM chunk WHERE org_id = $1 AND turn_id = $2 ORDER BY part",
+        let old = sqlx::query!(
+            "SELECT id, text FROM chunk WHERE org_id = $1 AND turn_id = $2 ORDER BY part",
             self.org_id,
             turn.id,
         )
         .fetch_all(&mut *self.tx)
         .await
         .map_err(store_error)?;
-        turn.keep_chunk_ids(old_ids);
+        turn.keep_chunk_ids(old.iter().map(|c| c.id));
+        let is_new =
+            |(i, chunk): &(usize, &Chunk)| old.get(*i).is_none_or(|c| c.text != chunk.text);
+        let new = turn.chunks().iter().enumerate().filter(is_new);
+        let new: Vec<Uuid> = new.map(|(_, chunk)| chunk.id).collect();
+        self.queue(ChangeKind::ChunkUpsert, &new).await?;
+        let gone = old.iter().skip(turn.chunks().len());
+        let gone: Vec<Uuid> = gone.map(|c| c.id).collect();
+        self.queue(ChangeKind::ChunkDelete, &gone).await?;
         // Their keywords go with them.
         sqlx::query!(
             "DELETE FROM chunk WHERE org_id = $1 AND turn_id = $2",
@@ -302,6 +329,10 @@ impl RecordTx for Tx {
             mentions,
         });
         keywords::insert(&mut self.tx, keywords).await
+    }
+
+    fn queued(&self) -> Queued {
+        self.queued
     }
 
     async fn commit(mut self: Box<Self>) -> Result<u64> {

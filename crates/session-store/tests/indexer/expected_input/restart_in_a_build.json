@@ -1,0 +1,43 @@
+[
+  {
+    "step": "a session",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": "a session",
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "40 turns",
+    "turns": 40,
+    "session_id": "00000000-0000-4000-8000-000000000051"
+  },
+  {
+    "step": "the embedder will stop half way",
+    "embedder": {
+      "away_after": 32
+    }
+  },
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "the indexer stops",
+    "stop": "indexer"
+  },
+  {
+    "step": "the embedder is back",
+    "embedder": "up"
+  },
+  {
+    "step": "the indexer starts again",
+    "start": "indexer"
+  }
+]

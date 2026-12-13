@@ -1,0 +1,80 @@
+[
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "output.embedded": 0,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 0
+  },
+  {
+    "step": "a session with a turn",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 2,
+        "input.backfill": false,
+        "output.revision": 1,
+        "output.session_state": 0,
+        "output.chunk_upsert": 1,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      },
+      {
+        "level": "info",
+        "event": "chunks_indexed",
+        "input.org_ids": "00000000-0000-0000-0000-00000000000a",
+        "input.session_ids": "00000000-0000-4000-8000-000000000051",
+        "input.chunks": 1,
+        "input.chars": 23,
+        "output.embedded": 1,
+        "output.upserted": 1,
+        "output.gone": 0,
+        "output.refused": 0
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 1
+  },
+  {
+    "step": "the same events again",
+    "log": [],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 1
+  }
+]

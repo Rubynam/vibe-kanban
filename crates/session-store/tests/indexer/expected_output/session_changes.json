@@ -1,0 +1,151 @@
+[
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "output.embedded": 0,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 0
+  },
+  {
+    "step": "a project",
+    "log": []
+  },
+  {
+    "step": "a session with two turns",
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  },
+  {
+    "step": "the status changes",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 3,
+        "output.session_state": 1,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      },
+      {
+        "level": "info",
+        "event": "session_updated",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.session_id": "00000000-0000-4000-8000-000000000051",
+        "input.project_id": "<uuid>",
+        "input.status": "pending",
+        "output.updated": 2,
+        "output.embed_calls": 0
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  },
+  {
+    "step": "the executor changes",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 4,
+        "output.session_state": 1,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      },
+      {
+        "level": "info",
+        "event": "session_updated",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.session_id": "00000000-0000-4000-8000-000000000051",
+        "input.project_id": "<uuid>",
+        "input.status": "pending",
+        "output.updated": 2,
+        "output.embed_calls": 0
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    }
+  },
+  {
+    "step": "the session moves",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 5,
+        "output.session_state": 1,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      },
+      {
+        "level": "info",
+        "event": "session_updated",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.session_id": "00000000-0000-4000-8000-000000000051",
+        "input.project_id": "{{p1}}",
+        "input.status": "pending",
+        "output.updated": 2,
+        "output.embed_calls": 0
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    }
+  },
+  {
+    "step": "only its name changes",
+    "log": [],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    }
+  }
+]

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM (SELECT 1 FROM outbox\n                          WHERE next_attempt_at <= now() LIMIT $1) AS due) >= $1\n                   OR EXISTS (SELECT 1 FROM outbox WHERE next_attempt_at <= now()\n                          AND created_at <= now() - make_interval(secs => $2)) AS \"ready!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ready!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e76cc888fe06a702a3e2488a447a0dc6c68783491986ab2b4350f7f9de9bcba4"
+}

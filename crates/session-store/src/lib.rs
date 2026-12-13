@@ -44,9 +44,17 @@ use crate::{
     config_file::{ConfigFileError, TenancyConfig},
     domain::KeepAll,
     mcp::McpConfig,
-    ports::{EmbedMode, Embedder, EmbedderError, RecordStore, RecordStoreError, VectorIndexError},
+    ports::{
+        EmbedMode, Embedder, EmbedderError, IndexFeed, RecordStore, RecordStoreError,
+        VectorIndexError,
+    },
     services::{
-        index_health::IndexHealth, ingest::Ingest, metrics::LatencyHistogram, search::Search,
+        index_health::IndexHealth,
+        index_status::IndexState,
+        indexer::{Indexer, Timing},
+        ingest::Ingest,
+        metrics::LatencyHistogram,
+        search::Search,
     },
     state::{AppState, Auth},
 };
@@ -250,19 +258,18 @@ async fn check_embedder(embedder: &dyn Embedder) -> Result<(), EmbedderError> {
     }
 }
 
-/// Checks both services and starts watching the index. Nothing else uses them
-/// yet.
-async fn start_index(
+/// Sets up the embedder and the index, and checks the embedder.
+async fn index_services(
     cfg: &IndexConfig,
-    shutdown: CancellationToken,
-) -> Result<Arc<IndexHealth>, StartupError> {
+) -> Result<(Arc<OpenAiCompatEmbedder>, Arc<QdrantIndex>), StartupError> {
     let spec = cfg.embedder.spec();
     let embedder = OpenAiCompatEmbedder::new(&cfg.embedder_base_url, spec);
-    check_embedder(&embedder.map_err(StartupError::Embedder)?)
+    let embedder = embedder.map_err(StartupError::Embedder)?;
+    check_embedder(&embedder)
         .await
         .map_err(StartupError::Embedder)?;
     let index = QdrantIndex::new(&cfg.qdrant_url, spec).map_err(StartupError::Index)?;
-    Ok(IndexHealth::watch(Arc::new(index), cfg.qdrant_health_interval, shutdown).await)
+    Ok((Arc::new(embedder), Arc::new(index)))
 }
 
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
@@ -291,17 +298,41 @@ pub async fn run() -> Result<(), StartupError> {
     );
 
     let shutdown = CancellationToken::new();
-    if let Some(index) = &cfg.index {
-        start_index(index, shutdown.clone()).await?;
-    }
+    let index = match &cfg.index {
+        Some(index) => Some((index_services(index).await?, index.qdrant_health_interval)),
+        None => {
+            tracing::info!(
+                event = "index_off",
+                input.configured = false,
+                output.state = IndexState::Off.as_str(),
+                "no vector index is configured"
+            );
+            None
+        }
+    };
+    let mut indexing = None;
     let clock = Clock::system();
     let state = match &cfg.database_url {
         Some(url) => {
             let records = PostgresRecordStore::connect(url).await;
             let records = Arc::new(records.map_err(StartupError::Database)?);
             let id = records.instance_id();
-            state_over(records, &cfg, &tenancy, providers, clock, shutdown.clone())
-                .with_store_instance(id)
+            let feed: Arc<dyn IndexFeed> = records.clone();
+            let mut state = state_over(records, &cfg, &tenancy, providers, clock, shutdown.clone())
+                .with_store_instance(id);
+            if let Some(((embedder, index), interval)) = index {
+                let health = IndexHealth::watch(
+                    index.clone(),
+                    Some(feed.clone()),
+                    interval,
+                    shutdown.clone(),
+                );
+                let health = health.await;
+                let indexer = Indexer::new(feed, index, embedder, health, Timing::default());
+                state = state.with_index(indexer.status());
+                indexing = Some(tokio::spawn(indexer.run(shutdown.clone())));
+            }
+            state
         }
         None => {
             tracing::warn!(
@@ -330,7 +361,12 @@ pub async fn run() -> Result<(), StartupError> {
             shutdown.cancel();
         })
         .await
-        .map_err(StartupError::Serve)
+        .map_err(StartupError::Serve)?;
+    // Lets go of the database, and so of its right to index.
+    if let Some(indexing) = indexing {
+        let _ = indexing.await;
+    }
+    Ok(())
 }
 
 async fn shutdown_signal() {

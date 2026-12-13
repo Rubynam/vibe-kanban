@@ -9,6 +9,7 @@ use crate::{
     http::rate_limit::RateLimits,
     mcp::McpConfig,
     services::{
+        index_status::IndexStatus,
         ingest::Ingest,
         metrics::{LatencyHistogram, Metrics},
         query::SessionQuery,
@@ -33,6 +34,8 @@ pub struct AppState {
     pub ingest: Arc<Ingest>,
     pub query: Arc<dyn SessionQuery>,
     pub metrics: Arc<Metrics>,
+    /// `None` without a vector index.
+    pub index: Option<Arc<IndexStatus>>,
     pub rate_limits: RateLimits,
     /// How `/mcp` is served.
     pub mcp: McpConfig,
@@ -55,6 +58,7 @@ impl AppState {
             store_instance_id: Uuid::now_v7(),
             max_bytes,
             metrics: Arc::new(Metrics::new(ingest.clone(), max_bytes, search_latency)),
+            index: None,
             auth,
             ingest,
             query,
@@ -66,6 +70,13 @@ impl AppState {
     /// For a store that outlives the process, and so keeps its own id.
     pub fn with_store_instance(mut self, id: Uuid) -> Self {
         self.store_instance_id = id;
+        self
+    }
+
+    /// Shows the vector index in `/readyz` and `/metrics`.
+    pub fn with_index(mut self, index: Arc<IndexStatus>) -> Self {
+        self.metrics = Arc::new(Metrics::clone(&self.metrics).with_index(index.clone()));
+        self.index = Some(index);
         self
     }
 

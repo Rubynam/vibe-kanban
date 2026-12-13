@@ -77,6 +77,7 @@ async fn readyz_reports_instance_and_caps() {
             "memory_bytes": 0,
             "max_bytes": MAX_BYTES,
             "backfill_seen": false,
+            "index": {"state": "off"},
         })
     );
 }

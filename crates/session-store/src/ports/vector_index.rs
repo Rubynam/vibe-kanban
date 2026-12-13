@@ -4,6 +4,8 @@
 //! A collection holds the vectors of one model. One collection is active: the
 //! one that searches and all changes but `upsert` go to.
 
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use thiserror::Error;
 use uuid::Uuid;
@@ -72,21 +74,26 @@ pub trait VectorIndex: Send + Sync {
     async fn active(&self) -> Result<Option<String>>;
     /// Every collection of chunks, for any model, sorted.
     async fn collections(&self) -> Result<Vec<String>>;
-    /// Makes an empty collection, not active yet.
+    /// Makes an empty collection, not active yet, or completes one that a
+    /// stopped `create` left.
     async fn create(&self, collection: &str) -> Result<()>;
     /// Makes it the active one instead of the current one, in one step.
     async fn activate(&self, collection: &str) -> Result<()>;
     /// Fine if it does not exist.
     async fn drop_collection(&self, collection: &str) -> Result<()>;
+    /// How many points it has.
+    async fn count(&self, collection: &str) -> Result<u64>;
+    /// Which of `ids` it has.
+    async fn existing(&self, collection: &str, ids: &[Uuid]) -> Result<HashSet<Uuid>>;
 
     /// Adds points, or replaces those with the same id.
     async fn upsert(&self, target: Target<'_>, points: Vec<Point>) -> Result<()>;
-    async fn delete_points(&self, org_id: Uuid, ids: &[Uuid]) -> Result<()>;
-    async fn delete_session(&self, org_id: Uuid, session_id: Uuid) -> Result<()>;
-    async fn delete_project(&self, org_id: Uuid, project_id: Uuid) -> Result<()>;
+    /// Returns how many points there were, like the next two.
+    async fn delete_points(&self, org_id: Uuid, ids: &[Uuid]) -> Result<u64>;
+    async fn delete_session(&self, org_id: Uuid, session_id: Uuid) -> Result<u64>;
     /// Replaces the payload of all points of the session in `payload`. Their
     /// vectors stay. The active collection must be one for the current model.
-    async fn set_session(&self, payload: &Payload) -> Result<()>;
+    async fn set_session(&self, payload: &Payload) -> Result<u64>;
 
     /// Best first. No projects means no hits.
     async fn search(&self, org_id: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>>;

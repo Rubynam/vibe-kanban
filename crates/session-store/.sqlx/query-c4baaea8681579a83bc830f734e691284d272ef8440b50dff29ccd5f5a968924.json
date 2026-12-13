@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT index_collection FROM store_meta WHERE index_instance_id = instance_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "index_collection",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c4baaea8681579a83bc830f734e691284d272ef8440b50dff29ccd5f5a968924"
+}

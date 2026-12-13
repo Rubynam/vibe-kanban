@@ -1,0 +1,106 @@
+[
+  {
+    "step": "a session",
+    "log": []
+  },
+  {
+    "step": "40 turns",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 40,
+        "input.backfill": false,
+        "output.revision": 2,
+        "output.session_state": 0,
+        "output.chunk_upsert": 40,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      }
+    ],
+    "outbox": {
+      "chunk_upsert": 40
+    }
+  },
+  {
+    "step": "the embedder will stop half way",
+    "log": []
+  },
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 40,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "warn",
+        "event": "embedder_unavailable",
+        "input.model": "qwen3-embedding-0.6b",
+        "input.chunks": 0,
+        "output.chunks": "waiting",
+        "code": "embedder_unavailable",
+        "error": "embedder unavailable: cannot connect"
+      }
+    ],
+    "index": {
+      "state": "embedder_unavailable",
+      "waiting": 0
+    }
+  },
+  {
+    "step": "the indexer stops",
+    "log": []
+  },
+  {
+    "step": "the embedder is back",
+    "log": []
+  },
+  {
+    "step": "the indexer starts again",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "info",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 40,
+        "input.resumed": true,
+        "output.state": "building",
+        "output.already_indexed": 32
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 40,
+        "output.embedded": 8,
+        "output.skipped": 32,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 40
+  }
+]

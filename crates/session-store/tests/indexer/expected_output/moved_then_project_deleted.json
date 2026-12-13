@@ -1,0 +1,88 @@
+[
+  {
+    "step": "the indexer starts",
+    "log": [
+      {
+        "level": "info",
+        "event": "indexer_started",
+        "input.lock": "acquired",
+        "output.state": "started"
+      },
+      {
+        "level": "warn",
+        "event": "index_build_started",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "input.resumed": false,
+        "output.state": "building",
+        "output.already_indexed": 0
+      },
+      {
+        "level": "info",
+        "event": "index_build_finished",
+        "input.collection": "chunk__qwen3-embedding-0-6b__d1024__v1",
+        "input.chunks": 0,
+        "output.embedded": 0,
+        "output.skipped": 0,
+        "output.refused": 0,
+        "output.state": "ready"
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 0
+  },
+  {
+    "step": "two projects",
+    "log": []
+  },
+  {
+    "step": "a session in each",
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 2
+  },
+  {
+    "step": "the first moves out, the second in, and the project is deleted",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 3,
+        "input.backfill": false,
+        "output.revision": 3,
+        "output.session_state": 2,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 1
+      },
+      {
+        "level": "info",
+        "event": "session_updated",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.session_id": "00000000-0000-4000-8000-000000000051",
+        "input.project_id": "{{p2}}",
+        "input.status": "todo",
+        "output.updated": 1,
+        "output.embed_calls": 0
+      },
+      {
+        "level": "info",
+        "event": "session_purged",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.session_id": "00000000-0000-4000-8000-000000000052",
+        "output.purged": 1
+      }
+    ],
+    "index": {
+      "state": "ready",
+      "waiting": 0
+    },
+    "points": 1
+  }
+]

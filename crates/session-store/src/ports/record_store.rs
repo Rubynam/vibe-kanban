@@ -19,6 +19,7 @@ use crate::{
     domain::{
         Chunk, Mention, Payload, Retention, SessionStatus, StateTransition, chunk_turn, mentions,
     },
+    ports::Queued,
 };
 
 /// The sources are logged, so they must not carry session text.
@@ -356,6 +357,12 @@ pub trait RecordTx: Send {
     /// existing turn must be in the same session. A part that the turn already
     /// had keeps its chunk id.
     async fn put_turn(&mut self, turn: TurnRecord) -> Result<()>;
+
+    /// What this transaction has queued for the vector index so far. Nothing
+    /// in a store that feeds no index.
+    fn queued(&self) -> Queued {
+        Queued::default()
+    }
 
     /// Returns the new revision of the org. Each other org that lost
     /// sessions to eviction gets a new revision too. Fails with

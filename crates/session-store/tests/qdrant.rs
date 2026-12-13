@@ -248,15 +248,31 @@ async fn deletes_keep_to_the_org() {
 
     // The ids of another org are left alone.
     let mixed = [a[0].id, b[0].id];
-    t.index.delete_points(ORG_A, &mixed).await.unwrap();
+    assert_eq!(t.index.delete_points(ORG_A, &mixed).await, Ok(1));
     assert_eq!(t.ids().await, ids(&[&a[1], &a[2], &b[0], &b[1]]));
-    t.index.delete_points(ORG_A, &[]).await.unwrap();
-    t.index.delete_session(ORG_A, S1).await.unwrap();
+    assert_eq!(t.index.delete_points(ORG_A, &[]).await, Ok(0));
+    assert_eq!(t.index.delete_session(ORG_A, S1).await, Ok(1));
     assert_eq!(t.ids().await, ids(&[&a[2], &b[0], &b[1]]));
-    t.index.delete_project(ORG_A, P2).await.unwrap();
+    assert_eq!(t.index.delete_session(ORG_A, S2).await, Ok(1));
     assert_eq!(t.ids().await, ids(&[&b[0], &b[1]]));
     // Again, with nothing left.
-    t.index.delete_project(ORG_A, P2).await.unwrap();
+    assert_eq!(t.index.delete_session(ORG_A, S2).await, Ok(0));
+}
+
+#[tokio::test]
+async fn a_build_can_go_on_with_what_is_there() {
+    let Some(t) = Index::new().await else { return };
+    let name = t.index.collection_name(1);
+    let points = [0, 1].map(|axis| point(axis, payload(ORG_A, S1, P1)));
+    t.add(&points).await;
+    t.index.create(&name).await.unwrap();
+    assert_eq!(t.index.count(&name).await, Ok(2));
+    let asked = [points[0].id, Uuid::now_v7()];
+    let there = t.index.existing(&name, &asked).await.unwrap();
+    assert_eq!(Vec::from_iter(there), [points[0].id]);
+    assert_eq!(t.index.existing(&name, &[]).await, Ok(Default::default()));
+    let absent = t.index.count("no_such_collection").await;
+    assert_eq!(absent, Err(VectorIndexError::NotFound));
 }
 
 #[tokio::test]
@@ -370,7 +386,7 @@ async fn inserts_stop_while_qdrant_is_away_and_then_go_on() {
     let index: Arc<dyn VectorIndex> = Arc::new(common::qdrant(&proxied, &t.prefix));
     let shutdown = CancellationToken::new();
     let interval = Duration::from_millis(500);
-    let health = IndexHealth::watch(index.clone(), interval, shutdown.clone()).await;
+    let health = IndexHealth::watch(index.clone(), None, interval, shutdown.clone()).await;
     assert!(health.is_up());
 
     let points: Vec<Point> = (0..200).map(|n| point(n, payload(ORG_A, S1, P1))).collect();
@@ -389,7 +405,7 @@ async fn inserts_stop_while_qdrant_is_away_and_then_go_on() {
                         Ok(()) => break,
                         Err(err) => {
                             failures.lock().unwrap().push(err);
-                            health.report_down();
+                            health.report_down().await;
                         }
                     }
                 }

@@ -1,0 +1,84 @@
+[
+  {
+    "step": "a session with a turn",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 2,
+        "input.backfill": false,
+        "output.revision": 1,
+        "output.session_state": 0,
+        "output.chunk_upsert": 1,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      }
+    ],
+    "outbox": {
+      "chunk_upsert": 1
+    }
+  },
+  {
+    "step": "the turn changes",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 2,
+        "output.session_state": 0,
+        "output.chunk_upsert": 1,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      }
+    ],
+    "outbox": {
+      "chunk_upsert": 1
+    }
+  },
+  {
+    "step": "the status changes",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 3,
+        "output.session_state": 1,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      }
+    ],
+    "outbox": {
+      "chunk_upsert": 1,
+      "session_state": 1
+    }
+  },
+  {
+    "step": "and again",
+    "log": [
+      {
+        "level": "info",
+        "event": "outbox_queued",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.events": 1,
+        "input.backfill": false,
+        "output.revision": 4,
+        "output.session_state": 1,
+        "output.chunk_upsert": 0,
+        "output.chunk_delete": 0,
+        "output.session_purge": 0
+      }
+    ],
+    "outbox": {
+      "chunk_upsert": 1,
+      "session_state": 1
+    }
+  }
+]

@@ -3,7 +3,7 @@
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::{Result, error::store_error};
+use super::{Result, error::store_error, outbox};
 use crate::domain::{Mention, NORMALIZER_VERSION, mentions};
 
 /// Between the aliases of one mention. No word has a control character.
@@ -128,6 +128,8 @@ pub(super) async fn bring_up_to_date(pool: &PgPool) -> Result<()> {
         .execute(&mut *tx)
         .await
         .map_err(store_error)?;
+    // The version is in the payload of every point.
+    outbox::queue_all_sessions(&mut tx).await?;
     sqlx::query!("UPDATE store_meta SET normalizer_version = $1", version)
         .execute(&mut *tx)
         .await

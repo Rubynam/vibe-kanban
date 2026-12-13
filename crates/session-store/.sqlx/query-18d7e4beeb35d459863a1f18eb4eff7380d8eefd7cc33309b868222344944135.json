@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT org_id, kind, entity_id, seq, attempts FROM outbox o\n             WHERE kind = $1 AND next_attempt_at <= now() AND NOT EXISTS (\n                 SELECT 1 FROM chunk c\n                 JOIN turn t ON t.org_id = c.org_id AND t.id = c.turn_id\n                 JOIN outbox p ON p.org_id = t.org_id AND p.kind = $2\n                     AND p.entity_id = t.session_id\n                 WHERE c.org_id = o.org_id AND c.id = o.entity_id)\n             ORDER BY seq LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "entity_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "seq",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "attempts",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "18d7e4beeb35d459863a1f18eb4eff7380d8eefd7cc33309b868222344944135"
+}

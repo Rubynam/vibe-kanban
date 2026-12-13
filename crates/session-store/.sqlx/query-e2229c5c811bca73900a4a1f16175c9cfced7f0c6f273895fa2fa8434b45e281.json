@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO outbox (org_id, kind, entity_id, attempts, next_attempt_at)\n             VALUES ($1, $2, $3, 1, now() + make_interval(secs => $4))\n             ON CONFLICT (org_id, kind, entity_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e2229c5c811bca73900a4a1f16175c9cfced7f0c6f273895fa2fa8434b45e281"
+}

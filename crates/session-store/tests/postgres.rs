@@ -6,7 +6,6 @@ mod common;
 
 use std::{
     io::Write,
-    net::SocketAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -24,7 +23,7 @@ use session_store::{
     state_over,
 };
 use sqlx::{Connection, PgConnection};
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -304,49 +303,6 @@ async fn keywords_of_another_normalizer_are_made_again() {
     assert_eq!(self::keywords(&url).await, keywords);
 }
 
-/// Connections to the database that a test can cut.
-struct Proxy {
-    addr: SocketAddr,
-    target: String,
-    connections: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Proxy {
-    async fn new(target: String) -> Self {
-        let addr = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr();
-        let mut proxy = Self {
-            addr: addr.unwrap(),
-            target,
-            connections: None,
-        };
-        proxy.start().await;
-        proxy
-    }
-
-    async fn start(&mut self) {
-        let listener = TcpListener::bind(self.addr).await.unwrap();
-        let target = self.target.clone();
-        self.connections = Some(tokio::spawn(async move {
-            // Dropped with this task, which cuts them.
-            let mut open = JoinSet::new();
-            loop {
-                let (mut client, _) = listener.accept().await.unwrap();
-                let target = target.clone();
-                open.spawn(async move {
-                    let mut server = tokio::net::TcpStream::connect(target).await.unwrap();
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-                });
-            }
-        }));
-    }
-
-    async fn stop(&mut self) {
-        let connections = self.connections.take().unwrap();
-        connections.abort();
-        let _ = connections.await;
-    }
-}
-
 #[tokio::test]
 async fn requests_fail_while_the_database_is_away_and_work_after() {
     let Some(url) = common::empty_database().await else {
@@ -355,7 +311,7 @@ async fn requests_fail_while_the_database_is_away_and_work_after() {
     let mut proxied = url::Url::parse(&url).unwrap();
     let host = proxied.host_str().unwrap();
     let target = format!("{host}:{}", proxied.port().unwrap_or(5432));
-    let mut proxy = Proxy::new(target).await;
+    let mut proxy = common::Proxy::new(target).await;
     proxied.set_host(Some("127.0.0.1")).unwrap();
     proxied.set_port(Some(proxy.addr.port())).unwrap();
     let server = Server::boot(proxied.as_str()).await;
@@ -454,4 +410,44 @@ async fn a_failed_statement_undoes_the_batch_and_logs_no_text() {
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("23514") && logs.contains("no_more"), "{logs}");
     assert!(!logs.contains(MARKER), "{logs}");
+}
+
+#[tokio::test]
+async fn ids_made_before_uuid_v7_are_replaced() {
+    let Some(url) = common::empty_database().await else {
+        return;
+    };
+    let server = Server::boot(&url).await;
+    let long = format!("{MARKER} word ").repeat(300);
+    server.send(json!([session(S1), turn(T1, S1, &long)])).await;
+    let before = server.read_all().await;
+    let keywords_before = count(&url, "chunk_keyword").await;
+    drop(server);
+    // Back to the first schema, with ids of the kind it had.
+    execute(
+        &url,
+        "ALTER TABLE store_meta ALTER COLUMN instance_id SET DEFAULT gen_random_uuid();
+         UPDATE store_meta SET instance_id = gen_random_uuid();
+         DROP FUNCTION new_uuid_v7;
+         DELETE FROM _sqlx_migrations WHERE version = 20261213000000;
+         TRUNCATE chunk_keyword;
+         UPDATE chunk SET id = gen_random_uuid();",
+    )
+    .await;
+    let server = Server::boot(&url).await;
+    let after = server.read_all().await;
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(before.body, after.body);
+        assert_ne!(before.instance, after.instance);
+        let instance: Uuid = after.instance.parse().unwrap();
+        assert_eq!(instance.get_version_num(), 7);
+    }
+    assert_eq!(count(&url, "chunk_keyword").await, keywords_before);
+    assert!(count(&url, "chunk").await > 1);
+    let v7 = "(SELECT DISTINCT id FROM chunk WHERE substr(id::text, 15, 1) = '7') AS v7";
+    assert_eq!(count(&url, v7).await, count(&url, "chunk").await);
+    // From the clock, as `Uuid::now_v7`.
+    let now = "(SELECT 1 FROM chunk WHERE abs(('x' || replace(left(id::text, 13), '-', ''))
+        ::bit(48)::bigint - extract(epoch FROM now()) * 1000) < 60000) AS now";
+    assert_eq!(count(&url, now).await, count(&url, "chunk").await);
 }

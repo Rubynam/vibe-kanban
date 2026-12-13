@@ -1,0 +1,272 @@
+//! `OpenAiCompatEmbedder` against a fake embedder that answers as llama-server
+//! does.
+
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json, Router,
+    extract::State,
+    http::{StatusCode, header::LOCATION},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use serde_json::{Value, json};
+use session_store::{
+    adapters::openai_compat::OpenAiCompatEmbedder,
+    domain::EmbedderType,
+    ports::{EmbedMode, Embedder, EmbedderError},
+};
+use url::Url;
+
+const MARKER: &str = "walrusmarker";
+const DIM: usize = 1024;
+
+type Answer = Arc<dyn Fn(&Value) -> Response + Send + Sync>;
+
+#[derive(Clone)]
+struct Fake {
+    answer: Answer,
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+/// Serves `answer` at `/v1/embeddings` and keeps the requests.
+async fn serve(
+    answer: impl Fn(&Value) -> Response + Send + Sync + 'static,
+) -> (OpenAiCompatEmbedder, Arc<Mutex<Vec<Value>>>) {
+    let fake = Fake {
+        answer: Arc::new(answer),
+        requests: Arc::default(),
+    };
+    let requests = fake.requests.clone();
+    let handler = async |State(fake): State<Fake>, Json(body): Json<Value>| {
+        let response = (fake.answer)(&body);
+        fake.requests.lock().unwrap().push(body);
+        response
+    };
+    let app = Router::new()
+        .route("/v1/embeddings", post(handler))
+        .with_state(fake);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (embedder(&base), requests)
+}
+
+fn embedder(base: &str) -> OpenAiCompatEmbedder {
+    let base = Url::parse(base).unwrap();
+    OpenAiCompatEmbedder::new(&base, EmbedderType::default().spec()).unwrap()
+}
+
+/// The first number is the length of the text.
+fn vector(text: &str) -> Vec<f32> {
+    let mut vector = vec![0.5; DIM];
+    vector[0] = text.len() as f32;
+    vector
+}
+
+/// Out of order, since only `index` counts.
+fn good(body: &Value) -> Value {
+    let texts = body["input"].as_array().unwrap().iter().enumerate();
+    let data = texts.map(|(i, t)| json!({"index": i, "embedding": vector(t.as_str().unwrap())}));
+    let data: Vec<Value> = data.rev().collect();
+    json!({"object": "list", "model": "qwen3-0.6b", "data": data})
+}
+
+fn texts(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(ToString::to_string).collect()
+}
+
+async fn fails(answer: impl Fn(&Value) -> Response + Send + Sync + 'static) -> EmbedderError {
+    let (embedder, _) = serve(answer).await;
+    let two = texts(&[MARKER, "b"]);
+    let err = embedder.embed(&two, &EmbedMode::Passage).await.unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(MARKER), "{err:?}");
+    err
+}
+
+#[tokio::test]
+async fn each_text_gets_its_vector() {
+    let (embedder, requests) = serve(|body| Json(good(body)).into_response()).await;
+    let many: Vec<String> = (0..20).map(|n| "x".repeat(n + 1)).collect();
+    let vectors = embedder.embed(&many, &EmbedMode::Passage).await.unwrap();
+    let want: Vec<Vec<f32>> = many.iter().map(|t| vector(t)).collect();
+    assert_eq!(vectors, want);
+    {
+        let requests = requests.lock().unwrap();
+        let sizes = requests
+            .iter()
+            .map(|r| r["input"].as_array().unwrap().len());
+        assert_eq!(sizes.collect::<Vec<_>>(), [8, 8, 4]);
+        // llama-server would repeat a name, whatever model it serves.
+        assert!(requests.iter().all(|r| r.get("model").is_none()));
+    }
+    let none = embedder.embed(&[], &EmbedMode::Passage).await.unwrap();
+    assert!(none.is_empty());
+    assert_eq!(requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn only_queries_get_the_instruction() {
+    let (embedder, requests) = serve(|body| Json(good(body)).into_response()).await;
+    let text = texts(&["lỗi đăng nhập"]);
+    embedder.embed(&text, &EmbedMode::Passage).await.unwrap();
+    let query = EmbedMode::Query {
+        instruction: "Find sessions".into(),
+    };
+    embedder.embed(&text, &query).await.unwrap();
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests[0]["input"][0], "lỗi đăng nhập");
+    assert_eq!(
+        requests[1]["input"][0],
+        "Instruct: Find sessions\nQuery: lỗi đăng nhập"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_answer_gives_no_vector() {
+    type Change = fn(&mut Value);
+    let wrong_model = EmbedderError::WrongModel {
+        expected: "qwen3-embedding-0.6b",
+    };
+    let cases: [(Change, EmbedderError); 7] = [
+        (|r| r["model"] = json!("bge-m3"), wrong_model.clone()),
+        (
+            |r| drop(r.as_object_mut().unwrap().remove("model")),
+            wrong_model,
+        ),
+        (
+            |r| r["data"][1]["embedding"] = json!([1.0, 2.0]),
+            EmbedderError::DimMismatch {
+                expected: 1024,
+                actual: 2,
+            },
+        ),
+        (
+            |r| r["data"][1]["embedding"][5] = json!(1e300),
+            EmbedderError::BadResponse("a vector is not finite"),
+        ),
+        (
+            |r| drop(r["data"].as_array_mut().unwrap().pop()),
+            EmbedderError::BadResponse("a vector is missing"),
+        ),
+        (
+            |r| r["data"][0]["index"] = json!(0),
+            EmbedderError::BadResponse("an unexpected vector"),
+        ),
+        (
+            |r| r["data"] = json!(MARKER),
+            EmbedderError::BadResponse("not an embeddings response"),
+        ),
+    ];
+    for (change, want) in cases {
+        let err = fails(move |body| {
+            let mut reply = good(body);
+            change(&mut reply);
+            Json(reply).into_response()
+        });
+        assert_eq!(err.await, want);
+    }
+}
+
+/// The fake quotes the text in every error, as a server may.
+#[tokio::test]
+async fn statuses_tell_what_may_work_later() {
+    let rejected = |status| EmbedderError::Rejected { status };
+    for (status, want) in [
+        (400, rejected(400)),
+        (413, rejected(413)),
+        (429, EmbedderError::Unavailable("it is busy")),
+        (500, EmbedderError::Unavailable("a server error")),
+        (503, EmbedderError::Unavailable("a server error")),
+        (404, EmbedderError::BadResponse("an unexpected status")),
+    ] {
+        let err = fails(move |body| {
+            (StatusCode::from_u16(status).unwrap(), body.to_string()).into_response()
+        });
+        assert_eq!(err.await, want);
+    }
+    let off = embedder("http://127.0.0.1:1/v1");
+    let err = off.embed(&texts(&[MARKER]), &EmbedMode::Passage).await;
+    assert_eq!(err, Err(EmbedderError::Unavailable("cannot connect")));
+}
+
+#[tokio::test]
+async fn text_goes_only_to_the_configured_address() {
+    let (_, elsewhere) = serve(|body| Json(good(body)).into_response()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/v1/embeddings", listener.local_addr().unwrap());
+    let err = fails(move |_| {
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(LOCATION, target.as_str())],
+        )
+            .into_response()
+    });
+    assert_eq!(
+        err.await,
+        EmbedderError::BadResponse("an unexpected status")
+    );
+    assert!(elsewhere.lock().unwrap().is_empty());
+    // Nothing connected to the redirect target.
+    let accept = tokio::time::timeout(std::time::Duration::from_millis(100), listener.accept());
+    assert!(accept.await.is_err());
+}
+
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn no_text_is_logged_even_at_trace() {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let filter = tracing_subscriber::EnvFilter::new("trace");
+    // Global: the HTTP client logs from other tasks.
+    tracing::subscriber::set_global_default(session_store::log_subscriber(
+        move || writer.clone(),
+        filter,
+    ))
+    .unwrap();
+    tracing::trace!("the log works");
+    let (embedder, _) = serve(|body| Json(good(body)).into_response()).await;
+    let text = texts(&[MARKER]);
+    embedder.embed(&text, &EmbedMode::Passage).await.unwrap();
+    fails(|body| (StatusCode::BAD_REQUEST, body.to_string()).into_response()).await;
+    fails(|body| body.to_string().into_response()).await;
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("the log works"), "{logs}");
+    assert!(!logs.contains(MARKER), "{logs}");
+}
+
+/// The real one: `./embededmodel/embed.sh on`, then
+/// `cargo test --test embedder -- --ignored`.
+#[tokio::test]
+#[ignore = "needs the real embedder"]
+async fn the_real_embedder_finds_by_meaning() {
+    let base = std::env::var("SESSION_STORE_EMBEDDER_BASE_URL");
+    let embedder = embedder(base.as_deref().unwrap_or("http://127.0.0.1:8088/v1"));
+    let stored = texts(&[
+        "Added a dark mode toggle to the settings page",
+        "Fixed the OAuth callback redirect so users can log in again",
+    ]);
+    let stored = embedder.embed(&stored, &EmbedMode::Passage).await.unwrap();
+    let mode = EmbedMode::Query {
+        instruction: "Given a question, retrieve coding sessions that answer it".into(),
+    };
+    let query = texts(&["lỗi không đăng nhập được"]);
+    let query = &embedder.embed(&query, &mode).await.unwrap()[0];
+    let score = |v: &Vec<f32>| v.iter().zip(query).map(|(a, b)| a * b).sum::<f32>();
+    assert!(score(&stored[1]) > score(&stored[0]) + 0.1);
+}

@@ -231,7 +231,7 @@ impl RecordTx for Tx {
         .map_err(store_error)
     }
 
-    async fn put_turn(&mut self, turn: TurnRecord) -> Result<()> {
+    async fn put_turn(&mut self, mut turn: TurnRecord) -> Result<()> {
         let project_id = sqlx::query_scalar!(
             "SELECT project_id FROM session WHERE org_id = $1 AND id = $2",
             self.org_id,
@@ -258,6 +258,15 @@ impl RecordTx for Tx {
         .execute(&mut *self.tx)
         .await
         .map_err(store_error)?;
+        let old_ids = sqlx::query_scalar!(
+            "SELECT id FROM chunk WHERE org_id = $1 AND turn_id = $2 ORDER BY part",
+            self.org_id,
+            turn.id,
+        )
+        .fetch_all(&mut *self.tx)
+        .await
+        .map_err(store_error)?;
+        turn.keep_chunk_ids(old_ids);
         // Their keywords go with them.
         sqlx::query!(
             "DELETE FROM chunk WHERE org_id = $1 AND turn_id = $2",

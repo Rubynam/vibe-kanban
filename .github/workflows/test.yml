@@ -258,6 +258,11 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Its image has no tool for a health check: the tests wait for it.
+      qdrant:
+        image: qdrant/qdrant:v1.20.2
+        ports:
+          - 6334:6334
     env:
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
@@ -297,11 +302,12 @@ jobs:
         run: |
           cargo test --manifest-path crates/session-store/Cargo.toml
 
-      - name: Run tests (Postgres)
+      - name: Run tests (Postgres and Qdrant)
         run: |
           cargo test --manifest-path crates/session-store/Cargo.toml
         env:
           SESSION_STORE_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          SESSION_STORE_TEST_QDRANT_URL: http://127.0.0.1:6334
 
   backend-clippy:
     needs: changes

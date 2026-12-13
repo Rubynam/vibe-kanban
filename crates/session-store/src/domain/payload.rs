@@ -1,11 +1,12 @@
 //! AD-7 typed payload (simplified): the one filter record held next to each
-//! session and chunk. Model and card fields stay `null` in spec 02.
+//! session and chunk. Only points in the
+//! vector index have the model fields, and nothing has a card yet.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{normalizer::NORMALIZER_VERSION, status::SessionStatus};
+use super::{embedder::ModelSpec, normalizer::NORMALIZER_VERSION, status::SessionStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +59,13 @@ impl Payload {
             dim: None,
             normalizer_version: NORMALIZER_VERSION,
         }
+    }
+
+    /// Names the model that made the vector next to it.
+    pub fn with_model(mut self, spec: ModelSpec) -> Self {
+        self.model_id = Some(spec.model_id.into());
+        self.dim = Some(spec.dim.into());
+        self
     }
 }
 

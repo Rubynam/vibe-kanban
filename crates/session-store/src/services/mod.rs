@@ -1,5 +1,6 @@
 //! Application services (ingest, search, metrics) built on `ports/` only, never on a concrete adapter.
 
+pub mod index_health;
 pub mod ingest;
 pub mod metrics;
 pub mod query;

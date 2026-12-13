@@ -125,6 +125,14 @@ impl TurnRecord {
         }
     }
 
+    /// Gives each part the id it has in `old`, which are those of the stored
+    /// turn in `part` order. The vector index knows a chunk by its id.
+    pub fn keep_chunk_ids(&mut self, old: impl IntoIterator<Item = Uuid>) {
+        for (chunk, id) in self.chunks.iter_mut().zip(old) {
+            chunk.id = id;
+        }
+    }
+
     /// Bytes of the joined chunks that are the prompt. `None` without one.
     pub fn prompt_len(&self) -> Option<usize> {
         self.prompt_len
@@ -345,7 +353,8 @@ pub trait RecordTx: Send {
 
     async fn turn(&mut self, id: Uuid) -> Result<Option<TurnHead>>;
     /// Replaces the turn and its mentions. Its session must exist, and an
-    /// existing turn must be in the same session.
+    /// existing turn must be in the same session. A part that the turn already
+    /// had keeps its chunk id.
     async fn put_turn(&mut self, turn: TurnRecord) -> Result<()>;
 
     /// Returns the new revision of the org. Each other org that lost

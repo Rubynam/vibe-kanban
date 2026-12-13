@@ -18,7 +18,10 @@ use serde_json::{Value, json};
 use session_store::{
     auth::{Clock, provider::ProviderRegistry, sst},
     config::SessionStoreConfig,
-    http, state_over,
+    http,
+    ports::RecordStore,
+    services::ingest::Ingest,
+    state_over,
 };
 use sqlx::{Connection, PgConnection};
 use tokio::{net::TcpListener, task::JoinSet};
@@ -86,7 +89,7 @@ impl Server {
     }
 
     async fn request(&self, method: &str, path: &str, body: Value) -> Reply {
-        let token = if path.ends_with("/events") {
+        let token = if path.ends_with("/events") || path.ends_with("/tokens/agent") {
             &self.writer
         } else {
             &self.reader
@@ -108,6 +111,14 @@ impl Server {
             revision,
             body: serde_json::from_slice(&bytes).unwrap_or_default(),
         }
+    }
+
+    async fn text(&self, path: &str) -> String {
+        let req = Request::get(path).body(Body::empty()).unwrap();
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     async fn send(&self, events: Value) -> Reply {
@@ -173,6 +184,16 @@ async fn count(url: &str, table: &str) -> i64 {
     count.unwrap()
 }
 
+/// A digest of all rows of `chunk_keyword`.
+async fn keywords(url: &str) -> String {
+    let mut conn = PgConnection::connect(url).await.unwrap();
+    let sql = "SELECT md5(string_agg(k::text, ',' ORDER BY org_id, chunk_id, key_id))
+               FROM chunk_keyword k";
+    let digest = sqlx::query_scalar(sql).fetch_one(&mut conn).await;
+    conn.close().await.unwrap();
+    digest.unwrap()
+}
+
 #[tokio::test]
 async fn a_restart_changes_nothing() {
     let Some(url) = common::empty_database().await else {
@@ -195,6 +216,9 @@ async fn a_restart_changes_nothing() {
 
     let second = Server::boot(&url).await;
     assert_eq!(second.read_all().await, before);
+    let metrics = second.text("/metrics").await;
+    assert!(metrics.contains("session_store_sessions 2\n"), "{metrics}");
+    assert!(!metrics.contains("session_store_memory"), "{metrics}");
     // It knows what it has already applied.
     let again = second.send(events).await;
     assert_eq!(again.revision.as_deref(), Some("1"), "{again:?}");
@@ -237,19 +261,47 @@ async fn keywords_of_another_normalizer_are_made_again() {
     server
         .send(json!([session(S1), turn(T1, S1, MARKER)]))
         .await;
+    // More than one page of chunks, with a project, in two orgs.
+    let ingest = Ingest::new(Arc::new(common::postgres(&url).await));
+    for org in [0xB, 0xC].map(Uuid::from_u128) {
+        let id = |n: u128| Uuid::from_u128(org.as_u128() * 0x1_0000 + n);
+        let send = async |events: Vec<Value>| {
+            let events = events.into_iter();
+            let events = events.map(|e| Ok(serde_json::from_value(e).unwrap()));
+            ingest.ingest(org, events.collect(), false).await.unwrap()
+        };
+        let project = send(vec![json!({
+            "kind": "project_upserted", "local_project_id": id(0), "name": "p",
+            "updated_at": "2026-12-08T10:00:00Z",
+        })])
+        .await;
+        let mut events = vec![session(id(0))];
+        events[0]["project_id"] = json!(project.results[0].project_id);
+        events.extend((1..=400).map(|n| turn(id(n), id(0), &format!("word{n}"))));
+        send(events).await;
+    }
+    assert!(count(&url, "chunk").await > 800);
+
     let before = server.read_all().await;
-    let keywords = count(&url, "chunk_keyword").await;
+    let keywords = keywords(&url).await;
     execute(
         &url,
         "UPDATE store_meta SET normalizer_version = 0;
-         DELETE FROM chunk_keyword WHERE count > 0 AND key <> 'xong';
-         UPDATE chunk_keyword SET key = 'old', key_id = gen_random_uuid()",
+         DELETE FROM chunk_keyword WHERE key = 'xong';
+         UPDATE chunk_keyword SET key = 'old', key_id = gen_random_uuid(),
+             project_id = gen_random_uuid()",
     )
     .await;
 
     let server = Server::boot(&url).await;
-    assert_eq!(server.read_all().await, before);
-    assert_eq!(count(&url, "chunk_keyword").await, keywords);
+    let after = server.read_all().await;
+    for (before, after) in before.iter().zip(&after) {
+        assert_eq!(before.body, after.body);
+        // Or clients would keep what the old index found.
+        assert_eq!(before.revision.as_deref(), Some("1"));
+        assert_eq!(after.revision.as_deref(), Some("2"));
+    }
+    assert_eq!(self::keywords(&url).await, keywords);
 }
 
 /// Connections to the database that a test can cut.
@@ -319,6 +371,11 @@ async fn requests_fail_while_the_database_is_away_and_work_after() {
     let reply = server.send(json!([running(S1)])).await;
     assert_eq!(reply.status, 503);
     assert_eq!(reply.body["error"]["code"], "unavailable");
+    let mint = format!("/v1/orgs/{ORG}/tokens/agent");
+    let reply = server.request("POST", &mint, json!({"session_id": S1}));
+    let reply = reply.await;
+    assert_eq!(reply.status, 503, "{reply:?}");
+    assert_eq!(reply.body["error"]["code"], "unavailable");
 
     proxy.start().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -327,6 +384,29 @@ async fn requests_fail_while_the_database_is_away_and_work_after() {
     assert_eq!(server.read_all().await, before);
     let reply = server.send(json!([running(S1)])).await;
     assert_eq!(reply.revision.as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn waiting_batches_leave_connections_to_others() {
+    let Some(url) = common::empty_database().await else {
+        return;
+    };
+    let store = Arc::new(common::postgres(&url).await);
+    let running = store.begin(ORG).await.unwrap();
+    let mut waiting = JoinSet::new();
+    for _ in 0..20 {
+        let store = store.clone();
+        waiting.spawn(async move { store.begin(ORG).await.map(drop) });
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let others = async {
+        store.check().await.unwrap();
+        drop(store.begin(Uuid::from_u128(0xB)).await.unwrap());
+    };
+    let in_time = tokio::time::timeout(Duration::from_secs(3), others);
+    in_time.await.expect("no connection left");
+    drop(running);
+    assert!(waiting.join_all().await.iter().all(Result::is_ok));
 }
 
 #[derive(Clone, Default)]

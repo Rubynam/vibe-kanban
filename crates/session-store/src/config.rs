@@ -365,17 +365,50 @@ fn decode_jwt_secret(raw: &SecretString) -> Result<SecretSlice<u8>, ConfigError>
         })
 }
 
+/// What sqlx takes after the `?` of a database URL.
+const DATABASE_URL_PARAMS: [&str; 18] = [
+    "sslmode",
+    "ssl-mode",
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+    "statement-cache-capacity",
+    "host",
+    "hostaddr",
+    "port",
+    "dbname",
+    "user",
+    "password",
+    "application_name",
+    "options",
+];
+
 /// The reason never quotes the value, which holds a password.
 fn check_database_url(raw: &SecretString) -> Result<(), ConfigError> {
+    let invalid = |reason: &str| ConfigError::InvalidVar {
+        var: VAR_DATABASE_URL,
+        reason: reason.into(),
+    };
     let url = Url::parse(raw.expose_secret()).ok();
-    url.filter(|url| matches!(url.scheme(), "postgres" | "postgresql"))
-        .map(|_| ())
-        .ok_or_else(|| ConfigError::InvalidVar {
-            var: VAR_DATABASE_URL,
-            reason: "must be a postgres:// URL, with special characters in the password \
-                     percent-encoded"
-                .into(),
-        })
+    let url = url
+        .filter(|url| matches!(url.scheme(), "postgres" | "postgresql"))
+        .ok_or_else(|| {
+            invalid(
+                "must be a postgres:// URL, with special characters in the password \
+                 percent-encoded",
+            )
+        })?;
+    // sqlx would log the value of a parameter that it does not know.
+    let known = |key: &str| DATABASE_URL_PARAMS.contains(&key) || key.starts_with("options[");
+    if url.query_pairs().all(|(key, _)| known(&key)) {
+        Ok(())
+    } else {
+        Err(invalid("has a parameter that is not supported"))
+    }
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -571,10 +604,21 @@ mod tests {
         let cfg = SessionStoreConfig::from_vars(with(&[(VAR_DATABASE_URL, good)])).unwrap();
         assert!(!format!("{cfg:?}").contains("hunter2"));
         assert_eq!(cfg.database_url.unwrap().expose_secret(), good);
+        let params = format!("{good}?sslmode=require&options[search_path]=s");
+        SessionStoreConfig::from_vars(with(&[(VAR_DATABASE_URL, &params)])).unwrap();
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let from_file = [(VAR_DATABASE_URL_FILE, file.path().to_str().unwrap())];
+        std::fs::write(&file, format!("{good}\n")).unwrap();
+        let cfg = SessionStoreConfig::from_vars(with(&from_file)).unwrap();
+        assert_eq!(cfg.database_url.unwrap().expose_secret(), good);
+        std::fs::write(&file, "hunter2").unwrap();
+        assert_eq!(invalid(&from_file), VAR_DATABASE_URL);
         for bad in [
             "mysql://u:hunter2@db/store",
             "hunter2",
             "postgres://u:hunter2/@db:x",
+            "postgres://db/store?user=u&pasword=hunter2",
         ] {
             let vars = with(&[(VAR_DATABASE_URL, bad)]);
             let err = SessionStoreConfig::from_vars(vars).unwrap_err();

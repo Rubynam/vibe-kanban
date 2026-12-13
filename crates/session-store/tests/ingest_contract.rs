@@ -620,6 +620,28 @@ async fn the_sequence_number_fits_every_store() {
 }
 
 #[tokio::test]
+async fn a_time_that_postgres_cannot_hold_is_refused() {
+    let server = Server::new().await;
+    for (field, event) in [
+        ("updated_at", session(S1, None)),
+        ("created_at", turn(T1, S1, "walrus", 0)),
+        ("at", status("status_snapshot", S1, 1, "idle")),
+    ] {
+        let reply = server
+            .send([with(event, field, json!("-200000-01-01T00:00:00Z"))])
+            .await;
+        reply.assert_error(400, "invalid_argument", Some(0));
+        assert_eq!(reply.body["error"]["field"], field);
+    }
+    let old = with(
+        session(S1, None),
+        "created_at",
+        json!("0000-01-01T00:00:00Z"),
+    );
+    server.apply([old]).await;
+}
+
+#[tokio::test]
 async fn a_very_long_word_is_stored_and_found() {
     let server = Server::new().await;
     // Random, since Postgres compresses what it can.

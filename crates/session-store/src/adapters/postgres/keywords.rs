@@ -70,7 +70,8 @@ pub(super) async fn insert(
 }
 
 /// Derives all keywords again if another Normalizer made them. Safe to stop
-/// half way: the next startup begins again.
+/// half way: the next startup begins again. No other process may write
+/// meanwhile.
 pub(super) async fn bring_up_to_date(pool: &PgPool) -> Result<()> {
     let version = NORMALIZER_VERSION as i32;
     let stored = sqlx::query_scalar!("SELECT normalizer_version FROM store_meta")
@@ -121,10 +122,17 @@ pub(super) async fn bring_up_to_date(pool: &PgPool) -> Result<()> {
         insert(&mut tx, chunks).await?;
         tx.commit().await.map_err(store_error)?;
     }
-    sqlx::query!("UPDATE store_meta SET normalizer_version = $1", version)
-        .execute(pool)
+    let mut tx = pool.begin().await.map_err(store_error)?;
+    // Clients keep search results until the revision changes.
+    sqlx::query!("UPDATE org_revision SET revision = revision + 1")
+        .execute(&mut *tx)
         .await
         .map_err(store_error)?;
+    sqlx::query!("UPDATE store_meta SET normalizer_version = $1", version)
+        .execute(&mut *tx)
+        .await
+        .map_err(store_error)?;
+    tx.commit().await.map_err(store_error)?;
     tracing::info!(chunks = total, version, "keyword index is up to date");
     Ok(())
 }

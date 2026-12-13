@@ -17,7 +17,13 @@ if [ -z "${DATABASE_URL:-}" ]; then
   CONTAINER="$(docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:16-alpine)"
   trap 'docker stop "$CONTAINER" > /dev/null' EXIT
   # Over TCP, since the image first starts a server on the socket only.
+  TRIES=0
   until docker exec "$CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres; do
+    TRIES=$((TRIES + 1))
+    if [ "$TRIES" -ge 60 ]; then
+      echo "The throwaway database did not start." >&2
+      exit 1
+    fi
     sleep 1
   done
   ADDR="$(docker port "$CONTAINER" 5432/tcp)"

@@ -216,7 +216,8 @@ async fn views(
 #[async_trait]
 impl RecordStore for PostgresRecordStore {
     async fn begin(&self, org_id: Uuid) -> Result<Box<dyn RecordTx>> {
-        Ok(Box::new(tx::Tx::begin(&self.pool, org_id).await?))
+        let turn = self.turn(org_id).await?;
+        Ok(Box::new(tx::Tx::begin(&self.pool, org_id, turn).await?))
     }
 
     async fn check(&self) -> Result<()> {

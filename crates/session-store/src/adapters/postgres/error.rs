@@ -38,13 +38,19 @@ pub(super) fn store_error(err: Error) -> RecordStoreError {
     }
 }
 
+/// The batches of the same org before this one took too long.
+pub(super) fn timed_out() -> RecordStoreError {
+    RecordStoreError::Unavailable(anyhow!("postgres: the org is busy"))
+}
+
 /// Whether the same request may succeed later: the connection failed, the
-/// server is out of resources, starting or stopping, or a lock was not free.
+/// server is out of resources, starting, stopping, read-only after a failover
+/// or failing to use its disk, or a lock was not free.
 fn is_temporary(code: &str) -> bool {
-    ["08", "53", "57P", "40"]
+    ["08", "53", "57P", "58", "40"]
         .iter()
         .any(|class| code.starts_with(class))
-        || code == "55P03"
+        || ["25006", "55P03"].contains(&code)
 }
 
 pub(super) fn migrate_error(err: MigrateError) -> RecordStoreError {
@@ -66,7 +72,9 @@ mod tests {
 
     #[test]
     fn only_passing_failures_are_temporary() {
-        for code in ["08006", "53300", "57P01", "57P03", "40001", "55P03"] {
+        for code in [
+            "08006", "53300", "57P01", "57P03", "58030", "25006", "40001", "55P03",
+        ] {
             assert!(is_temporary(code), "{code}");
         }
         for code in ["23503", "22021", "42P01", "28P01", ""] {

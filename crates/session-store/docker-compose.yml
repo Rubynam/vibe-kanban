@@ -4,6 +4,11 @@
 # then notices the new, empty store and sends everything again. Sign-ins are
 # still in memory: after a restart, users sign in again.
 #
+# Run one session-store server per database. After restoring an old copy of the
+# database, give it a new id, or local servers will not send what it lacks:
+#   docker compose exec postgres psql -U session_store -c "UPDATE store_meta SET instance_id = gen_random_uuid()"
+#   docker compose restart session-store
+#
 #   cd crates/session-store
 #   export SESSION_STORE_JWT_SECRET="$(openssl rand -base64 32)"   # keep it: a new key signs everyone out
 #   export SESSION_STORE_POSTGRES_PASSWORD="$(openssl rand -hex 32)"   # keep it: the database is created with it

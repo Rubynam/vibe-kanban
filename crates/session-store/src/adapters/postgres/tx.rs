@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Transaction};
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use super::{
@@ -21,10 +22,16 @@ pub(super) struct Tx {
     org_id: Uuid,
     /// Before this transaction. Its row stays locked until the end.
     revision: i64,
+    /// Held until the end.
+    _turn: OwnedMutexGuard<()>,
 }
 
 impl Tx {
-    pub(super) async fn begin(pool: &PgPool, org_id: Uuid) -> Result<Self> {
+    pub(super) async fn begin(
+        pool: &PgPool,
+        org_id: Uuid,
+        turn: OwnedMutexGuard<()>,
+    ) -> Result<Self> {
         let mut tx = pool.begin().await.map_err(store_error)?;
         // Updates nothing, but locks the row, whether it is new or not.
         let revision = sqlx::query_scalar!(
@@ -40,6 +47,7 @@ impl Tx {
             tx,
             org_id,
             revision,
+            _turn: turn,
         })
     }
 }

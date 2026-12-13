@@ -13,8 +13,8 @@ use std::{
 use crate::{ports::RecordStoreError, services::ingest::Ingest};
 
 /// Upper bounds of the latency buckets, in seconds.
-const BUCKETS: [f64; 11] = [
-    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+const BUCKETS: [f64; 13] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0,
 ];
 
 /// A Prometheus histogram of durations. Lock-free, so recording never waits.
@@ -128,7 +128,7 @@ mod tests {
         let h = LatencyHistogram::default();
         h.observe(Duration::from_millis(3));
         h.observe(Duration::from_millis(300));
-        h.observe(Duration::from_secs(60));
+        h.observe(Duration::from_secs(90));
         let mut out = String::new();
         h.render(&mut out, "x", "help");
         assert!(out.contains("x_bucket{le=\"0.005\"} 1\n"), "{out}");
@@ -136,7 +136,7 @@ mod tests {
         assert!(out.contains("x_bucket{le=\"0.5\"} 2\n"), "{out}");
         assert!(out.contains("x_bucket{le=\"10\"} 2\n"), "{out}");
         assert!(out.contains("x_bucket{le=\"+Inf\"} 3\n"), "{out}");
-        assert!(out.contains("x_sum 60.303\n"), "{out}");
+        assert!(out.contains("x_sum 90.303\n"), "{out}");
         assert!(out.contains("x_count 3\n"), "{out}");
     }
 }

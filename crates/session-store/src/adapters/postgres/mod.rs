@@ -9,16 +9,22 @@ mod keywords;
 mod read;
 mod tx;
 
-use std::{str::FromStr, time::Duration};
+use std::{
+    collections::HashMap,
+    str::FromStr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use secrecy::{ExposeSecret, SecretString};
 use sqlx::{
     ConnectOptions, PgPool, Postgres, Transaction,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
-use self::error::{migrate_error, store_error};
+use self::error::{migrate_error, store_error, timed_out};
 use crate::ports::RecordStoreError;
 
 type Result<T> = std::result::Result<T, RecordStoreError>;
@@ -26,10 +32,17 @@ type Result<T> = std::result::Result<T, RecordStoreError>;
 const MAX_CONNECTIONS: u32 = 10;
 /// How long a request waits for a connection before it gets `unavailable`.
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a batch waits for the one before it.
+const BATCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+type Turn = Arc<tokio::sync::Mutex<()>>;
 
 pub struct PostgresRecordStore {
     pool: PgPool,
     instance_id: Uuid,
+    /// Whose batch it is, by org. The lock on `org_revision` would do, but a
+    /// batch waits for it with a connection, and so could take them all.
+    turns: Mutex<HashMap<Uuid, Turn>>,
 }
 
 impl PostgresRecordStore {
@@ -40,7 +53,7 @@ impl PostgresRecordStore {
             .map_err(store_error)?
             .application_name("session-store")
             .options([
-                // A batch waits for the one before it, but not forever.
+                // Only another process can make a batch wait here.
                 ("lock_timeout", "30s"),
                 // The best plan of a lookup depends on how common its words
                 // are, so one plan for all of them would be bad.
@@ -59,12 +72,30 @@ impl PostgresRecordStore {
             .fetch_one(&pool)
             .await
             .map_err(store_error)?;
-        Ok(Self { pool, instance_id })
+        Ok(Self {
+            pool,
+            instance_id,
+            turns: Mutex::default(),
+        })
     }
 
     /// Names the stored data. Made with the database, and never changed.
     pub fn instance_id(&self) -> Uuid {
         self.instance_id
+    }
+
+    /// Waits until no other batch of the org runs. Takes no connection.
+    async fn turn(&self, org_id: Uuid) -> Result<OwnedMutexGuard<()>> {
+        let turn = self
+            .turns
+            .lock()
+            .unwrap()
+            .entry(org_id)
+            .or_default()
+            .clone();
+        tokio::time::timeout(BATCH_TIMEOUT, turn.lock_owned())
+            .await
+            .map_err(|_| timed_out())
     }
 
     /// A read-only transaction whose statements all see the same moment.

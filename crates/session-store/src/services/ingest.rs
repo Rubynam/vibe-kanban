@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 use uuid::Uuid;
@@ -377,7 +377,7 @@ impl Event {
                 name, updated_at, ..
             } => {
                 clean_text(name);
-                clean_time(updated_at);
+                clean_time("updated_at", updated_at)?;
             }
             Self::SessionUpserted {
                 name,
@@ -387,8 +387,8 @@ impl Event {
                 ..
             } => {
                 name.iter_mut().chain(executor).for_each(clean_text);
-                clean_time(created_at);
-                clean_time(updated_at);
+                clean_time("created_at", created_at)?;
+                clean_time("updated_at", updated_at)?;
             }
             Self::TurnUpserted {
                 content_hash,
@@ -400,8 +400,8 @@ impl Event {
             } => {
                 clean_text(content_hash);
                 prompt.iter_mut().chain(summary).for_each(clean_text);
-                clean_time(created_at);
-                clean_time(updated_at);
+                clean_time("created_at", created_at)?;
+                clean_time("updated_at", updated_at)?;
             }
             Self::StatusChanged(event) | Self::StatusSnapshot(event) => {
                 if i64::try_from(event.seq).is_err() {
@@ -411,7 +411,7 @@ impl Event {
                     });
                 }
                 event.active_subagent.iter_mut().for_each(clean_text);
-                clean_time(&mut event.at);
+                clean_time("at", &mut event.at)?;
             }
             Self::SessionMoved { .. }
             | Self::SessionDeleted { .. }
@@ -437,10 +437,18 @@ fn clean_text(text: &mut String) {
     text.retain(|c| c != '\0');
 }
 
-fn clean_time(time: &mut DateTime<Utc>) {
+/// Postgres has no time before 4713 BC, and no session is that old.
+fn clean_time(field: &'static str, time: &mut DateTime<Utc>) -> Result<(), EventError> {
+    if time.year() < 0 {
+        return Err(EventError::Invalid {
+            field,
+            reason: "is too long ago",
+        });
+    }
     if let Some(whole) = DateTime::from_timestamp_micros(time.timestamp_micros()) {
         *time = whole;
     }
+    Ok(())
 }
 
 /// Whether the session is absent because it was evicted.

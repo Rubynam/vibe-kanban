@@ -11,7 +11,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
     hash::{BuildHasherDefault, Hasher},
     mem::size_of,
     sync::{
@@ -139,10 +139,29 @@ impl RecordStore for InMemoryRecordStore {
         }))
     }
 
+    async fn check(&self) -> Result<()> {
+        Ok(())
+    }
+
     async fn session(&self, org_id: Uuid, session_id: Uuid) -> Result<Option<Arc<SessionView>>> {
         let data = read(&self.data);
         let org = data.orgs.get(&org_id);
         Ok(org.and_then(|o| o.session(session_id)).cloned())
+    }
+
+    async fn sessions(
+        &self,
+        org_id: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+    ) -> Result<HashMap<Uuid, Arc<SessionView>>> {
+        let data = read(&self.data);
+        let Some(org) = data.orgs.get(&org_id) else {
+            return Ok(HashMap::new());
+        };
+        let found = ids.iter().filter_map(|id| Some((*id, org.session(*id)?)));
+        let found = found.filter(|(_, s)| filter.admits(&s.record));
+        Ok(found.map(|(id, s)| (id, s.clone())).collect())
     }
 
     async fn project(&self, org_id: Uuid, project_id: Uuid) -> Result<Option<ProjectRecord>> {
@@ -201,21 +220,20 @@ impl RecordStore for InMemoryRecordStore {
         };
         found.revision = org.revision;
         // The sessions met so far; `None` for those the filter hides.
-        let mut visible: HashMap<Uuid, Option<&Arc<SessionView>>> = HashMap::new();
+        let mut visible: HashMap<Uuid, Option<SessionStatus>> = HashMap::new();
         for key in keys {
             let Some(hit) = org.index.hit(key, max_chunks, |id| {
-                let session = visible
-                    .entry(id)
-                    .or_insert_with(|| org.session(id).filter(|s| filter.admits(&s.record)));
-                session.is_some()
+                let status = visible.entry(id).or_insert_with(|| {
+                    let session = org.session(id).filter(|s| filter.admits(&s.record))?;
+                    Some(session.record.payload.status)
+                });
+                status.is_some()
             }) else {
                 continue;
             };
             for chunk in &hit.chunks {
-                if let Entry::Vacant(slot) = found.sessions.entry(chunk.session_id)
-                    && let Some(Some(session)) = visible.get(&chunk.session_id)
-                {
-                    slot.insert(Arc::clone(session));
+                if let Some(Some(status)) = visible.get(&chunk.session_id) {
+                    found.sessions.insert(chunk.session_id, *status);
                 }
             }
             found.keywords.push(hit);
@@ -223,19 +241,27 @@ impl RecordStore for InMemoryRecordStore {
         Ok(found)
     }
 
+    async fn aliases(&self, org_id: Uuid, key: &str) -> Result<Vec<String>> {
+        let data = read(&self.data);
+        let org = data.orgs.get(&org_id);
+        let keyword = org.and_then(|o| o.index.keywords.get(key));
+        let aliases = keyword.iter().flat_map(|k| &k.aliases);
+        Ok(aliases.map(|(alias, _)| alias.clone()).collect())
+    }
+
     async fn revision(&self, org_id: Uuid) -> Result<u64> {
         let data = read(&self.data);
         Ok(data.orgs.get(&org_id).map_or(0, |o| o.revision))
     }
 
-    async fn memory_bytes(&self) -> Result<u64> {
-        Ok(read(&self.data).bytes())
+    async fn memory_bytes(&self) -> Result<Option<u64>> {
+        Ok(Some(read(&self.data).bytes()))
     }
 
     async fn stats(&self) -> Result<StoreStats> {
         let data = read(&self.data);
         Ok(StoreStats {
-            memory_bytes: data.bytes(),
+            memory_bytes: Some(data.bytes()),
             sessions: data.orgs.values().map(|o| o.sessions.len() as u64).sum(),
             evicted: data.evicted,
             storage_full: self.storage_full.load(Ordering::Relaxed),
@@ -312,6 +338,10 @@ impl Tx {
 
 #[async_trait]
 impl RecordTx for Tx {
+    async fn revision(&mut self) -> Result<u64> {
+        Ok(self.live(|org| Some(org.revision)).unwrap_or_default())
+    }
+
     async fn project(&mut self, id: Uuid) -> Result<Option<ProjectRecord>> {
         Ok(match self.projects.get(&id) {
             Some(staged) => staged.clone(),
@@ -889,7 +919,6 @@ impl LexicalIndex {
         }
         (!chunks.is_empty()).then(|| KeywordHit {
             key: key.to_owned(),
-            aliases: keyword.aliases.iter().map(|(a, _)| a.clone()).collect(),
             chunks,
         })
     }

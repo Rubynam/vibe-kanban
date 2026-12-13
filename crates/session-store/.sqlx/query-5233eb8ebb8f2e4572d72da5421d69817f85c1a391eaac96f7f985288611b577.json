@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT NOT EXISTS (\n                   SELECT 1 FROM unnest($2::uuid[]) AS wanted (id)\n                   WHERE NOT EXISTS (SELECT 1 FROM project p WHERE p.org_id = $1 AND p.id = wanted.id)\n               ) AS \"all!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5233eb8ebb8f2e4572d72da5421d69817f85c1a391eaac96f7f985288611b577"
+}

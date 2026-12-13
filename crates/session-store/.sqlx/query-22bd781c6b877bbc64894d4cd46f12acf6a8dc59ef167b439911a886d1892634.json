@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE org_revision SET revision = revision + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "22bd781c6b877bbc64894d4cd46f12acf6a8dc59ef167b439911a886d1892634"
+}

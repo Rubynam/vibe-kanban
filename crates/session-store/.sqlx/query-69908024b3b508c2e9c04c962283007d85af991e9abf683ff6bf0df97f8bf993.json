@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO chunk (org_id, id, turn_id, part, text)\n             SELECT $1, c.id, $2, c.part, c.text\n             FROM unnest($3::uuid[], $4::int[], $5::text[]) AS c (id, part, text)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "Int4Array",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69908024b3b508c2e9c04c962283007d85af991e9abf683ff6bf0df97f8bf993"
+}

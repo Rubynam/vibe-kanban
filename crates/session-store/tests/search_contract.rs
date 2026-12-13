@@ -1,7 +1,11 @@
 //! The read routes over HTTP (spec 02 CAP-2 and CAP-7), on sessions that were
 //! ingested over HTTP. What `Search` finds is covered by `search_service.rs`.
+//! Runs on the store that `common` picks.
+
+mod common;
 
 use std::{
+    collections::HashMap,
     io::Write,
     sync::{Arc, Mutex},
 };
@@ -17,7 +21,6 @@ use http_body_util::BodyExt;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use session_store::{
-    adapters::in_memory::records::InMemoryRecordStore,
     auth::{Clock, provider::ProviderRegistry, sst},
     config::SessionStoreConfig,
     domain::{KeepAll, SessionStatus},
@@ -35,6 +38,8 @@ use session_store::{
 };
 use tower::ServiceExt;
 use uuid::Uuid;
+
+use self::common::Records;
 
 const ORG_A: Uuid = Uuid::from_u128(0xA);
 const ORG_B: Uuid = Uuid::from_u128(0xB);
@@ -55,8 +60,9 @@ fn at(m: u128) -> String {
 
 type StoreResult<T> = Result<T, RecordStoreError>;
 
-/// Commits a write each time a read has taken its data.
-struct WriteAfterRead(Arc<InMemoryRecordStore>);
+/// Commits a write each time a read has taken its data: `.1` after a keyword
+/// lookup, else a new project.
+struct WriteAfterRead(Arc<dyn Records>, Vec<Value>);
 
 impl WriteAfterRead {
     async fn write(&self, org: Uuid) {
@@ -64,9 +70,14 @@ impl WriteAfterRead {
             "kind": "project_upserted", "local_project_id": Uuid::new_v4(), "name": "p",
             "updated_at": at(0),
         });
-        let event: Event = serde_json::from_value(event).unwrap();
+        self.commit(org, &[event]).await;
+    }
+
+    async fn commit(&self, org: Uuid, events: &[Value]) {
+        let events = events.iter().cloned();
+        let events = events.map(|e| Ok(serde_json::from_value::<Event>(e).unwrap()));
         let ingest = Ingest::new(self.0.clone());
-        ingest.ingest(org, vec![Ok(event)], false).await.unwrap();
+        ingest.ingest(org, events.collect(), false).await.unwrap();
     }
 }
 
@@ -74,6 +85,22 @@ impl WriteAfterRead {
 impl RecordStore for WriteAfterRead {
     async fn begin(&self, org: Uuid) -> StoreResult<Box<dyn RecordTx>> {
         self.0.begin(org).await
+    }
+    async fn check(&self) -> StoreResult<()> {
+        self.0.check().await
+    }
+    async fn sessions(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+    ) -> StoreResult<HashMap<Uuid, Arc<SessionView>>> {
+        let found = self.0.sessions(org, ids, filter).await;
+        self.write(org).await;
+        found
+    }
+    async fn aliases(&self, org: Uuid, key: &str) -> StoreResult<Vec<String>> {
+        self.0.aliases(org, key).await
     }
     async fn session(&self, org: Uuid, id: Uuid) -> StoreResult<Option<Arc<SessionView>>> {
         let found = self.0.session(org, id).await;
@@ -104,13 +131,17 @@ impl RecordStore for WriteAfterRead {
         max_chunks: Option<usize>,
     ) -> StoreResult<KeywordLookup> {
         let found = self.0.lookup_keywords(org, keys, filter, max_chunks).await;
-        self.write(org).await;
+        if self.1.is_empty() {
+            self.write(org).await;
+        } else {
+            self.commit(org, &self.1).await;
+        }
         found
     }
     async fn revision(&self, org: Uuid) -> StoreResult<u64> {
         self.0.revision(org).await
     }
-    async fn memory_bytes(&self) -> StoreResult<u64> {
+    async fn memory_bytes(&self) -> StoreResult<Option<u64>> {
         self.0.memory_bytes().await
     }
     async fn stats(&self) -> StoreResult<StoreStats> {
@@ -158,13 +189,13 @@ impl Reply {
 }
 
 impl Server {
-    fn new() -> Self {
-        let records = Arc::new(InMemoryRecordStore::default());
+    async fn new() -> Self {
+        let records = common::records().await;
         Self::reading(records.clone(), records)
     }
 
     /// Searches `reads`, which must be a view of `records`.
-    fn reading(records: Arc<InMemoryRecordStore>, reads: Arc<dyn RecordStore>) -> Self {
+    fn reading(records: Arc<dyn Records>, reads: Arc<dyn RecordStore>) -> Self {
         let secrets: [String; 5] =
             std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
         let token = |i: usize, org: Uuid, kind: &str| {
@@ -341,7 +372,7 @@ fn path(n: u128) -> String {
 
 #[tokio::test]
 async fn ingested_sessions_are_read_back() {
-    let server = Server::new();
+    let server = Server::new().await;
     let web = server.project(ORG_A, 1).await;
     let summary = format!("Đã sửa. {}", "x".repeat(500));
     server
@@ -394,7 +425,7 @@ async fn ingested_sessions_are_read_back() {
 
 #[tokio::test]
 async fn cursors_continue_the_same_call() {
-    let server = Server::new();
+    let server = Server::new().await;
     for n in 1..=5 {
         server.add(n, None, "walrus", "").await;
     }
@@ -447,7 +478,7 @@ async fn cursors_continue_the_same_call() {
 
 #[tokio::test]
 async fn bad_arguments_name_their_field() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.add(1, None, "walrus", "").await;
     for (args, field) in [
         (json!({}), "query"),
@@ -501,7 +532,7 @@ async fn bad_arguments_name_their_field() {
 
 #[tokio::test]
 async fn ten_results_without_a_limit() {
-    let server = Server::new();
+    let server = Server::new().await;
     for n in 1..=12 {
         server.add(n, None, "OAuth callback", "").await;
     }
@@ -520,7 +551,7 @@ async fn ten_results_without_a_limit() {
 
 #[tokio::test]
 async fn unreadable_sessions_all_look_the_same() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.add(1, None, "walrus", "").await;
     let event = json!([{
         "kind": "session_upserted", "session_id": id(2), "project_id": null, "name": null,
@@ -545,7 +576,7 @@ async fn unreadable_sessions_all_look_the_same() {
 
 #[tokio::test]
 async fn projects_outside_the_scope_all_look_the_same() {
-    let server = Server::new();
+    let server = Server::new().await;
     let ours = server.project(ORG_A, 1).await;
     let theirs = server.project(ORG_B, 1).await;
     server.add(1, Some(ours), "walrus", "").await;
@@ -579,7 +610,7 @@ async fn projects_outside_the_scope_all_look_the_same() {
 
 #[tokio::test]
 async fn only_readers_of_the_org_may_read() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.add(1, None, "walrus", "").await;
     let minted = server
         .post_to(
@@ -620,8 +651,11 @@ async fn only_readers_of_the_org_may_read() {
 /// V9 of story 4. A client would keep data stamped with a newer revision.
 #[tokio::test]
 async fn the_revision_is_from_before_the_read() {
-    let records = Arc::new(InMemoryRecordStore::default());
-    let server = Server::reading(records.clone(), Arc::new(WriteAfterRead(records.clone())));
+    let records = common::records().await;
+    let server = Server::reading(
+        records.clone(),
+        Arc::new(WriteAfterRead(records.clone(), Vec::new())),
+    );
     server.add(1, None, "walrus", "").await;
     let one = path(1);
     let related = format!("{one}/related");
@@ -636,11 +670,64 @@ async fn the_revision_is_from_before_the_read() {
     }
 }
 
+/// The texts are loaded after the lookup that found them.
+#[tokio::test]
+async fn a_session_that_changes_during_a_search_is_not_shown_wrongly() {
+    let long = format!("{} walrus pelican", "filler ".repeat(1500));
+    let turn = |text: &str| {
+        json!({
+            "kind": "turn_upserted", "session_id": id(1), "turn_id": id(1001),
+            "content_hash": "new", "prompt": text, "summary": null,
+            "created_at": at(1), "updated_at": at(9),
+        })
+    };
+    let moved = json!({"kind": "session_moved", "session_id": id(1), "project_id": null});
+    let deleted = json!({"kind": "session_deleted", "session_id": id(1)});
+    let running = json!({
+        "kind": "status_snapshot", "session_id": id(1), "stream_epoch": id(7), "seq": 99,
+        "status": "running", "active_subagent": null, "at": at(9),
+    });
+    let changes = [
+        ("moved", moved),
+        ("deleted", deleted),
+        ("other status", running),
+        ("shorter turn", turn("gone")),
+        ("other text", turn(&"filler ".repeat(1500))),
+    ];
+    let cases = changes
+        .iter()
+        .flat_map(|change| [(change, true), (change, false)]);
+    for ((name, change), by_search) in cases {
+        let records = common::records().await;
+        let before = Server::reading(records.clone(), records.clone());
+        let web = before.project(ORG_A, 1).await;
+        before.add(1, Some(web), &long, "").await;
+        // Two words in common make them related.
+        before.add(2, Some(web), "walrus pelican", "").await;
+        let status = before.get(&path(1)).await.ok()["session"]["status"].clone();
+        let status = status.as_str().unwrap_or("todo").to_owned();
+        let reads = Arc::new(WriteAfterRead(records.clone(), vec![change.clone()]));
+        let during = Server::reading(records.clone(), reads);
+        let search = json!({"query": "walrus", "project_id": web, "status": [status]});
+        let related = format!("{}/related?project_id={web}&status={status}", path(2));
+        let found = async |server: &Server| {
+            let reply = if by_search {
+                server.search(search.clone()).await
+            } else {
+                server.get(&related).await
+            };
+            reply.ok()["items"].to_string().contains(&id(1).to_string())
+        };
+        assert!(found(&before).await, "{name}, {by_search}");
+        assert!(!found(&during).await, "{name}, {by_search}");
+    }
+}
+
 // ----------------------------------------------------------------- mcp
 
 #[tokio::test]
 async fn rest_and_mcp_give_the_same_answers() {
-    let server = Server::new();
+    let server = Server::new().await;
     let web = server.project(ORG_A, 1).await;
     for n in 1..=4 {
         let project = (n % 2 == 0).then_some(web);
@@ -695,7 +782,7 @@ async fn rest_and_mcp_give_the_same_answers() {
 /// but no revision, since a call names no org.
 #[tokio::test]
 async fn mcp_is_mounted_with_the_shared_layers() {
-    let server = Server::new();
+    let server = Server::new().await;
     let reply = server.tool_reply("list_sessions", &json!({})).await;
     assert_eq!(reply.status, 200);
     let instance = reply.headers["x-store-instance"].to_str().unwrap();
@@ -730,7 +817,7 @@ async fn logs_hold_no_query_text_cursor_or_token() {
     // They only add to it.
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let server = Server::new();
+    let server = Server::new().await;
     for n in [1, 2] {
         server.add(n, None, "walrus-text", "walrus-summary").await;
     }

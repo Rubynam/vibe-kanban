@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO chunk_keyword\n             (org_id, project_id, chunk_id, key_id, key, aliases, count, normalizer_version)\n         SELECT m.org_id, m.project_id, m.chunk_id, m.key_id, m.key,\n             string_to_array(m.aliases, $8), m.count, $9\n         FROM unnest($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::text[], $6::text[],\n                 $7::int[])\n             AS m (org_id, project_id, chunk_id, key_id, key, aliases, count)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "TextArray",
+        "TextArray",
+        "Int4Array",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9eb4ee613c0bfec2f9333e54ca4e20d9476b1cbc2a6f0eddc594e22d2803babb"
+}

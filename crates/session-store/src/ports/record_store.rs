@@ -107,6 +107,29 @@ impl TurnRecord {
         }
     }
 
+    /// A turn as a store kept it. `chunks` and `prompt_len` are those of a turn
+    /// made by [`new`](Self::new), in `part` order.
+    pub fn from_stored(
+        id: Uuid,
+        head: TurnHead,
+        created_at: DateTime<Utc>,
+        chunks: Vec<Chunk>,
+        prompt_len: Option<usize>,
+    ) -> Self {
+        Self {
+            id,
+            head,
+            created_at,
+            chunks,
+            prompt_len,
+        }
+    }
+
+    /// Bytes of the joined chunks that are the prompt. `None` without one.
+    pub fn prompt_len(&self) -> Option<usize> {
+        self.prompt_len
+    }
+
     /// In `part` order, so `chunks()[part]` is that part.
     pub fn chunks(&self) -> &[Chunk] {
         &self.chunks
@@ -175,28 +198,27 @@ pub struct ChunkMention {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeywordHit {
     pub key: String,
-    /// Every surface form in the org, sorted. Not filtered, so never show
-    /// these to a caller.
-    pub aliases: Vec<String>,
     /// Never empty. In no particular order.
     pub chunks: Vec<ChunkMention>,
 }
 
 /// Keywords and the sessions that mention them, as of one moment: every
-/// session, turn and part named in `keywords` is in `sessions`.
+/// session named in `keywords` is in `sessions`. The texts are not here, since
+/// a common word is in far more sessions than a reader looks at; they come
+/// from [`RecordStore::sessions`], as of a later moment.
 #[derive(Clone, Default)]
 pub struct KeywordLookup {
     pub revision: u64,
     /// In the order asked for, without those that were not found.
     pub keywords: Vec<KeywordHit>,
-    pub sessions: HashMap<Uuid, Arc<SessionView>>,
+    pub sessions: HashMap<Uuid, SessionStatus>,
 }
 
 /// Totals over all orgs. Counts only, so they can be published.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StoreStats {
     /// As [`RecordStore::memory_bytes`].
-    pub memory_bytes: u64,
+    pub memory_bytes: Option<u64>,
     pub sessions: u64,
     /// Sessions evicted since the store was created, by their status then.
     pub evicted: EvictionCounts,
@@ -230,10 +252,22 @@ impl EvictionCounts {
 
 #[async_trait]
 pub trait RecordStore: Send + Sync {
-    /// Transactions do not overlap: this waits for the previous one to end.
+    /// Transactions of one org do not overlap: this waits for the previous one
+    /// to end.
     async fn begin(&self, org_id: Uuid) -> Result<Box<dyn RecordTx>>;
 
+    /// Fails if the store cannot answer now.
+    async fn check(&self) -> Result<()>;
+
     async fn session(&self, org_id: Uuid, session_id: Uuid) -> Result<Option<Arc<SessionView>>>;
+
+    /// Those of `ids` that exist and `filter` admits.
+    async fn sessions(
+        &self,
+        org_id: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+    ) -> Result<HashMap<Uuid, Arc<SessionView>>>;
 
     async fn project(&self, org_id: Uuid, project_id: Uuid) -> Result<Option<ProjectRecord>>;
 
@@ -260,12 +294,17 @@ pub trait RecordStore: Send + Sync {
         max_chunks: Option<usize>,
     ) -> Result<KeywordLookup>;
 
+    /// Every surface form of a canonical key in the org, sorted. Not filtered,
+    /// so never show these to a caller.
+    async fn aliases(&self, org_id: Uuid, key: &str) -> Result<Vec<String>>;
+
     /// The number of commits in the org since the store was created.
     async fn revision(&self, org_id: Uuid) -> Result<u64>;
 
     /// Estimated bytes held for all orgs. A store with a memory cap keeps it
-    /// at or below the cap after every commit.
-    async fn memory_bytes(&self) -> Result<u64>;
+    /// at or below the cap after every commit. `None` for a store that does
+    /// not keep the data in memory.
+    async fn memory_bytes(&self) -> Result<Option<u64>>;
 
     async fn stats(&self) -> Result<StoreStats>;
 }
@@ -280,6 +319,9 @@ pub trait RecordStore: Send + Sync {
 /// same id. A store without a cap never evicts.
 #[async_trait]
 pub trait RecordTx: Send {
+    /// The org's revision before this transaction.
+    async fn revision(&mut self) -> Result<u64>;
+
     async fn project(&mut self, id: Uuid) -> Result<Option<ProjectRecord>>;
     /// `None` asks for the `unassigned` project.
     async fn project_by_local_id(&mut self, local: Option<Uuid>) -> Result<Option<ProjectRecord>>;

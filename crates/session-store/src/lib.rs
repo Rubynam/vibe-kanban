@@ -1,4 +1,5 @@
-//! session-store, spec 02 (RAM-only) variant.
+//! session-store: keeps agent sessions in Postgres (spec 05), or in memory
+//! when no database is set.
 
 pub mod adapters;
 pub mod auth;
@@ -24,9 +25,12 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    adapters::in_memory::{
-        auth::{MemIdentityStore, StaticTokenStore},
-        records::{InMemoryRecordStore, Limits},
+    adapters::{
+        in_memory::{
+            auth::{MemIdentityStore, StaticTokenStore},
+            records::{InMemoryRecordStore, Limits},
+        },
+        postgres::PostgresRecordStore,
     },
     auth::{
         AuthService, Clock, OAuthHandoffService,
@@ -38,6 +42,7 @@ use crate::{
     config_file::{ConfigFileError, TenancyConfig},
     domain::KeepAll,
     mcp::McpConfig,
+    ports::{RecordStore, RecordStoreError},
     services::{ingest::Ingest, metrics::LatencyHistogram, search::Search},
     state::{AppState, Auth},
 };
@@ -50,6 +55,9 @@ pub enum StartupError {
     ConfigFile(#[from] ConfigFileError),
     #[error("cannot set up a sign-in provider: {0}")]
     Provider(#[from] ProviderError),
+    /// The source names no values: see `adapters::postgres`.
+    #[error("cannot use the database: {0:?}")]
+    Database(#[source] RecordStoreError),
     #[error("cannot bind {addr}: {source}")]
     Bind {
         addr: SocketAddr,
@@ -65,6 +73,7 @@ impl StartupError {
         match self {
             Self::Config(e) => e.code(),
             Self::ConfigFile(_) => "invalid_config",
+            Self::Database(_) => "database_unavailable",
             Self::Provider(_) | Self::Bind { .. } | Self::Serve(_) => "internal",
         }
     }
@@ -72,10 +81,17 @@ impl StartupError {
 
 /// `false` for events that can carry session content or secrets: below `warn`,
 /// rmcp logs whole MCP messages, with query text and snippets, and cancellation
-/// reasons; axum logs why it rejected a request, quoting its input; and the
-/// HTTP client stack logs its connections.
+/// reasons; axum logs why it rejected a request, quoting its input; the HTTP
+/// client stack logs its connections; and sqlx logs statements and notices.
 fn is_loggable(meta: &Metadata<'_>) -> bool {
-    const QUIET: [&str; 5] = ["rmcp", "axum::rejection", "hyper", "reqwest", "rustls"];
+    const QUIET: [&str; 6] = [
+        "rmcp",
+        "axum::rejection",
+        "hyper",
+        "reqwest",
+        "rustls",
+        "sqlx",
+    ];
     *meta.level() <= Level::WARN || !QUIET.iter().any(|target| meta.target().starts_with(target))
 }
 
@@ -159,6 +175,19 @@ pub fn in_memory_state_until(
         max_bytes: cfg.max_bytes,
     };
     let records = Arc::new(InMemoryRecordStore::new(limits));
+    state_over(records, cfg, tenancy, providers, clock, shutdown)
+}
+
+/// The whole application over `records`. Its `/mcp` streams end when `shutdown`
+/// is cancelled.
+pub fn state_over<R: RecordStore + SessionLocator + 'static>(
+    records: Arc<R>,
+    cfg: &SessionStoreConfig,
+    tenancy: &TenancyConfig,
+    providers: ProviderRegistry,
+    clock: Clock,
+    shutdown: CancellationToken,
+) -> AppState {
     let auth = in_memory_auth(&cfg.auth, tenancy, providers, records.clone(), clock);
     let latency = Arc::new(LatencyHistogram::default());
     let search = Search::new(records.clone(), Arc::new(KeepAll)).with_latency(latency.clone());
@@ -193,6 +222,7 @@ pub async fn run() -> Result<(), StartupError> {
         members = tenancy.members.len(),
         tokens = tenancy.tokens.len(),
         providers = ?providers.names(),
+        database = cfg.database_url.is_some(),
         max_bytes = cfg.max_bytes,
         max_sessions = ?cfg.max_sessions,
         mcp_legacy_sessions = cfg.mcp_legacy_sessions,
@@ -201,7 +231,23 @@ pub async fn run() -> Result<(), StartupError> {
     );
 
     let shutdown = CancellationToken::new();
-    let state = in_memory_state_until(&cfg, &tenancy, providers, Clock::system(), shutdown.clone());
+    let clock = Clock::system();
+    let state = match &cfg.database_url {
+        Some(url) => {
+            let records = PostgresRecordStore::connect(url).await;
+            let records = Arc::new(records.map_err(StartupError::Database)?);
+            let id = records.instance_id();
+            state_over(records, &cfg, &tenancy, providers, clock, shutdown.clone())
+                .with_store_instance(id)
+        }
+        None => {
+            tracing::warn!(
+                "{} is not set: sessions are in memory only, and a restart loses them",
+                config::VAR_DATABASE_URL
+            );
+            in_memory_state_until(&cfg, &tenancy, providers, clock, shutdown.clone())
+        }
+    };
     let store_instance_id = state.store_instance_id;
     let app = http::router(state);
 

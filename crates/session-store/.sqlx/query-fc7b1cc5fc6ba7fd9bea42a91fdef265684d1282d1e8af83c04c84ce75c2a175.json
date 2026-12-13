@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM chunk WHERE org_id = $1 AND turn_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fc7b1cc5fc6ba7fd9bea42a91fdef265684d1282d1e8af83c04c84ce75c2a175"
+}

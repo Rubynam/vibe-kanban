@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Deserializer};
 use thiserror::Error;
 use uuid::Uuid;
@@ -185,7 +185,10 @@ impl Ingest {
         let mut results = Vec::with_capacity(events.len());
         for (index, event) in events.into_iter().enumerate() {
             let result = match event {
-                Ok(event) => apply(tx.as_mut(), org_id, event, backfill).await,
+                Ok(event) => match event.clean() {
+                    Ok(event) => apply(tx.as_mut(), org_id, event, backfill).await,
+                    Err(err) => Err(err),
+                },
                 Err(err) => Err(err),
             };
             results.push(result.map_err(|source| BatchError { index, source })?);
@@ -194,10 +197,7 @@ impl Ingest {
         let revision = if changed {
             tx.commit().await?
         } else {
-            // While `tx` is open, so that it is not the revision of a later batch.
-            let revision = self.store.revision(org_id).await?;
-            drop(tx);
-            revision
+            tx.revision().await?
         };
         if backfill {
             self.backfill_seen.store(true, Ordering::Relaxed);
@@ -209,7 +209,12 @@ impl Ingest {
         self.store.revision(org_id).await
     }
 
-    pub async fn memory_bytes(&self) -> Result<u64, RecordStoreError> {
+    /// Fails if the store cannot answer now.
+    pub async fn check(&self) -> Result<(), RecordStoreError> {
+        self.store.check().await
+    }
+
+    pub async fn memory_bytes(&self) -> Result<Option<u64>, RecordStoreError> {
         self.store.memory_bytes().await
     }
 
@@ -363,6 +368,58 @@ async fn apply(
 }
 
 impl Event {
+    /// The event as every store can keep it: texts without U+0000, which
+    /// Postgres cannot hold, and times in whole microseconds. Done before
+    /// anything is compared, so that a repeated event equals the stored one.
+    fn clean(mut self) -> Result<Self, EventError> {
+        match &mut self {
+            Self::ProjectUpserted {
+                name, updated_at, ..
+            } => {
+                clean_text(name);
+                clean_time("updated_at", updated_at)?;
+            }
+            Self::SessionUpserted {
+                name,
+                executor,
+                created_at,
+                updated_at,
+                ..
+            } => {
+                name.iter_mut().chain(executor).for_each(clean_text);
+                clean_time("created_at", created_at)?;
+                clean_time("updated_at", updated_at)?;
+            }
+            Self::TurnUpserted {
+                content_hash,
+                prompt,
+                summary,
+                created_at,
+                updated_at,
+                ..
+            } => {
+                clean_text(content_hash);
+                prompt.iter_mut().chain(summary).for_each(clean_text);
+                clean_time("created_at", created_at)?;
+                clean_time("updated_at", updated_at)?;
+            }
+            Self::StatusChanged(event) | Self::StatusSnapshot(event) => {
+                if i64::try_from(event.seq).is_err() {
+                    return Err(EventError::Invalid {
+                        field: "seq",
+                        reason: "is too large",
+                    });
+                }
+                event.active_subagent.iter_mut().for_each(clean_text);
+                clean_time("at", &mut event.at)?;
+            }
+            Self::SessionMoved { .. }
+            | Self::SessionDeleted { .. }
+            | Self::ProjectDeleted { .. } => {}
+        }
+        Ok(self)
+    }
+
     /// The session the event is about, if it is about one.
     fn session_id(&self) -> Option<Uuid> {
         match self {
@@ -374,6 +431,24 @@ impl Event {
             Self::ProjectUpserted { .. } | Self::ProjectDeleted { .. } => None,
         }
     }
+}
+
+fn clean_text(text: &mut String) {
+    text.retain(|c| c != '\0');
+}
+
+/// Postgres has no time before 4713 BC, and no session is that old.
+fn clean_time(field: &'static str, time: &mut DateTime<Utc>) -> Result<(), EventError> {
+    if time.year() < 0 {
+        return Err(EventError::Invalid {
+            field,
+            reason: "is too long ago",
+        });
+    }
+    if let Some(whole) = DateTime::from_timestamp_micros(time.timestamp_micros()) {
+        *time = whole;
+    }
+    Ok(())
 }
 
 /// Whether the session is absent because it was evicted.

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.nr AS \"nr!\", v.chunks AS \"chunks!\", v.counts AS \"counts!\"\n               FROM unnest($2::uuid[]) WITH ORDINALITY AS k (key_id, nr)\n               CROSS JOIN LATERAL (\n                   SELECT array_agg(l.chunk_id) AS chunks, array_agg(l.count) AS counts\n                   FROM (\n                       SELECT m.chunk_id, m.count FROM chunk_keyword m\n                       WHERE m.org_id = $1 AND m.key_id = k.key_id\n                           AND ($3::uuid[] IS NULL OR m.project_id = ANY($3))\n                           AND (cardinality($4::uuid[]) = 0 OR m.chunk_id NOT IN (\n                               SELECT c.id FROM turn t\n                               JOIN chunk c ON c.org_id = $1 AND c.turn_id = t.id\n                               WHERE t.org_id = $1 AND t.session_id = ANY($4)\n                           ))\n                       LIMIT $5::bigint + 1\n                   ) l\n               ) v\n               WHERE cardinality(v.chunks) > 0\n                   AND ($5 IS NULL OR cardinality(v.chunks) <= $5)\n               ORDER BY k.nr",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "nr!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "chunks!",
+        "type_info": "UuidArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "counts!",
+        "type_info": "Int4Array"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "72139c7650d76d4ecd96c90100991911ebf03e4abf8a101a097297fed8a9255b"
+}

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project (org_id, id, local_id, name, updated_at)\n             VALUES ($1, $2, $3, $4, $5)\n             ON CONFLICT (org_id, id) DO UPDATE SET\n                 local_id = excluded.local_id, name = excluded.name,\n                 updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b486ad94a4a4a60e928b5243f78daac2794f85934d5a6524aa29010ccaa1fc2"
+}

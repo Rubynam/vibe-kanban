@@ -1,4 +1,7 @@
-//! Ingest over HTTP into the in-memory store (spec 02 CAP-1 and CAP-7).
+//! Ingest over HTTP into a record store (spec 02 CAP-1 and CAP-7). Runs on the
+//! store that `common` picks.
+
+mod common;
 
 use std::{
     io::Write,
@@ -18,20 +21,21 @@ use http_body_util::BodyExt;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use session_store::{
-    adapters::in_memory::records::InMemoryRecordStore,
     auth::{
         AuthContext, AuthError, AuthService, Authenticator, Clock, ProjectScope, Resource,
-        jwt::JwtService, ports::SessionLocator, provider::ProviderRegistry, sst,
+        jwt::JwtService, provider::ProviderRegistry, sst,
     },
     config::SessionStoreConfig,
     domain::{KeepAll, NORMALIZER_VERSION, SessionStatus, TransitionKind, query_keys},
     http, in_memory_auth,
-    ports::{KeywordLookup, RecordStore, SessionFilter, SessionView},
+    ports::{KeywordLookup, SessionFilter, SessionView},
     services::{ingest::Ingest, search::Search},
     state::AppState,
 };
 use tower::ServiceExt;
 use uuid::Uuid;
+
+use self::common::Records;
 
 const ORG_A: Uuid = Uuid::from_u128(0xA);
 const ORG_B: Uuid = Uuid::from_u128(0xB);
@@ -120,7 +124,7 @@ fn everything() -> SessionFilter {
 
 struct Server {
     app: Router,
-    records: Arc<InMemoryRecordStore>,
+    records: Arc<dyn Records>,
     auth: Arc<AuthService>,
     /// Mints valid user tokens for nobody.
     jwt: JwtService,
@@ -163,7 +167,7 @@ impl Reply {
 }
 
 impl Server {
-    fn new() -> Self {
+    async fn new() -> Self {
         let [local_a, local_b, personal] =
             std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
         let token = |id: u128, org: Uuid, kind: &str, secret: &str| {
@@ -186,7 +190,7 @@ impl Server {
             ("SESSION_STORE_JWT_SECRET", "A".repeat(44)),
         ];
         let cfg = SessionStoreConfig::from_vars(vars.map(|(k, v)| (k.to_owned(), v))).unwrap();
-        let records = Arc::new(InMemoryRecordStore::default());
+        let records = common::records().await;
         let auth = in_memory_auth(
             &cfg.auth,
             &serde_json::from_value(tenancy).unwrap(),
@@ -304,7 +308,7 @@ impl Server {
 
 #[tokio::test]
 async fn the_store_owns_project_ids() {
-    let server = Server::new();
+    let server = Server::new().await;
     let id = server.new_project(LP1).await;
     assert_ne!(id, LP1);
     assert_eq!(id.get_version_num(), 7);
@@ -329,7 +333,7 @@ async fn the_store_owns_project_ids() {
 
 #[tokio::test]
 async fn sessions_without_a_task_go_to_the_unassigned_project() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.apply([session(S1, None), session(S2, None)]).await;
     let first = server.view(S1).await;
     let project_id = first.record.payload.project_id;
@@ -353,7 +357,7 @@ async fn sessions_without_a_task_go_to_the_unassigned_project() {
 
 #[tokio::test]
 async fn an_upsert_updates_a_session_but_not_its_status() {
-    let server = Server::new();
+    let server = Server::new().await;
     let project = server.new_project(LP1).await;
     let mut first = with(session(S1, None), "executor", Value::Null);
     first["updated_at"] = json!(at(3));
@@ -388,7 +392,7 @@ async fn an_upsert_updates_a_session_but_not_its_status() {
 
 #[tokio::test]
 async fn status_follows_the_state_machine() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S1, None), changed(S1, 1, "pending")])
         .await;
@@ -418,7 +422,7 @@ async fn status_follows_the_state_machine() {
 
 #[tokio::test]
 async fn an_illegal_transition_is_a_conflict() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.apply([session(S1, None)]).await;
     let reply = server.send([changed(S1, 1, "running")]).await;
     reply.assert_error(409, "illegal_transition", Some(0));
@@ -438,7 +442,7 @@ async fn an_illegal_transition_is_a_conflict() {
 
 #[tokio::test]
 async fn seq_and_epoch_gate_status_events() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S1, None), changed(S1, 5, "pending")])
         .await;
@@ -470,7 +474,7 @@ async fn seq_and_epoch_gate_status_events() {
 
 #[tokio::test]
 async fn a_snapshot_sets_any_status() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S1, None), changed(S1, 1, "done")])
         .await;
@@ -496,7 +500,7 @@ async fn a_snapshot_sets_any_status() {
 
 #[tokio::test]
 async fn turns_are_idempotent_and_the_last_write_wins() {
-    let server = Server::new();
+    let server = Server::new().await;
     let first = with(turn(T1, S1, "Tìm kiếm", 5), "summary", json!("đã xong"));
     server.apply([session(S1, None), first.clone()]).await;
     let stored = server.view(S1).await.turns[&T1].clone();
@@ -509,7 +513,8 @@ async fn turns_are_idempotent_and_the_last_write_wins() {
     let reply = server.send([repeated, older]).await;
     assert_eq!(reply.outcomes(), ["ignored", "ignored"]);
     assert_eq!(reply.revision, Some(1));
-    assert!(Arc::ptr_eq(&stored, &server.view(S1).await.turns[&T1]));
+    // Not `assert_eq`: a turn has no `Debug`.
+    assert!(stored == server.view(S1).await.turns[&T1]);
     // Found with and without diacritics, right after the response.
     assert_eq!(server.turns_with("kiem").await, [T1]);
     assert_eq!(server.turns_with("kiếm").await, [T1]);
@@ -532,7 +537,7 @@ async fn turns_are_idempotent_and_the_last_write_wins() {
 
 #[tokio::test]
 async fn a_turn_may_change_twice_in_one_batch() {
-    let server = Server::new();
+    let server = Server::new().await;
     let long = "walrus ".repeat(1000);
     server
         .apply([
@@ -558,11 +563,137 @@ async fn a_turn_may_change_twice_in_one_batch() {
     assert_eq!(found.sessions.len(), 1);
 }
 
+/// What no store may keep, so that all of them answer alike.
+#[tokio::test]
+async fn texts_lose_nul_and_times_are_in_microseconds() {
+    let server = Server::new().await;
+    let nanos = "2026-12-08T10:00:00.123456789Z";
+    let nul = with(project(LP1, "a\0b"), "updated_at", json!(nanos));
+    let p1 = server.apply([nul.clone()]).await.project_id();
+    let mut named = session(S1, Some(p1));
+    for (field, value) in [("name", "n\0n"), ("executor", "\0x"), ("updated_at", nanos)] {
+        named = with(named, field, json!(value));
+    }
+    let mut text = with(turn(T1, S1, "wal\0rus", 0), "summary", json!("\0"));
+    text = with(text, "updated_at", json!(nanos));
+    let mut running = status("status_snapshot", S1, 1, "running");
+    running["active_subagent"] = json!("s\0s");
+    running["at"] = json!(nanos);
+    server.apply([named.clone(), text.clone(), running]).await;
+
+    let micros: DateTime<Utc> = "2026-12-08T10:00:00.123456Z".parse().unwrap();
+    let stored = server.records.project(ORG_A, p1).await.unwrap().unwrap();
+    assert_eq!((stored.name.as_str(), stored.updated_at), ("ab", micros));
+    let view = server.view(S1).await;
+    let payload = &view.record.payload;
+    assert_eq!(view.record.name.as_deref(), Some("nn"));
+    assert_eq!(view.record.updated_at, micros);
+    assert_eq!(payload.executor, "x");
+    assert_eq!(payload.active_subagent.as_deref(), Some("ss"));
+    assert_eq!(payload.status_since, micros);
+    assert_eq!(view.turns[&T1].prompt().as_deref(), Some("walrus"));
+    assert_eq!(view.turns[&T1].summary(), None);
+    assert_eq!(view.turns[&T1].head.updated_at, micros);
+    assert_eq!(server.turns_with("walrus").await, [T1]);
+    // The same events again are repeats, not changes.
+    let again = server.send([nul, named, text]).await;
+    assert_eq!(again.outcomes(), ["ignored"; 3]);
+
+    let blank = with(project(LP2, "\0"), "updated_at", json!(nanos));
+    let reply = server.send([blank]).await;
+    reply.assert_error(400, "invalid_argument", Some(0));
+}
+
+#[tokio::test]
+async fn the_sequence_number_fits_every_store() {
+    let server = Server::new().await;
+    server.apply([session(S1, None)]).await;
+    let mut event = status("status_snapshot", S1, 1, "idle");
+    event["seq"] = json!(i64::MAX as u64 + 1);
+    let reply = server.send([event.clone()]).await;
+    reply.assert_error(400, "invalid_argument", Some(0));
+    assert_eq!(reply.body["error"]["field"], "seq");
+    event["seq"] = json!(i64::MAX);
+    server.apply([event]).await;
+    let position = server.view(S1).await.record.position.unwrap();
+    assert_eq!(position.seq, i64::MAX as u64);
+}
+
+#[tokio::test]
+async fn a_time_that_postgres_cannot_hold_is_refused() {
+    let server = Server::new().await;
+    for (field, event) in [
+        ("updated_at", session(S1, None)),
+        ("created_at", turn(T1, S1, "walrus", 0)),
+        ("at", status("status_snapshot", S1, 1, "idle")),
+    ] {
+        let reply = server
+            .send([with(event, field, json!("-200000-01-01T00:00:00Z"))])
+            .await;
+        reply.assert_error(400, "invalid_argument", Some(0));
+        assert_eq!(reply.body["error"]["field"], field);
+    }
+    let old = with(
+        session(S1, None),
+        "created_at",
+        json!("0000-01-01T00:00:00Z"),
+    );
+    server.apply([old]).await;
+}
+
+#[tokio::test]
+async fn a_very_long_word_is_stored_and_found() {
+    let server = Server::new().await;
+    // Random, since Postgres compresses what it can.
+    let word: String = (0..2000)
+        .map(|_| char::from(rand::random_range(b'a'..=b'z')))
+        .collect();
+    let text = format!("{word} walrus");
+    server
+        .apply([session(S1, None), turn(T1, S1, &text, 0)])
+        .await;
+    assert_eq!(server.turns_with(&word).await, [T1]);
+}
+
 // ----------------------------------------------------- moves and deletes
 
 #[tokio::test]
+async fn the_index_follows_a_moved_session() {
+    let server = Server::new().await;
+    let (p1, p2) = (server.new_project(LP1).await, server.new_project(LP2).await);
+    server
+        .apply([
+            session(S1, Some(p1)),
+            turn(T1, S1, "walrus", 0),
+            session(S2, Some(p1)),
+            turn(T2, S2, "walrus", 0),
+        ])
+        .await;
+    let seen = async |project: Uuid| {
+        let filter = SessionFilter {
+            projects: ProjectScope::Only([project].into()),
+            retention: Arc::new(KeepAll),
+        };
+        let keys = query_keys("walrus");
+        let found = server
+            .records
+            .lookup_keywords(ORG_A, &keys, &filter, Some(1));
+        let mut ids: Vec<_> = found.await.unwrap().sessions.into_keys().collect();
+        ids.sort_unstable();
+        ids
+    };
+    // One mention more than asked for.
+    assert!(seen(p1).await.is_empty() && seen(p2).await.is_empty());
+    server.apply([moved(S1, Some(p2))]).await;
+    assert_eq!((seen(p1).await, seen(p2).await), (vec![S2], vec![S1]));
+    let updated = with(session(S1, Some(p1)), "updated_at", json!(at(1)));
+    server.apply([updated, deleted(S2)]).await;
+    assert_eq!((seen(p1).await, seen(p2).await), (vec![S1], vec![]));
+}
+
+#[tokio::test]
 async fn a_deleted_session_leaves_nothing_behind() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([
             session(S1, None),
@@ -572,15 +703,15 @@ async fn a_deleted_session_leaves_nothing_behind() {
             turn(T2, S2, "walrus tim", 0),
         ])
         .await;
-    let aliases = |found: KeywordLookup| found.keywords[0].aliases.clone();
-    assert_eq!(aliases(server.lookup(ORG_A, "tim").await), ["tim", "tìm"]);
+    let aliases = async || server.records.aliases(ORG_A, "tim").await.unwrap();
+    assert_eq!(aliases().await, ["tim", "tìm"]);
 
     server.apply([deleted(S1)]).await;
     assert!(server.find(S1).await.is_none());
     // A shared keyword stays for the other session, without the alias.
     let found = server.lookup(ORG_A, "tim").await;
     assert_eq!(found.sessions.keys().collect::<Vec<_>>(), [&S2]);
-    assert_eq!(aliases(found), ["tim"]);
+    assert_eq!(aliases().await, ["tim"]);
     assert_eq!(server.turns_with("walrus").await, [T2]);
 
     let again = server
@@ -600,7 +731,7 @@ async fn a_deleted_session_leaves_nothing_behind() {
 
 #[tokio::test]
 async fn deleting_a_project_deletes_its_sessions() {
-    let server = Server::new();
+    let server = Server::new().await;
     let p1 = server.new_project(LP1).await;
     let p2 = server.new_project(LP2).await;
     server
@@ -633,7 +764,7 @@ async fn deleting_a_project_deletes_its_sessions() {
 
 #[tokio::test]
 async fn agent_tokens_follow_their_session() {
-    let server = Server::new();
+    let server = Server::new().await;
     let p1 = server.new_project(LP1).await;
     let p2 = server.new_project(LP2).await;
     let unknown = server.mint(S1).await;
@@ -667,7 +798,7 @@ async fn agent_tokens_follow_their_session() {
 
 #[tokio::test]
 async fn a_bad_event_undoes_its_whole_batch() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S1, None), turn(T1, S1, "walrus", 0)])
         .await;
@@ -706,7 +837,7 @@ async fn a_bad_event_undoes_its_whole_batch() {
 
 #[tokio::test]
 async fn malformed_events_are_rejected_without_quoting_them() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.apply([session(S1, None)]).await;
     let secret = "walrus-text";
     let bad = [
@@ -750,7 +881,7 @@ async fn malformed_events_are_rejected_without_quoting_them() {
 
 #[tokio::test]
 async fn only_the_orgs_local_server_may_write() {
-    let server = Server::new();
+    let server = Server::new().await;
     let body = json!({"events": [session(S1, None)]});
     let cross_org = server.post(ORG_B, &server.local_a, body.clone()).await;
     cross_org.assert_error(403, "forbidden_scope", None);
@@ -774,7 +905,7 @@ async fn only_the_orgs_local_server_may_write() {
 
 #[tokio::test]
 async fn orgs_do_not_share_anything() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S1, None), turn(T1, S1, "walrus", 0)])
         .await;
@@ -797,7 +928,7 @@ async fn orgs_do_not_share_anything() {
 
 #[tokio::test]
 async fn the_revision_counts_batches_that_changed_something() {
-    let server = Server::new();
+    let server = Server::new().await;
     assert_eq!(server.send([]).await.revision, Some(0));
     let batch = [session(S1, None), session(S2, None)];
     assert_eq!(server.send(batch.clone()).await.revision, Some(1));
@@ -814,7 +945,12 @@ async fn the_revision_counts_batches_that_changed_something() {
 
 #[tokio::test]
 async fn readyz_reports_the_store() {
-    let server = Server::new();
+    let server = Server::new().await;
+    if server.ready().await.get("memory_bytes").is_none() {
+        // A database has neither the figure nor the cap.
+        assert!(server.ready().await.get("max_bytes").is_none());
+        return;
+    }
     let bytes = async || server.ready().await["memory_bytes"].as_u64().unwrap();
     assert_eq!(bytes().await, 0);
     let p1 = server.new_project(LP1).await;
@@ -842,7 +978,7 @@ async fn readyz_reports_the_store() {
 
 #[tokio::test]
 async fn only_a_successful_backfill_request_is_seen() {
-    let server = Server::new();
+    let server = Server::new().await;
     server.apply([session(S1, None)]).await;
     let backfill = |events: Value| {
         let body = json!({"events": events, "backfill": true});
@@ -859,7 +995,7 @@ async fn only_a_successful_backfill_request_is_seen() {
 /// Readers on other threads must never see records and index out of step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn readers_never_see_half_a_batch() {
-    let server = Server::new();
+    let server = Server::new().await;
     server
         .apply([session(S2, None), turn(T2, S2, "walrus", 0)])
         .await;
@@ -877,26 +1013,31 @@ async fn readers_never_see_half_a_batch() {
                         .unwrap();
                     assert!(found.revision >= last);
                     last = found.revision;
-                    let mut mentioned = 0;
+                    let mut words = Vec::new();
                     for hit in &found.keywords {
                         for c in &hit.chunks {
-                            let turn = &found.sessions[&c.session_id].turns[&c.turn_id];
-                            let text = &turn.chunks()[c.part as usize].text;
-                            assert!(query_keys(text).contains(&hit.key));
-                            mentioned += usize::from(c.session_id == S1);
+                            assert!(found.sessions.contains_key(&c.session_id));
+                            if c.session_id == S1 {
+                                words.push(hit.key.as_str());
+                            }
                         }
                     }
                     // S1 has one of the two words, or does not exist.
-                    let exists = found.sessions.contains_key(&S1);
-                    assert_eq!(mentioned, usize::from(exists));
-                    let state = match found.sessions.get(&S1) {
-                        None => 0,
-                        Some(s) if s.turns[&T1].prompt().unwrap() == "walrus" => 1,
-                        Some(_) => 2,
+                    assert_eq!(!words.is_empty(), found.sessions.contains_key(&S1));
+                    let state = match words[..] {
+                        [] => 0,
+                        ["walrus"] => 1,
+                        ["penguin"] => 2,
+                        _ => panic!("{words:?}"),
                     };
                     // The batch that creates S1 makes revision 2, 5, 8, …
                     assert_eq!(state as u64, (found.revision + 2) % 3);
                     seen[state] = true;
+                    // Records and their texts are in step too.
+                    if let Some(s) = records.session(ORG_A, S1).await.unwrap() {
+                        let turn = s.turns.get(&T1).expect("made in the same batch");
+                        assert!(!turn.chunks().is_empty() && s.transitions.len() == 1);
+                    }
                     tokio::task::yield_now().await;
                 }
                 seen
@@ -926,7 +1067,7 @@ async fn readers_never_see_half_a_batch() {
 async fn concurrent_batches_all_survive() {
     const WRITERS: u128 = 8;
     const TURNS: u128 = 10;
-    let server = Arc::new(Server::new());
+    let server = Arc::new(Server::new().await);
     server.apply([session(S1, None)]).await;
     let writers: Vec<_> = (0..WRITERS)
         .map(|w| {
@@ -949,7 +1090,8 @@ async fn concurrent_batches_all_survive() {
     assert_eq!(server.turns_with("walrus").await.len(), total);
     let reply = server.apply([deleted(S1)]).await;
     assert_eq!(reply.revision, Some(total as u64 + 2));
-    assert_eq!(server.ready().await["memory_bytes"], 0);
+    let memory = server.ready().await["memory_bytes"].clone();
+    assert!(memory.is_null() || memory == 0, "{memory}");
 }
 
 // ----------------------------------------------------------------- logs
@@ -977,7 +1119,7 @@ async fn logs_hold_no_session_text_and_no_token() {
     // They only add to it.
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
-    let server = Server::new();
+    let server = Server::new().await;
     let secret = "walrus-text";
     let named = with(session(S1, None), "name", json!(secret));
     server

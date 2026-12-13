@@ -326,7 +326,7 @@ impl Server {
     }
 
     async fn bytes(&self) -> u64 {
-        self.state.ingest.memory_bytes().await.unwrap()
+        self.state.ingest.memory_bytes().await.unwrap().unwrap()
     }
 
     async fn revision(&self, org: Uuid) -> u64 {

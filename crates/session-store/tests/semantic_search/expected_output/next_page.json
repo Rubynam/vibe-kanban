@@ -1,0 +1,78 @@
+[
+  {
+    "step": "the indexer starts"
+  },
+  {
+    "step": "two sessions about sign-in"
+  },
+  {
+    "step": "the first page",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "text": "sign-in",
+          "matched_keywords": []
+        }
+      ],
+      "more": true
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 1,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 2,
+        "output.candidates": 2,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": true,
+        "output.complete": true,
+        "output.mode": "hybrid"
+      }
+    ]
+  },
+  {
+    "step": "the next page",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "text": "sign-in and an invoice",
+          "matched_keywords": []
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 1,
+        "input.offset": 1,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 2,
+        "output.candidates": 2,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": false,
+        "output.complete": true,
+        "output.mode": "hybrid"
+      }
+    ]
+  }
+]

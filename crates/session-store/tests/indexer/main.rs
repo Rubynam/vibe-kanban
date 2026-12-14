@@ -3,11 +3,11 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/scenarios.rs"]
+mod scenarios;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    io::Write,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,6 +18,7 @@ use qdrant_client::{
     Qdrant,
     qdrant::{ScrollPointsBuilder, point_id::PointIdOptions, value::Kind},
 };
+use scenarios::{Log, PATIENCE, fill_in, matches, read, scenarios, until};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use session_store::{
@@ -41,7 +42,6 @@ use uuid::Uuid;
 
 const ORG: Uuid = Uuid::from_u128(0xA);
 const OTHER_ORG: Uuid = Uuid::from_u128(0xB);
-const PATIENCE: Duration = Duration::from_secs(30);
 /// Nothing more is logged if nothing was for this long.
 const QUIET: Duration = Duration::from_millis(200);
 
@@ -55,55 +55,6 @@ const TIMING: Timing = Timing {
     refused_retry: Duration::from_secs(2),
     build_progress: Duration::from_secs(30),
 };
-
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Log {
-    /// For this thread, which is the only one a test has.
-    fn start(filter: &str) -> (Self, DefaultGuard) {
-        let log = Self::default();
-        let writer = log.clone();
-        let subscriber = session_store::log_subscriber(move || writer.clone(), filter.into());
-        (log, tracing::subscriber::set_default(subscriber))
-    }
-
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-
-    /// The lines with an `event`: its fields, and the level.
-    fn events(&self) -> Vec<Value> {
-        let text = self.text();
-        let lines = text.lines().filter_map(|line| {
-            let mut line: Value = serde_json::from_str(line).unwrap();
-            let level = line["level"].as_str().unwrap().to_lowercase();
-            let Value::Object(fields) = line["fields"].take() else {
-                return None;
-            };
-            fields.contains_key("event").then(|| {
-                let mut out = Map::new();
-                out.insert("level".into(), level.into());
-                let mut fields: Vec<_> = fields.into_iter().collect();
-                fields.retain(|(name, _)| !["message", "took_ms", "reason"].contains(&&**name));
-                out.extend(fields);
-                Value::Object(out)
-            })
-        });
-        lines.collect()
-    }
-}
 
 #[derive(Default)]
 struct FakeEmbedder {
@@ -336,37 +287,7 @@ impl World {
     }
 }
 
-async fn until<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {
-    let start = Instant::now();
-    while !done().await {
-        assert!(start.elapsed() < PATIENCE, "still waiting: {what}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 // ---- Scenarios ----
-
-fn folder(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/indexer")
-        .join(name)
-}
-
-/// The file, with each `{{name}}` replaced.
-fn read(folder_name: &str, scenario: &str) -> Vec<Value> {
-    let path = folder(folder_name).join(format!("{scenario}.json"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
-}
-
-fn fill_in(value: &Value, saved: &HashMap<String, String>) -> Value {
-    let mut text = value.to_string();
-    for (name, id) in saved {
-        text = text.replace(&format!("{{{{{name}}}}}"), id);
-    }
-    assert!(!text.contains("{{"), "unknown name: {text}");
-    serde_json::from_str(&text).unwrap()
-}
 
 /// Each part becomes exactly one chunk.
 fn expand_parts(events: &mut Value) {
@@ -383,29 +304,6 @@ fn turn(session: &str, n: u128, prompt: &str) -> Value {
     json!({"kind": "turn_upserted", "session_id": session, "turn_id": Uuid::from_u128(0x7000 + n),
         "content_hash": prompt, "prompt": prompt, "summary": null,
         "created_at": "2026-12-13T10:00:00Z", "updated_at": "2026-12-13T10:00:00Z"})
-}
-
-/// Whether `actual` is `expected`, which may have placeholders.
-fn matches(actual: &Value, expected: &Value) -> bool {
-    let is_uuid = |s: &str| Uuid::parse_str(s).is_ok();
-    match (expected.as_str(), actual) {
-        (Some("<uuid>"), Value::String(s)) => is_uuid(s),
-        (Some("<uuids>"), Value::String(s)) => s.split(',').all(is_uuid),
-        (Some("<number>"), actual) => actual.is_u64(),
-        _ => match (expected, actual) {
-            (Value::Object(expected), Value::Object(actual)) => {
-                expected.len() == actual.len()
-                    && expected
-                        .iter()
-                        .all(|(k, v)| actual.get(k).is_some_and(|a| matches(a, v)))
-            }
-            (Value::Array(expected), Value::Array(actual)) => {
-                expected.len() == actual.len()
-                    && expected.iter().zip(actual).all(|(e, a)| matches(a, e))
-            }
-            _ => expected == actual,
-        },
-    }
 }
 
 async fn perform(world: &mut World, step: &Value, saved: &mut HashMap<String, String>) {
@@ -476,8 +374,8 @@ async fn run(scenario: &str) {
         return;
     };
     let (input, output) = (
-        read("expected_input", scenario),
-        read("expected_output", scenario),
+        read("indexer", "expected_input", scenario),
+        read("indexer", "expected_output", scenario),
     );
     assert_eq!(input.len(), output.len(), "{scenario}: number of steps");
     let mut saved = HashMap::new();
@@ -539,26 +437,7 @@ async fn run(scenario: &str) {
     }
 }
 
-macro_rules! scenarios {
-    ($($name:ident),* $(,)?) => {
-        $(#[tokio::test]
-        async fn $name() {
-            run(stringify!($name)).await;
-        })*
-
-        #[test]
-        fn every_file_is_a_scenario() {
-            let expected = BTreeSet::from([$(concat!(stringify!($name), ".json").to_owned()),*]);
-            for name in ["expected_input", "expected_output"] {
-                let files = std::fs::read_dir(folder(name)).unwrap();
-                let files = files.map(|f| f.unwrap().file_name().into_string().unwrap());
-                assert_eq!(files.collect::<BTreeSet<_>>(), expected, "{name}");
-            }
-        }
-    };
-}
-
-scenarios!(
+scenarios!("indexer":
     new_turn,
     turn_shrinks,
     turn_changes_partly,

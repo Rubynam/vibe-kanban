@@ -1,0 +1,131 @@
+[
+  {
+    "step": "the indexer starts"
+  },
+  {
+    "step": "a session about sign-in"
+  },
+  {
+    "step": "Qdrant stops"
+  },
+  {
+    "step": "keywords only",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "text": "The sign-in page reloads forever after the callback",
+          "matched_keywords": [
+            "reloads"
+          ]
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "warn",
+        "event": "semantic_search_unavailable",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "output.mode": "keywords",
+        "code": "vector_index_unavailable"
+      },
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 7,
+        "input.query_keys": 1,
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 1,
+        "output.graph": 0,
+        "output.semantic": 0,
+        "output.candidates": 0,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": false,
+        "output.complete": false,
+        "output.mode": "keywords",
+        "code": "vector_index_unavailable"
+      }
+    ]
+  },
+  {
+    "step": "an outage is logged once",
+    "answer": {
+      "hits": [],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 0,
+        "output.candidates": 0,
+        "output.dropped": 0,
+        "output.hits": 0,
+        "output.more": false,
+        "output.complete": false,
+        "output.mode": "keywords",
+        "code": "vector_index_unavailable"
+      }
+    ]
+  },
+  {
+    "step": "Qdrant is back"
+  },
+  {
+    "step": "by meaning again",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "text": "The sign-in page reloads forever after the callback",
+          "matched_keywords": []
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "semantic_search_available",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "output.mode": "hybrid",
+        "output.down_ms": "<number>"
+      },
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 1,
+        "output.candidates": 1,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": false,
+        "output.complete": true,
+        "output.mode": "hybrid"
+      }
+    ]
+  }
+]

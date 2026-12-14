@@ -83,8 +83,11 @@ Authentication errors come from the existing middleware: 401 for an agent JWT, 4
 stamp_revision(request):                         # existing middleware
     revision = store.revision(org)               # 1. first
     response = run handler                       # 2. then the data is read
-    response.header["X-Store-Revision"] = revision
+    if response is complete:
+        response.header["X-Store-Revision"] = revision
 ```
+
+A search is not complete if it could not ask the vector index, or the index did not have every change of the org yet. The index gets those without a new revision, so a browser that keeps the page by its revision would never ask again. It does not keep a page without the header. The search asks whether changes wait after the revision was read and before it asks the index: a change stops waiting only when the index has it. Without index settings, every search is complete.
 
 The header may be older than the data, which only causes one extra reload. If it were newer, the browser would keep old data and believe it is current.
 

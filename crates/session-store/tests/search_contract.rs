@@ -27,12 +27,17 @@ use session_store::{
     http, in_memory_auth,
     mcp::McpConfig,
     ports::{
-        KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
-        SessionView, StoreStats,
+        ChunkLocation, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx,
+        SessionFilter, SessionView, StoreStats,
     },
     services::{
         ingest::{Event, Ingest},
+        query::{
+            GetRequest, ListPage, ListRequest, QueryError, QueryScope, RelatedPage, RelatedRequest,
+            SearchPage, SearchRequest, SessionDetail, SessionQuery,
+        },
         search::Search,
+        semantic::SemanticSettings,
     },
     state::AppState,
 };
@@ -98,6 +103,15 @@ impl RecordStore for WriteAfterRead {
         let found = self.0.sessions(org, ids, filter).await;
         self.write(org).await;
         found
+    }
+    async fn locate_chunks(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> StoreResult<Vec<ChunkLocation>> {
+        self.0.locate_chunks(org, ids, filter, status).await
     }
     async fn aliases(&self, org: Uuid, key: &str) -> StoreResult<Vec<String>> {
         self.0.aliases(org, key).await
@@ -196,6 +210,10 @@ impl Server {
 
     /// Searches `reads`, which must be a view of `records`.
     fn reading(records: Arc<dyn Records>, reads: Arc<dyn RecordStore>) -> Self {
+        Self::asking(records, Arc::new(Search::new(reads, Arc::new(KeepAll))))
+    }
+
+    fn asking(records: Arc<dyn Records>, query: Arc<dyn SessionQuery>) -> Self {
         let secrets: [String; 5] =
             std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
         let token = |i: usize, org: Uuid, kind: &str| {
@@ -230,7 +248,6 @@ impl Server {
             records.clone(),
             Clock::system(),
         );
-        let query = Arc::new(Search::new(reads, Arc::new(KeepAll)));
         let state = AppState::new(
             auth,
             Arc::new(Ingest::new(records)),
@@ -775,6 +792,77 @@ async fn rest_and_mcp_give_the_same_answers() {
         let rest = server.get(&path).await.body;
         assert!(rest.is_object());
         assert_eq!(rest, server.tool(tool, &args).await, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn rest_and_mcp_find_the_same_by_meaning() {
+    let records = common::records().await;
+    let server = Server::reading(records.clone(), records.clone());
+    let text = "The sign-in page reloads forever";
+    for n in [1, 2] {
+        server.add(n, None, text, "Done").await;
+    }
+    let mut chunks = Vec::new();
+    for n in [2, 1] {
+        let session = records.session(ORG_A, id(n)).await.unwrap().unwrap();
+        let turn = session.turns.values().next().unwrap();
+        chunks.push(turn.chunks()[0].id);
+    }
+    let (semantic, _) = common::fakes::suggest(chunks, SemanticSettings::default()).await;
+    let search = Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic));
+    let server = Server::asking(records, Arc::new(search));
+
+    let mut args = json!({"query": "vì sao đăng nhập lặp lại", "limit": 1});
+    for n in [2, 1] {
+        let rest = server.search(args.clone()).await.ok();
+        assert_eq!(ids(&rest), [id(n)]);
+        assert_eq!(rest["items"][0]["matched_keywords"], json!([]));
+        let snippet = rest["items"][0]["snippet"].as_str().unwrap();
+        assert!(snippet.starts_with(text), "{snippet}");
+        assert_eq!(rest, server.tool("search_sessions", &args).await);
+        args["cursor"] = rest["next_cursor"].clone();
+    }
+    assert_eq!(args["cursor"], Value::Null);
+}
+
+/// Answers every search with nothing.
+struct Nothing {
+    complete: bool,
+}
+
+#[async_trait]
+impl SessionQuery for Nothing {
+    async fn search(&self, _: &QueryScope, _: SearchRequest) -> Result<SearchPage, QueryError> {
+        Ok(SearchPage {
+            hits: Vec::new(),
+            next: None,
+            complete: self.complete,
+        })
+    }
+    async fn related(&self, _: &QueryScope, _: RelatedRequest) -> Result<RelatedPage, QueryError> {
+        unreachable!()
+    }
+    async fn get(&self, _: &QueryScope, _: GetRequest) -> Result<SessionDetail, QueryError> {
+        unreachable!()
+    }
+    async fn list(&self, _: &QueryScope, _: ListRequest) -> Result<ListPage, QueryError> {
+        unreachable!()
+    }
+}
+
+/// A client keeps a page until it sees a higher revision, and the index can get
+/// more without one.
+#[tokio::test]
+async fn only_a_complete_search_has_a_revision() {
+    for complete in [true, false] {
+        let query = Arc::new(Nothing { complete });
+        let server = Server::asking(common::records().await, query);
+        let reply = server.search(json!({"query": "walrus"})).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.headers.contains_key("x-store-revision"), complete);
+        assert!(reply.headers.contains_key("x-store-instance"));
+        assert_eq!(reply.body, json!({"items": [], "next_cursor": null}));
     }
 }
 

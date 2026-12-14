@@ -90,7 +90,7 @@ async fn fails(answer: impl Fn(&Value) -> Response + Send + Sync + 'static) -> E
 #[tokio::test]
 async fn each_text_gets_its_vector() {
     let (embedder, requests) = serve(|body| Json(good(body)).into_response()).await;
-    let many: Vec<String> = (0..20).map(|n| "x".repeat(n + 1)).collect();
+    let many: Vec<String> = (0..3).map(|n| "x".repeat(n + 1)).collect();
     let vectors = embedder.embed(&many, &EmbedMode::Passage).await.unwrap();
     let want: Vec<Vec<f32>> = many.iter().map(|t| vector(t)).collect();
     assert_eq!(vectors, want);
@@ -99,7 +99,8 @@ async fn each_text_gets_its_vector() {
         let sizes = requests
             .iter()
             .map(|r| r["input"].as_array().unwrap().len());
-        assert_eq!(sizes.collect::<Vec<_>>(), [8, 8, 4]);
+        // So that a search does not wait for a batch of the indexer.
+        assert_eq!(sizes.collect::<Vec<_>>(), [1, 1, 1]);
         // llama-server would repeat a name, whatever model it serves.
         assert!(requests.iter().all(|r| r.get("model").is_none()));
     }
@@ -138,14 +139,14 @@ async fn a_wrong_answer_gives_no_vector() {
             wrong_model,
         ),
         (
-            |r| r["data"][1]["embedding"] = json!([1.0, 2.0]),
+            |r| r["data"][0]["embedding"] = json!([1.0, 2.0]),
             EmbedderError::DimMismatch {
                 expected: 1024,
                 actual: 2,
             },
         ),
         (
-            |r| r["data"][1]["embedding"][5] = json!(1e300),
+            |r| r["data"][0]["embedding"][5] = json!(1e300),
             EmbedderError::BadResponse("a vector is not finite"),
         ),
         (
@@ -153,7 +154,7 @@ async fn a_wrong_answer_gives_no_vector() {
             EmbedderError::BadResponse("a vector is missing"),
         ),
         (
-            |r| r["data"][0]["index"] = json!(0),
+            |r| r["data"][0]["index"] = json!(1),
             EmbedderError::BadResponse("an unexpected vector"),
         ),
         (

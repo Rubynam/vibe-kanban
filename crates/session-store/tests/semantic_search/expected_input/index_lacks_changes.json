@@ -1,0 +1,118 @@
+[
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "a session about sign-in",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000711",
+        "content_hash": "The sign-in page reloads forever after the callback",
+        "prompt": "The sign-in page reloads forever after the callback",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "the index has everything",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    }
+  },
+  {
+    "step": "the indexer stops",
+    "stop": "indexer"
+  },
+  {
+    "step": "a session in another org",
+    "org": "other",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000053",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000053",
+        "turn_id": "00000000-0000-4000-8000-000000000731",
+        "content_hash": "The sign-in page reloads forever after the callback",
+        "prompt": "The sign-in page reloads forever after the callback",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "that is nothing to this org",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    }
+  },
+  {
+    "step": "but to the other one",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    },
+    "org": "other"
+  },
+  {
+    "step": "one more session here",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000052",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000052",
+        "turn_id": "00000000-0000-4000-8000-000000000721",
+        "content_hash": "sign-in and an invoice",
+        "prompt": "sign-in and an invoice",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "it is missing",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    }
+  },
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "the index has caught up",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    }
+  }
+]

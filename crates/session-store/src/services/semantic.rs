@@ -1,0 +1,204 @@
+//! [`SemanticSearch`]: which chunks are about the same thing as a query, from
+//! the embedder and the vector index.
+//!
+//! It only suggests. The index can be behind the record store, so the caller
+//! looks every chunk up there. Whatever goes wrong here is a code and no error:
+//! search goes on with keywords.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use uuid::Uuid;
+
+use super::index_status::{IndexState, IndexStatus};
+use crate::{
+    auth::ProjectScope,
+    domain::SessionStatus,
+    ports::{
+        EmbedMode, Embedder, EmbedderError, VectorHit, VectorIndex, VectorIndexError, VectorQuery,
+    },
+};
+
+/// One long session can have many similar chunks, and the record store may not
+/// admit some.
+const CHUNKS_PER_SESSION: u64 = 10;
+
+/// Measured with the one supported model; another one needs other values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SemanticSettings {
+    /// Of a rank in this list, where one in the keyword list has 1.
+    pub weight: f64,
+    /// Cosine similarity of query and chunk.
+    pub min_score: f64,
+    /// Sessions found by meaning, at most.
+    pub max_sessions: usize,
+    /// For the embedder and the index together.
+    pub deadline: Duration,
+}
+
+impl Default for SemanticSettings {
+    fn default() -> Self {
+        Self {
+            weight: 1.0,
+            min_score: 0.5,
+            max_sessions: 10,
+            deadline: Duration::from_millis(500),
+        }
+    }
+}
+
+/// Why a search used keywords only.
+pub type Fallback = &'static str;
+
+pub const OFF: Fallback = "off";
+const BUILDING: Fallback = "building";
+const INDEX_UNAVAILABLE: Fallback = "vector_index_unavailable";
+const INDEX_FAILED: Fallback = "vector_index_failed";
+const COLLECTION_MISSING: Fallback = "collection_missing";
+const EMBEDDER_UNAVAILABLE: Fallback = "embedder_unavailable";
+const EMBEDDER_UNSUPPORTED: Fallback = "embedder_unsupported";
+const QUERY_REFUSED: Fallback = "query_refused";
+const DEADLINE: Fallback = "deadline";
+
+pub struct Similar {
+    /// Best first, as far as the index knows their project and status.
+    pub chunks: Vec<VectorHit>,
+    /// Whether the index had everything that was committed before the search.
+    pub current: bool,
+}
+
+pub struct SemanticSearch {
+    embedder: Arc<dyn Embedder>,
+    index: Arc<dyn VectorIndex>,
+    status: Arc<IndexStatus>,
+    pub settings: SemanticSettings,
+    /// Since when searches use keywords only, so that it is logged once.
+    down_since: Mutex<Option<Instant>>,
+}
+
+impl SemanticSearch {
+    pub fn new(
+        embedder: Arc<dyn Embedder>,
+        index: Arc<dyn VectorIndex>,
+        status: Arc<IndexStatus>,
+        settings: SemanticSettings,
+    ) -> Self {
+        Self {
+            embedder,
+            index,
+            status,
+            settings,
+            down_since: Mutex::default(),
+        }
+    }
+
+    /// The most similar chunks. Answers within the deadline.
+    pub async fn find(
+        &self,
+        org_id: Uuid,
+        projects: &ProjectScope,
+        statuses: Option<&[SessionStatus]>,
+        query: &str,
+    ) -> Result<Similar, Fallback> {
+        let found = match self.known_problem() {
+            Some(code) => Err(code),
+            None => {
+                let started = Instant::now();
+                let found = self.ask(org_id, projects, statuses, query);
+                let found = tokio::time::timeout(self.settings.deadline, found).await;
+                self.status.search_time.observe(started.elapsed());
+                found.unwrap_or(Err(DEADLINE))
+            }
+        };
+        self.note(org_id, found.as_ref().err().copied());
+        found
+    }
+
+    /// What the health check and the indexer found out, so that a search need
+    /// not wait for it.
+    fn known_problem(&self) -> Option<Fallback> {
+        match self.status.state() {
+            // In standby, another server fills the same index.
+            IndexState::Ready | IndexState::Standby => None,
+            IndexState::Off => Some(OFF),
+            IndexState::Building => Some(BUILDING),
+            IndexState::QdrantUnavailable => Some(INDEX_UNAVAILABLE),
+            IndexState::EmbedderUnavailable => Some(EMBEDDER_UNAVAILABLE),
+            IndexState::EmbedderUnsupported => Some(EMBEDDER_UNSUPPORTED),
+        }
+    }
+
+    async fn ask(
+        &self,
+        org_id: Uuid,
+        projects: &ProjectScope,
+        statuses: Option<&[SessionStatus]>,
+        query: &str,
+    ) -> Result<Similar, Fallback> {
+        let mode = EmbedMode::Query {
+            instruction: self.embedder.spec().query_instruction.into(),
+        };
+        let texts = [query.to_owned()];
+        // A slow record store must not cost the hits, so there is time left for
+        // the index after this.
+        let current = tokio::time::timeout(self.settings.deadline / 2, self.status.has_all(org_id));
+        let (vectors, current) = tokio::join!(self.embedder.embed(&texts, &mode), current);
+        let current = current.unwrap_or(false);
+        let vectors = vectors.map_err(|err| match err {
+            EmbedderError::Unavailable(_) => EMBEDDER_UNAVAILABLE,
+            EmbedderError::Rejected { .. } => QUERY_REFUSED,
+            EmbedderError::WrongModel { .. }
+            | EmbedderError::DimMismatch { .. }
+            | EmbedderError::BadResponse(_) => EMBEDDER_UNSUPPORTED,
+        })?;
+        let query = VectorQuery {
+            projects,
+            statuses,
+            vector: vectors.into_iter().next().ok_or(EMBEDDER_UNSUPPORTED)?,
+            limit: self.settings.max_sessions as u64 * CHUNKS_PER_SESSION,
+            min_score: Some(self.settings.min_score as f32),
+        };
+        let found = self.index.search(org_id, query).await;
+        let chunks = found.map_err(|err| match err {
+            VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
+            VectorIndexError::NotFound => COLLECTION_MISSING,
+            VectorIndexError::Other(_) => INDEX_FAILED,
+        })?;
+        Ok(Similar { chunks, current })
+    }
+
+    /// Counts the search, and logs where an outage starts and ends.
+    fn note(&self, org_id: Uuid, fallback: Option<Fallback>) {
+        self.status.count_search(fallback);
+        let mut down = self.down_since.lock().unwrap();
+        match fallback {
+            None => {
+                if let Some(since) = down.take() {
+                    tracing::info!(
+                        event = "semantic_search_available",
+                        input.org_id = %org_id,
+                        output.mode = "hybrid",
+                        output.down_ms = since.elapsed().as_millis() as u64,
+                        "search finds sessions by meaning again"
+                    );
+                }
+            }
+            // About that one query.
+            Some(QUERY_REFUSED) => {}
+            Some(code) => {
+                if down.is_none() {
+                    *down = Some(Instant::now());
+                    tracing::warn!(
+                        event = "semantic_search_unavailable",
+                        input.org_id = %org_id,
+                        output.mode = "keywords",
+                        code,
+                        "search uses keywords only until this is over"
+                    );
+                }
+            }
+        }
+    }
+}

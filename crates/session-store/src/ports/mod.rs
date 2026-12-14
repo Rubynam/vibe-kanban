@@ -10,8 +10,8 @@ pub use index_feed::{
     Backlog, Change, ChangeKind, ChunkKey, IndexChunk, IndexFeed, IndexLease, Queued,
 };
 pub use record_store::{
-    ChunkMention, EvictionCounts, KeywordHit, KeywordLookup, ProjectRecord, RecordStore,
-    RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats,
+    ChunkLocation, ChunkMention, EvictionCounts, KeywordHit, KeywordLookup, ProjectRecord,
+    RecordStore, RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats,
     StreamPosition, TurnHead, TurnRecord,
 };
 pub use vector_index::{Point, Target, VectorHit, VectorIndex, VectorIndexError, VectorQuery};

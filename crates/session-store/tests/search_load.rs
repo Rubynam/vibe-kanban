@@ -26,8 +26,8 @@ use session_store::{
     auth::ProjectScope,
     domain::{KeepAll, SessionStatus},
     ports::{
-        KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
-        SessionView, StoreStats,
+        ChunkLocation, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx,
+        SessionFilter, SessionView, StoreStats,
     },
     services::{
         ingest::{Ingest, Ingested},
@@ -76,6 +76,15 @@ impl RecordStore for Timed {
         filter: &SessionFilter,
     ) -> Result<HashMap<Uuid, Arc<SessionView>>> {
         self.inner.sessions(org, ids, filter).await
+    }
+    async fn locate_chunks(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> Result<Vec<ChunkLocation>> {
+        self.inner.locate_chunks(org, ids, filter, status).await
     }
     async fn aliases(&self, org: Uuid, key: &str) -> Result<Vec<String>> {
         self.inner.aliases(org, key).await

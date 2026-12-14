@@ -12,7 +12,10 @@ use thiserror::Error;
 use url::{Host, Url};
 
 use crate::{
-    auth::jwt::MAX_AGENT_TTL_SECS, domain::EmbedderType, mcp::DEFAULT_MAX_LEGACY_SESSIONS,
+    auth::jwt::MAX_AGENT_TTL_SECS,
+    domain::EmbedderType,
+    mcp::DEFAULT_MAX_LEGACY_SESSIONS,
+    services::{search::DEFAULT_RRF_K, semantic::SemanticSettings},
 };
 
 pub const ENV_PREFIX: &str = "SESSION_STORE_";
@@ -27,6 +30,11 @@ pub const VAR_QDRANT_HEALTH_INTERVAL: &str = "SESSION_STORE_QDRANT_HEALTH_INTERV
 pub const VAR_EMBEDDER_BASE_URL: &str = "SESSION_STORE_EMBEDDER_BASE_URL";
 pub const VAR_EMBEDDER_DEPLOYMENT: &str = "SESSION_STORE_EMBEDDER_DEPLOYMENT";
 pub const VAR_EMBEDDER_MODEL: &str = "SESSION_STORE_EMBEDDER_MODEL";
+pub const VAR_RRF_K: &str = "SESSION_STORE_SEARCH_RRF_K";
+pub const VAR_SEMANTIC_WEIGHT: &str = "SESSION_STORE_SEMANTIC_WEIGHT";
+pub const VAR_SEMANTIC_MIN_SCORE: &str = "SESSION_STORE_SEMANTIC_MIN_SCORE";
+pub const VAR_SEMANTIC_MAX_SESSIONS: &str = "SESSION_STORE_SEMANTIC_MAX_SESSIONS";
+pub const VAR_SEMANTIC_DEADLINE: &str = "SESSION_STORE_SEMANTIC_DEADLINE_MS";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
 pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
@@ -104,8 +112,9 @@ impl AuthConfig {
     }
 }
 
-/// Where the vector index and the embedder that fills it are.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Where the vector index and the embedder that fills it are, and how search
+/// uses them.
+#[derive(Debug, Clone, PartialEq)]
 pub struct IndexConfig {
     /// Qdrant's gRPC address (port 6334).
     pub qdrant_url: Url,
@@ -113,6 +122,7 @@ pub struct IndexConfig {
     pub embedder: EmbedderType,
     /// `/embeddings` is below it.
     pub embedder_base_url: Url,
+    pub semantic: SemanticSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +135,8 @@ pub struct SessionStoreConfig {
     pub database_url: Option<SecretString>,
     /// Only with a database. Without it, search is by keyword only.
     pub index: Option<IndexConfig>,
+    /// The `k` that search fuses its ranked lists with.
+    pub rrf_k: u16,
     /// The cap on the sessions kept in memory.
     pub max_bytes: u64,
     pub max_sessions: Option<u64>,
@@ -176,6 +188,8 @@ impl SessionStoreConfig {
         }
         let index = IndexConfig::from_vars(&vars, database_url.is_some())?;
 
+        let rrf_k = vars.integer(VAR_RRF_K, DEFAULT_RRF_K.into(), 1..=1000)? as u16;
+
         let max_bytes = match vars.get(VAR_MAX_BYTES) {
             None => DEFAULT_MAX_BYTES,
             Some(raw) => parse_positive(VAR_MAX_BYTES, raw)?,
@@ -202,6 +216,7 @@ impl SessionStoreConfig {
             config_path,
             database_url,
             index,
+            rrf_k,
             max_bytes,
             max_sessions,
             mcp_legacy_sessions,
@@ -215,6 +230,7 @@ impl IndexConfig {
     fn from_vars(vars: &Vars, has_database: bool) -> Result<Option<Self>, ConfigError> {
         let embedder = embedder_type(vars)?;
         let interval = vars.integer(VAR_QDRANT_HEALTH_INTERVAL, 500, 50..=60_000)?;
+        let semantic = semantic_settings(vars)?;
         let qdrant_url = vars
             .get(VAR_QDRANT_URL)
             .map(|raw| http_url(VAR_QDRANT_URL, raw))
@@ -263,8 +279,25 @@ impl IndexConfig {
             qdrant_health_interval: Duration::from_millis(interval as u64),
             embedder,
             embedder_base_url,
+            semantic,
         }))
     }
+}
+
+fn semantic_settings(vars: &Vars) -> Result<SemanticSettings, ConfigError> {
+    let default = SemanticSettings::default();
+    let max_sessions = default.max_sessions as i64;
+    let deadline = default.deadline.as_millis() as i64;
+    Ok(SemanticSettings {
+        weight: vars.decimal(VAR_SEMANTIC_WEIGHT, default.weight, 0.01..=10.0)?,
+        min_score: vars.decimal(VAR_SEMANTIC_MIN_SCORE, default.min_score, 0.0..=1.0)?,
+        max_sessions: vars.integer(VAR_SEMANTIC_MAX_SESSIONS, max_sessions, 1..=100)? as usize,
+        deadline: Duration::from_millis(vars.integer(
+            VAR_SEMANTIC_DEADLINE,
+            deadline,
+            10..=30_000,
+        )? as u64),
+    })
 }
 
 /// AD-14: anything this build does not support is fatal, with no fallback.
@@ -376,6 +409,28 @@ impl Vars {
                 var,
                 reason: format!(
                     "must be an integer from {} to {}, got {raw:?}",
+                    range.start(),
+                    range.end()
+                ),
+            })
+    }
+
+    fn decimal(
+        &self,
+        var: &'static str,
+        default: f64,
+        range: RangeInclusive<f64>,
+    ) -> Result<f64, ConfigError> {
+        let Some(raw) = self.get(var) else {
+            return Ok(default);
+        };
+        raw.parse()
+            .ok()
+            .filter(|n| range.contains(n))
+            .ok_or_else(|| ConfigError::InvalidVar {
+                var,
+                reason: format!(
+                    "must be a number from {} to {}, got {raw:?}",
                     range.start(),
                     range.end()
                 ),
@@ -693,6 +748,54 @@ mod tests {
         for bad in ["0", "49", "60001", "0.5s"] {
             let err = index_with(&[(VAR_QDRANT_HEALTH_INTERVAL, bad)]).unwrap_err();
             assert!(err.to_string().contains(VAR_QDRANT_HEALTH_INTERVAL));
+        }
+    }
+
+    #[test]
+    fn rrf_k_applies_without_an_index_and_is_bounded() {
+        let k = |extra: &[(&str, &str)]| SessionStoreConfig::from_vars(with(extra)).unwrap().rrf_k;
+        assert_eq!(k(&[]), 60);
+        assert_eq!(k(&[(VAR_RRF_K, "1")]), 1);
+        assert_eq!(k(&[(VAR_RRF_K, "1000")]), 1000);
+        for bad in ["0", "-1", "1001", "1.5", "x"] {
+            assert_eq!(invalid(&[(VAR_RRF_K, bad)]), VAR_RRF_K, "{bad}");
+        }
+    }
+
+    #[test]
+    fn semantic_settings_apply_and_are_bounded() {
+        let settings = |extra: &[(&str, &str)]| index_with(extra).unwrap().index.unwrap().semantic;
+        let default = SemanticSettings {
+            weight: 1.0,
+            min_score: 0.5,
+            max_sessions: 10,
+            deadline: Duration::from_millis(500),
+        };
+        assert_eq!(settings(&[]), default);
+        let other = settings(&[
+            (VAR_SEMANTIC_WEIGHT, "0.99"),
+            (VAR_SEMANTIC_MIN_SCORE, "0.4"),
+            (VAR_SEMANTIC_MAX_SESSIONS, "20"),
+            (VAR_SEMANTIC_DEADLINE, "1000"),
+        ]);
+        let want = SemanticSettings {
+            weight: 0.99,
+            min_score: 0.4,
+            max_sessions: 20,
+            deadline: Duration::from_secs(1),
+        };
+        assert_eq!(other, want);
+        for (var, bad) in [
+            (VAR_SEMANTIC_WEIGHT, ["0", "-1", "11", "NaN"]),
+            (VAR_SEMANTIC_MIN_SCORE, ["-0.1", "1.1", "0,5", "inf"]),
+            (VAR_SEMANTIC_MAX_SESSIONS, ["0", "101", "1.5", "x"]),
+            (VAR_SEMANTIC_DEADLINE, ["9", "30001", "1s", "-1"]),
+        ] {
+            for bad in bad {
+                let err = index_with(&[(var, bad)]).unwrap_err();
+                assert_eq!(err.code(), "invalid_config", "{var}={bad}");
+                assert!(err.to_string().contains(var), "{err}");
+            }
         }
     }
 

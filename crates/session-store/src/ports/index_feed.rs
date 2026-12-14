@@ -97,6 +97,9 @@ pub trait IndexFeed: Send + Sync {
     /// The sole right to index. `None` while another process has it.
     async fn lease(&self) -> Result<Option<Box<dyn IndexLease>>>;
     async fn backlog(&self) -> Result<Backlog>;
+    /// Whether changes of this org wait. If not, the index has everything that
+    /// was committed before the call.
+    async fn has_changes(&self, org_id: Uuid) -> Result<bool>;
 }
 
 /// Held until it is dropped. If the store loses the holder, every call fails.

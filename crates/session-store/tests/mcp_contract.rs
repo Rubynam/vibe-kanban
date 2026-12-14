@@ -307,6 +307,7 @@ impl SessionQuery for FakeQuery {
         };
         let end = offset + u16::from(req.page.limit);
         Ok(SearchPage {
+            complete: true,
             next: (usize::from(end) < hits.len() && end < SEARCH_DEPTH_CAP)
                 .then_some(Position::Offset(end)),
             hits: hits

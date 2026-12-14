@@ -23,9 +23,9 @@ use crate::{
     },
     domain::{Chunk, Payload, SessionStatus, StateTransition, TransitionKind},
     ports::{
-        ChunkMention, KeywordHit, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError,
-        RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats, StreamPosition, TurnHead,
-        TurnRecord,
+        ChunkLocation, ChunkMention, KeywordHit, KeywordLookup, ProjectRecord, RecordStore,
+        RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats,
+        StreamPosition, TurnHead, TurnRecord,
     },
 };
 
@@ -406,6 +406,54 @@ impl RecordStore for PostgresRecordStore {
             keywords,
             sessions: sessions.collect::<Result<_>>()?,
         })
+    }
+
+    async fn locate_chunks(
+        &self,
+        org_id: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> Result<Vec<ChunkLocation>> {
+        let mut snapshot = self.snapshot().await?;
+        let places = sqlx::query!(
+            "SELECT c.id, c.turn_id, c.part, t.session_id FROM chunk c
+             JOIN turn t ON t.org_id = c.org_id AND t.id = c.turn_id
+             WHERE c.org_id = $1 AND c.id = ANY($2)",
+            org_id,
+            ids,
+        )
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(store_error)?;
+        let sessions: HashSet<Uuid> = places.iter().map(|p| p.session_id).collect();
+        let rows = sqlx::query_as!(
+            SessionRow,
+            "SELECT * FROM session WHERE org_id = $1 AND id = ANY($2)",
+            org_id,
+            &Vec::from_iter(sessions),
+        )
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(store_error)?;
+        let mut admitted = HashSet::new();
+        for row in rows {
+            let session = SessionRecord::try_from(row)?;
+            let live = session.payload.status;
+            if filter.admits(&session) && status.is_none_or(|wanted| wanted.contains(&live)) {
+                admitted.insert(session.id());
+            }
+        }
+        let places = places.into_iter();
+        let places = places.filter(|p| admitted.contains(&p.session_id));
+        Ok(places
+            .map(|p| ChunkLocation {
+                chunk_id: p.id,
+                session_id: p.session_id,
+                turn_id: p.turn_id,
+                part: p.part as u32,
+            })
+            .collect())
     }
 
     async fn aliases(&self, org_id: Uuid, key: &str) -> Result<Vec<String>> {

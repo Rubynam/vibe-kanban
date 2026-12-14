@@ -1,11 +1,15 @@
 //! What the indexer is doing, for `/readyz` and `/metrics`.
 
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::{index_health::IndexHealth, metrics::LatencyHistogram};
 use crate::ports::{Backlog, IndexFeed, RecordStoreError};
@@ -50,6 +54,10 @@ pub struct IndexStatus {
     refused: AtomicU64,
     pub embed_time: LatencyHistogram,
     pub flush_time: LatencyHistogram,
+    /// How long searches by meaning take, those that failed included.
+    pub search_time: LatencyHistogram,
+    /// Searches by why they used keywords only; `None` for those that did not.
+    searches: Mutex<BTreeMap<Option<&'static str>, u64>>,
 }
 
 impl IndexStatus {
@@ -63,6 +71,8 @@ impl IndexStatus {
             refused: AtomicU64::default(),
             embed_time: LatencyHistogram::default(),
             flush_time: LatencyHistogram::default(),
+            search_time: LatencyHistogram::default(),
+            searches: Mutex::default(),
         }
     }
 
@@ -81,10 +91,28 @@ impl IndexStatus {
         self.feed.backlog().await
     }
 
+    /// Whether the index has everything of the org that was committed before the
+    /// call. Ask before the search in the index: a change stops waiting only
+    /// when the index has it.
+    pub(super) async fn has_all(&self, org_id: Uuid) -> bool {
+        // In standby, this process cannot tell whether the other one rebuilds.
+        self.state() == IndexState::Ready
+            && matches!(self.feed.has_changes(org_id).await, Ok(false))
+    }
+
     /// Chunks embedded and refused since boot.
     pub fn chunks(&self) -> (u64, u64) {
         let load = |n: &AtomicU64| n.load(Ordering::Relaxed);
         (load(&self.embedded), load(&self.refused))
+    }
+
+    /// How many searches had each outcome since boot.
+    pub fn searches(&self) -> BTreeMap<Option<&'static str>, u64> {
+        self.searches.lock().unwrap().clone()
+    }
+
+    pub(super) fn count_search(&self, fallback: Option<&'static str>) {
+        *self.searches.lock().unwrap().entry(fallback).or_default() += 1;
     }
 
     pub(super) fn set_phase(&self, phase: IndexState) {

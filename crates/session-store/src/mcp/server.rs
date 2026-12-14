@@ -101,7 +101,7 @@ impl SessionStoreMcp {
         let query = self.query.as_ref();
         let args = args.unwrap_or_default();
         Ok(match tool {
-            SEARCH => map::ok_result(&session_api::search(query, auth, args).await?),
+            SEARCH => map::ok_result(&session_api::search(query, auth, args).await?.0),
             RELATED => map::ok_result(&session_api::related(query, auth, args).await?),
             GET => map::ok_result(&session_api::get(query, auth, args).await?),
             LIST => map::ok_result(&session_api::list(query, auth, args).await?),

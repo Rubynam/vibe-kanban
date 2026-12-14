@@ -6,16 +6,24 @@ Pseudocode. Names marked *existing* are already in the crate.
 
 ```text
 DEPTH_CAP        = 100    existing SEARCH_DEPTH_CAP: no result past this rank
-RRF_K            = 60
 LEXICAL_WEIGHT   = 1
-GRAPH_WEIGHT     = 1/3
 SEED_CHUNKS      = 5      chunks whose words the graph branch follows
 GRAPH_MAX_CHUNKS = 200    a word in more visible chunks than this is too common to follow
 GRAPH_MAX_HITS   = 20     most sessions the graph branch returns
 SATURATION       = 1.2    how fast repeating a word stops helping
 ```
 
-They are starting values. AD-11 leaves the RRF values to tuning.
+They are starting values. These can be changed without a build:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SESSION_STORE_SEARCH_RRF_K` | 60 | `RRF_K` below |
+| `SESSION_STORE_SEMANTIC_WEIGHT` | 1.0 | `SEMANTIC_WEIGHT` below |
+| `SESSION_STORE_SEMANTIC_MIN_SCORE` | 0.5 | Lowest cosine similarity of a match |
+| `SESSION_STORE_SEMANTIC_MAX_SESSIONS` | 10 | Most sessions the semantic branch returns |
+| `SESSION_STORE_SEMANTIC_DEADLINE_MS` | 500 | For the embedder and Qdrant together |
+
+`.env.example` says what each does to the results.
 
 ## What a caller may see
 
@@ -101,7 +109,9 @@ search(scope, request):
     filter = SessionFilter(scope.projects, retention)
 
     keys = query_keys(request.query)                         # existing, same Normalizer as ingest
-    if keys is empty: return empty page                      # only stopwords or punctuation
+    # With no keys, lexical and graph are empty: only stopwords or punctuation.
+
+    at the same time: semantic = by_meaning(scope.org, filter, request)
 
     lexical = rank(store.lookup_keywords(org, keys, filter, no limit))
     seeds   = best chunk of each of the first SEED_CHUNKS sessions in lexical
@@ -112,29 +122,50 @@ search(scope, request):
         drop sessions with another live status from lexical and graph
     graph = first GRAPH_MAX_HITS of graph
 
-    fused = fuse(lexical, graph), first DEPTH_CAP
+    fused = fuse(lexical, graph, semantic), first DEPTH_CAP
     page  = fused[offset .. offset + limit]
     next  = offset + limit if more of fused is left, else none
     return hits(page), next
 ```
 
 ```text
-fuse(lexical, graph):
-    # No session is in both lists.
-    for (rank, session) in lexical, counting from 1:  score[session] = LEXICAL_WEIGHT / (RRF_K + rank)
-    for (rank, session) in graph,   counting from 1:  score[session] = GRAPH_WEIGHT   / (RRF_K + rank)
+fuse(lexical, graph, semantic):            # a session in several lists gets the points of each
+    for (rank, session) in lexical, counting from 1:  score[session] += LEXICAL_WEIGHT / (RRF_K + rank)
+    for (rank, session) in graph,   counting from 1:  score[session] += GRAPH_WEIGHT   / (RRF_K + rank)
+    for (rank, session) in semantic, counting from 1: score[session] += SEMANTIC_WEIGHT / (RRF_K + rank)
     sort by (score desc, session_id asc)
 ```
 
-**Direct matches come first.** The direct match at rank 100 has at least 1/160. The best graph-only session has (1/3)/61 = 1/183. So within the depth cap, a session with a query word is always above one without.
+**Direct matches come before linked ones.** With `RRF_K` = 60, the direct match at rank 100 has at least 1/160, and the best session that is only linked has (1/3)/61 = 1/183. So within the depth cap, a session with a query word is above one that only shares words with such a session. `GRAPH_WEIGHT` is 1/3, or less if a small `RRF_K` needs that to keep the order (below 49).
+
+**A match by meaning can come before a direct one,** since its list counts as much as the keywords.
 
 **Direct matches get no graph points.** The first draft gave them some. Then a weak match that shares words with others could overtake the best match, if that one shares none.
+
+## The semantic branch
+
+```text
+by_meaning(org, filter, request) -> sessions, best first:
+    within SESSION_STORE_SEMANTIC_DEADLINE_MS:
+        stop if the indexer or the health check knows of a problem
+        vector = embedder.embed(request.query, with the model's instruction)
+        chunks = index.search(org, projects, statuses, vector, min score, 10 per session)
+    places = store.locate_chunks(org, chunks, filter, statuses)   # only those it admits
+    return each session once, with its best chunk, first SESSION_STORE_SEMANTIC_MAX_SESSIONS
+```
+
+The response of a search that lacked something has no `X-Store-Revision`; see `rest-routes.md`.
+
+The index only suggests. It can be behind the store, so the store decides what is shown, and the text comes from the store.
+
+Any problem makes the list empty, and search answers from the other two. The log line `search_finished` then has `output.mode` = `keywords` and the reason in `code`: `off`, `building`, `vector_index_unavailable`, `vector_index_failed`, `collection_missing`, `embedder_unavailable`, `embedder_unsupported`, `query_refused` or `deadline`. `session_store_search_mode_total` counts them.
 
 ## Building a hit
 
 ```text
 hit(session):
-    # keys: the query's for a direct match, the shared ones for a linked session
+    # keys: the query's for a direct match, the shared ones for a linked session,
+    # none for one found only by meaning
     matched_keywords = for each key: its first written form in this session's own matching chunk
     match_offsets    = byte ranges of those keys in best_chunk.text      # new in the Normalizer module
     best_chunk_text  = best_chunk.text
@@ -155,7 +186,7 @@ related(scope, request):
     seeds = the SEED_CHUNKS newest chunks of source
     graph = follow(seeds, skip_keys = none, org, SessionFilter(scope.projects, retention))
     drop source, and sessions with another status than asked
-    return fuse([], graph), first `limit`
+    return fuse([], graph, []), first `limit`
 ```
 
 `project_id` limits the results, not the source (decided 2026-12-07).

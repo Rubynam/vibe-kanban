@@ -88,6 +88,16 @@ impl IndexFeed for PostgresRecordStore {
             oldest: Duration::from_secs_f64(row.oldest.max(0.0)),
         })
     }
+
+    async fn has_changes(&self, org_id: Uuid) -> Result<bool> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM outbox WHERE org_id = $1) AS "waits!""#,
+            org_id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(store_error)
+    }
 }
 
 /// The connection that has the lock. Every statement runs on it, so none runs

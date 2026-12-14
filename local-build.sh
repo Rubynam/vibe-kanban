@@ -42,9 +42,40 @@ fi
 echo "🔍 Detected platform: $PLATFORM"
 echo "🔧 Using target directory: $CARGO_TARGET_DIR"
 
-# Set API base URL for remote features
-export VK_SHARED_API_BASE="https://api.vibekanban.com"
-export VITE_VK_SHARED_API_BASE="https://api.vibekanban.com"
+# Prints NAME's value from .env, read as plain text so the rest of the file
+# (which may hold secrets) is never loaded.
+dotenv_value() {
+  [ -f .env ] || return 0
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*//p" .env \
+    | tail -1 | tr -d '\r' \
+    | sed -E "s/(^|[[:space:]]+)#.*\$//; s/[[:space:]]+\$//; s/^\"(.*)\"\$/\1/; s/^'(.*)'\$/\1/"
+}
+
+# Remote server address to build in: the environment, then .env (which the Rust
+# build scripts read on their own too, so the web app has to get the same value).
+# Empty counts as not set; unset it, because an empty value would be built in.
+VK_SHARED_API_BASE="${VK_SHARED_API_BASE:-$(dotenv_value VK_SHARED_API_BASE)}"
+VITE_VK_SHARED_API_BASE="${VITE_VK_SHARED_API_BASE:-$VK_SHARED_API_BASE}"
+
+if [ -n "$VK_SHARED_API_BASE" ]; then
+  export VK_SHARED_API_BASE
+  echo "🌐 Remote server: $VK_SHARED_API_BASE"
+else
+  unset VK_SHARED_API_BASE
+  echo "⚠️  VK_SHARED_API_BASE is not set: building without a remote server address."
+  echo "   Project and kanban features stay off unless it is set, either now:"
+  echo "     VK_SHARED_API_BASE=http://localhost:3100 pnpm run build:npx"
+  echo "   or in the environment when the built app starts."
+fi
+
+if [ -n "$VITE_VK_SHARED_API_BASE" ]; then
+  export VITE_VK_SHARED_API_BASE
+  if [ "$VITE_VK_SHARED_API_BASE" != "${VK_SHARED_API_BASE:-}" ]; then
+    echo "🌐 Remote server (web app default): $VITE_VK_SHARED_API_BASE"
+  fi
+else
+  unset VITE_VK_SHARED_API_BASE
+fi
 
 echo "🧹 Cleaning previous builds..."
 rm -rf npx-cli/dist

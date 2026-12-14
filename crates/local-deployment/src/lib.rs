@@ -155,7 +155,12 @@ impl Deployment for LocalDeployment {
 
         let shared_api_base = std::env::var("VK_SHARED_API_BASE")
             .ok()
-            .or_else(|| option_env!("VK_SHARED_API_BASE").map(|s| s.to_string()));
+            // An empty value at build time means no address was built in.
+            .or_else(|| {
+                option_env!("VK_SHARED_API_BASE")
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            });
 
         let remote_client = match shared_api_base.as_deref() {
             Some(url) => match RemoteClient::new(url, auth_context.clone()) {

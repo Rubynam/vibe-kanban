@@ -11,15 +11,10 @@ Create `crates/remote/.env.remote`:
 VIBEKANBAN_REMOTE_JWT_SECRET=replace_with_openssl_rand_base64_48
 ELECTRIC_ROLE_PASSWORD=replace_with_secure_password
 
-# Configure at least one auth option
+# GitHub OAuth app, the only way to sign in. Its callback URL is
+# <PUBLIC_BASE_URL>/v1/oauth/github/callback
 GITHUB_OAUTH_CLIENT_ID=
 GITHUB_OAUTH_CLIENT_SECRET=
-GOOGLE_OAUTH_CLIENT_ID=
-GOOGLE_OAUTH_CLIENT_SECRET=
-
-# Or use bootstrap local auth for self-hosting
-SELF_HOST_LOCAL_AUTH_EMAIL=
-SELF_HOST_LOCAL_AUTH_PASSWORD=
 
 # Optional
 PUBLIC_BASE_URL=http://localhost:3000
@@ -110,7 +105,6 @@ This gives you:
 Update your OAuth callback URLs accordingly:
 
 - **GitHub**: `https://localhost:3001/v1/oauth/github/callback`
-- **Google**: `https://localhost:3001/v1/oauth/google/callback`
 
 Quick check:
 

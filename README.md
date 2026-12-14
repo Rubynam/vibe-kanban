@@ -106,8 +106,13 @@ pnpm run build
 
 ### Build from source (macOS)
 
-1. Run `./local-build.sh`
+1. Run `VK_SHARED_API_BASE=http://localhost:3100 ./local-build.sh`, with the
+   address of your own remote server
 2. Test with `cd npx-cli && node bin/cli.js`
+
+The address is built in as the default. It comes from the environment, then from
+`.env`. Without one the build still works, but project and kanban features stay
+off unless `VK_SHARED_API_BASE` is set when the app starts.
 
 ### Environment Variables
 
@@ -125,7 +130,7 @@ The following environment variables can be configured at build time or runtime:
 | `MCP_PORT` | Runtime | Value of `BACKEND_PORT` | MCP server connection port |
 | `DISABLE_WORKTREE_CLEANUP` | Runtime | Not set | Disable all git worktree cleanup including orphan and expired workspace cleanup (for debugging) |
 | `VK_ALLOWED_ORIGINS` | Runtime | Not set | Comma-separated list of origins that are allowed to make backend API requests (e.g., `https://my-vibekanban-frontend.com`) |
-| `VK_SHARED_API_BASE` | Runtime | Not set | Base URL for the remote/cloud API used by the local desktop app |
+| `VK_SHARED_API_BASE` | Build-time or runtime | Not set | Base URL of the remote server used for project and kanban features. The runtime value overrides the one built in |
 
 **Build-time variables** must be set when running `pnpm run build`. **Runtime variables** are read when the application starts.
 

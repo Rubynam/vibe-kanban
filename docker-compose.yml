@@ -1,0 +1,51 @@
+# Vibe Kanban with the session-store it sends its sessions to, and the Postgres
+# and Qdrant of that store. For trying it out on one machine: the ports are on
+# 127.0.0.1 only.
+#
+# First fill in crates/session-store/.env (see the docker-compose.yml there), and
+# start the server to sign in to on port 3100 (see crates/remote/README.md):
+#   cd crates/remote && docker compose --env-file .env.remote up -d
+# Then from this folder:
+#   docker compose up -d --build --wait      # http://localhost:3000
+#   docker compose down                      # add -v to delete all data
+#
+# Coding agents run in the vibe-kanban container, and sign in there once:
+#   docker compose exec vibe-kanban claude
+name: vibe-kanban
+
+include:
+  - crates/session-store/docker-compose.yml
+
+services:
+  vibe-kanban:
+    build: .
+    restart: unless-stopped
+    # Not on session-store: changes wait in an outbox while it is down.
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:3001:3001"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      PREVIEW_PROXY_PORT: 3001
+      RUST_LOG: ${RUST_LOG:-info}
+      # The server to sign in to: crates/remote, started on its own. Browsers and
+      # this container both use the URL. `localhost` would be the container here,
+      # so this does not take VK_SHARED_API_BASE, which .env has for `pnpm run dev`.
+      VK_SHARED_API_BASE: ${VK_DOCKER_SHARED_API_BASE:-http://remote.localhost:3100}
+      SESSION_STORE_URL: http://session-store:8090
+      # The local server's token and org in session-store.example.toml.
+      SESSION_STORE_API_TOKEN: ${SESSION_STORE_API_TOKEN:-sst_dev_local_server_token}
+      SESSION_STORE_ORG_ID: ${SESSION_STORE_ORG_ID:-00000000-0000-4000-8000-000000000001}
+    extra_hosts:
+      - "remote.localhost:host-gateway"
+    volumes:
+      # The database, settings, and sign-ins of coding agents.
+      - home:/home/appuser
+      - repos:/repos
+      - worktrees:/var/tmp/vibe-kanban
+
+volumes:
+  home:
+  repos:
+  worktrees:

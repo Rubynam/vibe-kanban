@@ -1,0 +1,93 @@
+@startuml agent-runner-protocol
+' Runner protocol between the control plane and the machines that run Claude.
+' Proposal, not built yet. Message names are ours; only the stdin / stdout part
+' inside the sandbox exists today (crates/executors/src/executors/claude/protocol.rs).
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #b5b8c0
+skinparam SequenceLifeLineBorderColor #9aa0ad
+skinparam SequenceGroupBorderColor #b5b8c0
+skinparam SequenceGroupBackgroundColor #f0f0f0
+skinparam SequenceDividerBackgroundColor #e6e8ec
+skinparam SequenceDividerBorderColor #b5b8c0
+skinparam SequenceBoxBorderColor #dfe2e8
+skinparam ParticipantBorderColor #2d3142
+skinparam ParticipantBackgroundColor #ffffff
+skinparam DatabaseBorderColor #4f5d75
+skinparam DatabaseBackgroundColor #ececec
+
+title Runner protocol: how the board talks to Claude at scale (proposal)
+
+actor "People on\nthe board" as UI #e6e8ec
+participant "Control plane\n<size:10>any replica</size>" as CP #fbeae4
+database "Postgres\n<size:10>queue, events</size>" as PG
+box "Runner machine" #fafafa
+participant "Runner\n<size:10>one of N</size>" as R
+participant "claude CLI\n<size:10>in a sandbox</size>" as C
+end box
+database "Git + object\nstore" as G
+
+== 1. Connect: the runner calls out, nothing calls in ==
+R -[#bf4520]> CP : <color:#bf4520>HELLO</color>\n<size:9>runner token, version, agents, free slots</size>
+CP --> R : WELCOME\n<size:9>lease time, heartbeat interval</size>
+
+== 2. Start: queue, then claim ==
+UI -[#2e5aa8]> CP : START RUN\n<size:9>prompt, idempotency key</size>
+CP -> PG : INSERT RUN (queued)
+CP --> UI : 202 + RUN ID
+R -[#bf4520]> CP : <color:#bf4520>CLAIM</color> <size:9>(has a free slot)</size>
+CP -> PG : LEASE ONE RUN\n<size:9>SKIP LOCKED, attempt + 1</size>
+CP --> R : RUN\n<size:9>repo, branch, prompt, attempt, short-lived keys</size>
+R -> G : FETCH BRANCH + TRANSCRIPT
+R -> C : SPAWN, INITIALIZE, USER MESSAGE\n<size:9>stream-json on stdin, as today</size>
+
+== 3. Stream: numbered events, saved before shown ==
+loop each event
+  C --> R : JSON LINE
+  R -[#bf4520]> CP : <color:#bf4520>EVENT</color>\n<size:9>run id, attempt, seq</size>
+  CP -> PG : APPEND <size:9>(unique run, attempt, seq)</size>
+  CP --> R : ACK SEQ
+  CP --> UI : LIVE STREAM <size:9>(resume after last seen)</size>
+end
+R -> CP : HEARTBEAT <size:9>(extends the lease)</size>
+
+== 4. Approval: a record, not a blocked thread ==
+C --> R : CAN_USE_TOOL
+R -[#bf4520]> CP : <color:#bf4520>APPROVAL_REQUEST</color>
+CP -> PG : SAVE (pending)
+CP --> UI : ASK EVERYONE ALLOWED TO DECIDE
+UI -[#2e5aa8]> CP : ALLOW / DENY
+CP -> PG : SET IF STILL PENDING\n<size:9>first decision wins, with who and when</size>
+CP --> R : DECISION
+R -> C : CONTROL RESPONSE
+
+== 5. Failure ==
+alt connection lost, runner alive
+  R -> R : KEEP RUNNING, BUFFER EVENTS
+  R -[#bf4520]> CP : <color:#bf4520>RESUME</color> <size:9>(any replica)</size>
+  CP --> R : LAST SAVED SEQ, MISSED DECISIONS
+  R -> CP : SEND THE REST
+else runner lost, lease expired
+  CP -> PG : MARK INTERRUPTED\n<size:9>events of the old attempt are refused</size>
+  CP --> UI : CONTINUE FROM LAST CHECKPOINT?
+  note over CP, R : On yes: queued again, another runner takes it\nand starts claude with --resume
+end
+
+== 6. Finish or cancel ==
+opt someone cancels
+  UI -[#2e5aa8]> CP : CANCEL
+  CP --> R : INTERRUPT
+  R -> C : INTERRUPT
+end
+C --> R : RESULT
+R -> G : PUSH BRANCH, SAVE TRANSCRIPT\n<size:9>also after each turn: this is the checkpoint</size>
+R -[#bf4520]> CP : <color:#bf4520>FINISHED</color> <size:9>(status, commit, usage)</size>
+CP -> PG : CLOSE RUN, FREE THE LEASE
+CP --> UI : DONE
+R -> R : DELETE SANDBOX
+@enduml

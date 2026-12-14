@@ -47,6 +47,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": false,
         "output.mode": "keywords",
         "code": "deadline"
       }
@@ -76,6 +77,7 @@
         "output.dropped": 0,
         "output.hits": 0,
         "output.more": false,
+        "output.complete": false,
         "output.mode": "keywords",
         "code": "deadline"
       }
@@ -121,6 +123,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": true,
         "output.mode": "hybrid"
       }
     ]

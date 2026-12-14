@@ -9,6 +9,7 @@ use std::{
 };
 
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::{index_health::IndexHealth, metrics::LatencyHistogram};
 use crate::ports::{Backlog, IndexFeed, RecordStoreError};
@@ -88,6 +89,15 @@ impl IndexStatus {
 
     pub async fn backlog(&self) -> Result<Backlog, RecordStoreError> {
         self.feed.backlog().await
+    }
+
+    /// Whether the index has everything of the org that was committed before the
+    /// call. Ask before the search in the index: a change stops waiting only
+    /// when the index has it.
+    pub(super) async fn has_all(&self, org_id: Uuid) -> bool {
+        // In standby, this process cannot tell whether the other one rebuilds.
+        self.state() == IndexState::Ready
+            && matches!(self.feed.has_changes(org_id).await, Ok(false))
     }
 
     /// Chunks embedded and refused since boot.

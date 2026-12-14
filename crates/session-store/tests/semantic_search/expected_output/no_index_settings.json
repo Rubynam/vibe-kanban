@@ -26,6 +26,7 @@
         "output.dropped": 0,
         "output.hits": 0,
         "output.more": false,
+        "output.complete": true,
         "output.mode": "keywords",
         "code": "off"
       }
@@ -63,6 +64,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": true,
         "output.mode": "keywords",
         "code": "off"
       }

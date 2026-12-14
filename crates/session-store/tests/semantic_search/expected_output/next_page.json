@@ -35,6 +35,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": true,
+        "output.complete": true,
         "output.mode": "hybrid"
       }
     ]
@@ -69,6 +70,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": true,
         "output.mode": "hybrid"
       }
     ]

@@ -96,8 +96,13 @@ fn revision_header(revision: u64) -> (HeaderName, HeaderValue) {
     (STORE_REVISION_HEADER, revision.into())
 }
 
+/// On a response that may be different later although the revision is the same.
+#[derive(Clone)]
+struct Incomplete;
+
 /// Stamps the revision from before the handler ran, unless the handler set it.
 /// A client reloads data stamped too old, but would keep data stamped too new.
+/// It does not keep data without a stamp, so [`Incomplete`] data gets none.
 async fn stamp_revision(
     State(state): State<AppState>,
     req: Request,
@@ -108,7 +113,9 @@ async fn stamp_revision(
     };
     let (name, revision) = revision_header(state.ingest.revision(org_id).await?);
     let mut res = next.run(req).await;
-    res.headers_mut().entry(name).or_insert(revision);
+    if res.extensions().get::<Incomplete>().is_none() {
+        res.headers_mut().entry(name).or_insert(revision);
+    }
     Ok(res)
 }
 

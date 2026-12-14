@@ -33,7 +33,8 @@ pub struct Suggests {
     pub asked: Mutex<Vec<(u64, Option<f32>)>>,
 }
 
-/// Names `chunks`, best first.
+/// Names `chunks`, best first. Its indexer is in standby, so no search is
+/// complete.
 pub async fn suggest(
     chunks: impl IntoIterator<Item = Uuid>,
     settings: SemanticSettings,
@@ -65,6 +66,10 @@ impl IndexFeed for NoChanges {
 
     async fn backlog(&self) -> std::result::Result<Backlog, RecordStoreError> {
         unimplemented!()
+    }
+
+    async fn has_changes(&self, _: Uuid) -> std::result::Result<bool, RecordStoreError> {
+        Ok(false)
     }
 }
 

@@ -97,6 +97,9 @@ pub struct SearchPage {
     pub hits: Vec<SearchHit>,
     /// `None` past [`SEARCH_DEPTH_CAP`].
     pub next: Option<Position>,
+    /// Whether every part of the search was there and had all changes. If not,
+    /// the same search may find more soon, although nothing is ingested.
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone)]

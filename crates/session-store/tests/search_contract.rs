@@ -32,6 +32,10 @@ use session_store::{
     },
     services::{
         ingest::{Event, Ingest},
+        query::{
+            GetRequest, ListPage, ListRequest, QueryError, QueryScope, RelatedPage, RelatedRequest,
+            SearchPage, SearchRequest, SessionDetail, SessionQuery,
+        },
         search::Search,
         semantic::SemanticSettings,
     },
@@ -206,10 +210,10 @@ impl Server {
 
     /// Searches `reads`, which must be a view of `records`.
     fn reading(records: Arc<dyn Records>, reads: Arc<dyn RecordStore>) -> Self {
-        Self::searching(records, Search::new(reads, Arc::new(KeepAll)))
+        Self::asking(records, Arc::new(Search::new(reads, Arc::new(KeepAll))))
     }
 
-    fn searching(records: Arc<dyn Records>, search: Search) -> Self {
+    fn asking(records: Arc<dyn Records>, query: Arc<dyn SessionQuery>) -> Self {
         let secrets: [String; 5] =
             std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
         let token = |i: usize, org: Uuid, kind: &str| {
@@ -244,7 +248,6 @@ impl Server {
             records.clone(),
             Clock::system(),
         );
-        let query = Arc::new(search);
         let state = AppState::new(
             auth,
             Arc::new(Ingest::new(records)),
@@ -808,7 +811,7 @@ async fn rest_and_mcp_find_the_same_by_meaning() {
     }
     let (semantic, _) = common::fakes::suggest(chunks, SemanticSettings::default()).await;
     let search = Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic));
-    let server = Server::searching(records, search);
+    let server = Server::asking(records, Arc::new(search));
 
     let mut args = json!({"query": "vì sao đăng nhập lặp lại", "limit": 1});
     for n in [2, 1] {
@@ -821,6 +824,46 @@ async fn rest_and_mcp_find_the_same_by_meaning() {
         args["cursor"] = rest["next_cursor"].clone();
     }
     assert_eq!(args["cursor"], Value::Null);
+}
+
+/// Answers every search with nothing.
+struct Nothing {
+    complete: bool,
+}
+
+#[async_trait]
+impl SessionQuery for Nothing {
+    async fn search(&self, _: &QueryScope, _: SearchRequest) -> Result<SearchPage, QueryError> {
+        Ok(SearchPage {
+            hits: Vec::new(),
+            next: None,
+            complete: self.complete,
+        })
+    }
+    async fn related(&self, _: &QueryScope, _: RelatedRequest) -> Result<RelatedPage, QueryError> {
+        unreachable!()
+    }
+    async fn get(&self, _: &QueryScope, _: GetRequest) -> Result<SessionDetail, QueryError> {
+        unreachable!()
+    }
+    async fn list(&self, _: &QueryScope, _: ListRequest) -> Result<ListPage, QueryError> {
+        unreachable!()
+    }
+}
+
+/// A client keeps a page until it sees a higher revision, and the index can get
+/// more without one.
+#[tokio::test]
+async fn only_a_complete_search_has_a_revision() {
+    for complete in [true, false] {
+        let query = Arc::new(Nothing { complete });
+        let server = Server::asking(common::records().await, query);
+        let reply = server.search(json!({"query": "walrus"})).await;
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.headers.contains_key("x-store-revision"), complete);
+        assert!(reply.headers.contains_key("x-store-instance"));
+        assert_eq!(reply.body, json!({"items": [], "next_cursor": null}));
+    }
 }
 
 /// `/mcp` is mounted with the other routes: it carries `X-Store-Instance`,

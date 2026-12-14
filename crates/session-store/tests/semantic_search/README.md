@@ -43,4 +43,5 @@ same topics.
 
 - `answer`: `hits` and whether there are `more`, or `unavailable`.
 - `log`: all lines about search, in order, without `took_ms`.
+  `output.complete` is whether the response would have `X-Store-Revision`.
 - `<number>` stands for a number that is not fixed.

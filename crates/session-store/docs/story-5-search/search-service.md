@@ -154,6 +154,8 @@ by_meaning(org, filter, request) -> sessions, best first:
     return each session once, with its best chunk, first SESSION_STORE_SEMANTIC_MAX_SESSIONS
 ```
 
+The response of a search that lacked something has no `X-Store-Revision`; see `rest-routes.md`.
+
 The index only suggests. It can be behind the store, so the store decides what is shown, and the text comes from the store.
 
 Any problem makes the list empty, and search answers from the other two. The log line `search_finished` then has `output.mode` = `keywords` and the reason in `code`: `off`, `building`, `vector_index_unavailable`, `vector_index_failed`, `collection_missing`, `embedder_unavailable`, `embedder_unsupported`, `query_refused` or `deadline`. `session_store_search_mode_total` counts them.

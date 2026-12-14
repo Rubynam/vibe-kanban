@@ -373,6 +373,7 @@ scenarios!("semantic_search":
     next_page,
     no_index_settings,
     index_is_built,
+    index_lacks_changes,
     qdrant_away,
     collection_deleted,
     embedder_away,

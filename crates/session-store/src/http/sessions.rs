@@ -2,7 +2,7 @@
 //! `session_api` functions do the work; `/mcp` calls the same ones.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, RawQuery, State, rejection::PathRejection},
     http::{HeaderValue, header},
     routing::{get, post},
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use crate::{
     auth::extract::{Authed, SessionsRead},
     error::ApiError,
-    http::{json::ApiJson, org_routes},
+    http::{Incomplete, json::ApiJson, org_routes},
     ports::RecordStoreError,
     services::query::QueryError,
     session_api::{
@@ -46,9 +46,9 @@ async fn search(
     State(state): State<AppState>,
     Authed(ctx, _): Authed<SessionsRead>,
     ApiJson(args): ApiJson<Args>,
-) -> Reply<SearchSessionsOutput> {
-    let found = session_api::search(state.query.as_ref(), &ctx, args).await?;
-    Ok(Json(found))
+) -> Result<(Option<Extension<Incomplete>>, Json<SearchSessionsOutput>), ApiError> {
+    let (found, complete) = session_api::search(state.query.as_ref(), &ctx, args).await?;
+    Ok(((!complete).then_some(Extension(Incomplete)), Json(found)))
 }
 
 async fn list(

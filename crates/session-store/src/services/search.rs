@@ -225,7 +225,11 @@ impl Search {
         req: &SearchRequest,
     ) -> Result<Meaning> {
         let Some(semantic) = &self.semantic else {
-            return Ok(Meaning::fallback(semantic::OFF));
+            // Nothing is missing that could come later.
+            return Ok(Meaning {
+                complete: true,
+                ..Meaning::fallback(semantic::OFF)
+            });
         };
         let status = req.status.as_deref();
         let found = semantic.find(org_id, &filter.projects, status, &req.query);
@@ -233,8 +237,13 @@ impl Search {
             Ok(found) => found,
             Err(code) => return Ok(Meaning::fallback(code)),
         };
+        let complete = found.current;
+        let found = found.chunks;
         if found.is_empty() {
-            return Ok(Meaning::default());
+            return Ok(Meaning {
+                complete,
+                ..Meaning::default()
+            });
         }
         let ids: Vec<Uuid> = found.iter().map(|hit| hit.chunk_id).collect();
         let places = self.store.locate_chunks(org_id, &ids, filter, status);
@@ -259,6 +268,7 @@ impl Search {
             candidates: found.len(),
             dropped: found.len() - places.len(),
             fallback: None,
+            complete,
         })
     }
 
@@ -301,6 +311,7 @@ impl Search {
             page: SearchPage {
                 hits: hits(page, &[&lexical, &graph], &meaning.sessions, &views),
                 next: (end < fused.len()).then_some(Position::Offset(end as u16)),
+                complete: meaning.complete,
             },
             lexical: lexical.sessions.len(),
             graph: graph.sessions.len(),
@@ -319,6 +330,8 @@ struct Meaning {
     /// How many of them the store did not admit.
     dropped: usize,
     fallback: Option<Fallback>,
+    /// See [`SearchPage::complete`].
+    complete: bool,
 }
 
 impl Meaning {
@@ -381,6 +394,7 @@ fn log(
                 output.dropped = found.meaning.dropped,
                 output.hits = found.page.hits.len(),
                 output.more = found.page.next.is_some(),
+                output.complete = found.page.complete,
                 output.mode = if fallback.is_none() { "hybrid" } else { "keywords" },
                 code = fallback,
                 took_ms,

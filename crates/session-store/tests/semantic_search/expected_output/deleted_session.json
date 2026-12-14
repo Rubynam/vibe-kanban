@@ -41,6 +41,7 @@
         "output.dropped": 1,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": false,
         "output.mode": "hybrid"
       }
     ]

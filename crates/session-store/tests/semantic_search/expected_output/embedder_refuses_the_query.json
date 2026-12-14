@@ -40,6 +40,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": false,
         "output.mode": "keywords",
         "code": "query_refused"
       }
@@ -75,6 +76,7 @@
         "output.dropped": 0,
         "output.hits": 1,
         "output.more": false,
+        "output.complete": true,
         "output.mode": "hybrid"
       }
     ]

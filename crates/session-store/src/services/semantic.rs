@@ -62,6 +62,13 @@ const EMBEDDER_UNSUPPORTED: Fallback = "embedder_unsupported";
 const QUERY_REFUSED: Fallback = "query_refused";
 const DEADLINE: Fallback = "deadline";
 
+pub struct Similar {
+    /// Best first, as far as the index knows their project and status.
+    pub chunks: Vec<VectorHit>,
+    /// Whether the index had everything that was committed before the search.
+    pub current: bool,
+}
+
 pub struct SemanticSearch {
     embedder: Arc<dyn Embedder>,
     index: Arc<dyn VectorIndex>,
@@ -87,15 +94,14 @@ impl SemanticSearch {
         }
     }
 
-    /// The most similar chunks, best first, as far as the index knows their
-    /// project and status. Answers within the deadline.
+    /// The most similar chunks. Answers within the deadline.
     pub async fn find(
         &self,
         org_id: Uuid,
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
-    ) -> Result<Vec<VectorHit>, Fallback> {
+    ) -> Result<Similar, Fallback> {
         let found = match self.known_problem() {
             Some(code) => Err(code),
             None => {
@@ -130,11 +136,16 @@ impl SemanticSearch {
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
-    ) -> Result<Vec<VectorHit>, Fallback> {
+    ) -> Result<Similar, Fallback> {
         let mode = EmbedMode::Query {
             instruction: self.embedder.spec().query_instruction.into(),
         };
-        let vectors = self.embedder.embed(&[query.to_owned()], &mode).await;
+        let texts = [query.to_owned()];
+        // A slow record store must not cost the hits, so there is time left for
+        // the index after this.
+        let current = tokio::time::timeout(self.settings.deadline / 2, self.status.has_all(org_id));
+        let (vectors, current) = tokio::join!(self.embedder.embed(&texts, &mode), current);
+        let current = current.unwrap_or(false);
         let vectors = vectors.map_err(|err| match err {
             EmbedderError::Unavailable(_) => EMBEDDER_UNAVAILABLE,
             EmbedderError::Rejected { .. } => QUERY_REFUSED,
@@ -150,11 +161,12 @@ impl SemanticSearch {
             min_score: Some(self.settings.min_score as f32),
         };
         let found = self.index.search(org_id, query).await;
-        found.map_err(|err| match err {
+        let chunks = found.map_err(|err| match err {
             VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
             VectorIndexError::NotFound => COLLECTION_MISSING,
             VectorIndexError::Other(_) => INDEX_FAILED,
-        })
+        })?;
+        Ok(Similar { chunks, current })
     }
 
     /// Counts the search, and logs where an outage starts and ends.

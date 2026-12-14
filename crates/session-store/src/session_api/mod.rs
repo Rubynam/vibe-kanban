@@ -35,11 +35,13 @@ pub const LIST: &str = "list_sessions";
 const DEFAULT_LIMIT: u8 = 10;
 const DEFAULT_TURNS_LIMIT: u8 = 5;
 
+/// Also returns [`SearchPage::complete`](crate::services::query::SearchPage),
+/// which is not part of the body.
 pub async fn search(
     query: &dyn SessionQuery,
     auth: &AuthContext,
     args: Args,
-) -> Result<SearchSessionsOutput, QueryError> {
+) -> Result<(SearchSessionsOutput, bool), QueryError> {
     let input = SearchSessionsArgs::parse(args)?;
     args::validate_query(&input.query)?;
     let limit = args::validate_limit("limit", input.limit, DEFAULT_LIMIT)?;
@@ -62,14 +64,15 @@ pub async fn search(
         .search(&auth.narrow(input.project_id)?, request)
         .await?;
     let now = Utc::now();
-    Ok(SearchSessionsOutput {
+    let output = SearchSessionsOutput {
         items: page
             .hits
             .into_iter()
             .map(|hit| body::search_hit(hit, now))
             .collect(),
         next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
-    })
+    };
+    Ok((output, page.complete))
 }
 
 pub async fn related(

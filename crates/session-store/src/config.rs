@@ -50,9 +50,6 @@ pub const VAR_AGENT_TTL: &str = "SESSION_STORE_AGENT_TOKEN_TTL_SECS";
 pub const VAR_GITHUB_CLIENT_ID: &str = "SESSION_STORE_GITHUB_CLIENT_ID";
 pub const VAR_GITHUB_CLIENT_SECRET: &str = "SESSION_STORE_GITHUB_CLIENT_SECRET";
 pub const VAR_GITHUB_CLIENT_SECRET_FILE: &str = "SESSION_STORE_GITHUB_CLIENT_SECRET_FILE";
-pub const VAR_GOOGLE_CLIENT_ID: &str = "SESSION_STORE_GOOGLE_CLIENT_ID";
-pub const VAR_GOOGLE_CLIENT_SECRET: &str = "SESSION_STORE_GOOGLE_CLIENT_SECRET";
-pub const VAR_GOOGLE_CLIENT_SECRET_FILE: &str = "SESSION_STORE_GOOGLE_CLIENT_SECRET_FILE";
 pub const VAR_WEB_UI_ORIGIN: &str = "SESSION_STORE_WEB_UI_ORIGIN";
 
 pub const MIN_JWT_SECRET_BYTES: usize = 32;
@@ -100,7 +97,6 @@ pub struct AuthConfig {
     pub refresh_token_overlap_secs: i64,
     pub agent_token_ttl_secs: i64,
     pub github: Option<ProviderCredentials>,
-    pub google: Option<ProviderCredentials>,
     /// An extra origin a login may return to.
     pub web_ui_origin: Option<Url>,
 }
@@ -517,11 +513,6 @@ impl AuthConfig {
                 VAR_GITHUB_CLIENT_ID,
                 VAR_GITHUB_CLIENT_SECRET,
                 VAR_GITHUB_CLIENT_SECRET_FILE,
-            )?,
-            google: vars.provider(
-                VAR_GOOGLE_CLIENT_ID,
-                VAR_GOOGLE_CLIENT_SECRET,
-                VAR_GOOGLE_CLIENT_SECRET_FILE,
             )?,
             web_ui_origin,
         })
@@ -986,7 +977,7 @@ mod tests {
         assert_eq!(auth.refresh_token_ttl_days, 365);
         assert_eq!(auth.refresh_token_overlap_secs, 60);
         assert_eq!(auth.agent_token_ttl_secs, 900);
-        assert!(auth.github.is_none() && auth.google.is_none() && auth.web_ui_origin.is_none());
+        assert!(auth.github.is_none() && auth.web_ui_origin.is_none());
     }
 
     #[test]
@@ -1086,14 +1077,10 @@ mod tests {
 
     #[test]
     fn provider_id_and_secret_come_together() {
-        for (id, secret) in [
-            (VAR_GITHUB_CLIENT_ID, VAR_GITHUB_CLIENT_SECRET),
-            (VAR_GOOGLE_CLIENT_ID, VAR_GOOGLE_CLIENT_SECRET),
-        ] {
-            assert_eq!(invalid(&[(id, "x")]), id);
-            assert_eq!(invalid(&[(secret, "x")]), secret);
-            assert!(SessionStoreConfig::from_vars(with(&[(id, "x"), (secret, "y")])).is_ok());
-        }
+        let (id, secret) = (VAR_GITHUB_CLIENT_ID, VAR_GITHUB_CLIENT_SECRET);
+        assert_eq!(invalid(&[(id, "x")]), id);
+        assert_eq!(invalid(&[(secret, "x")]), secret);
+        assert!(SessionStoreConfig::from_vars(with(&[(id, "x"), (secret, "y")])).is_ok());
     }
 
     #[test]

@@ -55,7 +55,7 @@ The billing crate (`vk-billing` feature) is a private dependency stripped at bui
 | `routes/electric_proxy.rs` | Auth-gated proxy forwarding shape requests to ElectricSQL |
 | `routes/mod.rs` | Router tree, SPA fallback from `/srv/static` |
 | `db/mod.rs` | Pool creation, migrations, `ensure_electric_role_password()` |
-| `auth/` | JWT, OAuth providers (GitHub/Google), session middleware |
+| `auth/` | JWT, GitHub OAuth, session middleware |
 
 ## ElectricSQL Integration
 
@@ -112,7 +112,7 @@ This generates both the Axum router and TypeScript type metadata (via `HasJsonPa
 ## Authentication & Authorisation
 
 - **JWT** (`auth/jwt.rs`): Signed with `VIBEKANBAN_REMOTE_JWT_SECRET`. All protected routes use `require_session` middleware.
-- **OAuth** (`auth/provider.rs`): GitHub and Google. At least one must be configured. Empty env vars are treated as disabled.
+- **OAuth** (`auth/provider.rs`): GitHub, the only way to sign in. The server does not start without its client id and secret.
 - **Membership**: All resource routes check organisation/project membership before DB access. Use `RequestContext` from the middleware to get user info.
 
 ## Frontend

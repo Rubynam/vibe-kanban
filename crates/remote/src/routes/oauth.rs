@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use api_types::{
     AuthMethodsResponse, HandoffInitRequest, HandoffInitResponse, HandoffRedeemRequest,
-    HandoffRedeemResponse, LocalLoginRequest, LocalLoginResponse, ProfileResponse, ProviderProfile,
+    HandoffRedeemResponse, ProfileResponse, ProviderProfile,
 };
 use axum::{
     Json, Router,
@@ -19,17 +19,13 @@ use uuid::Uuid;
 use crate::{
     AppState,
     audit::{self, AuditAction, AuditEvent},
-    auth::{
-        CallbackResult, HandoffError, LocalAuthError, RequestContext, auth_methods_response,
-        login as local_login_flow,
-    },
+    auth::{CallbackResult, HandoffError, RequestContext},
     db::{oauth::OAuthHandoffError, oauth_accounts::OAuthAccountRepository},
 };
 
 pub(super) fn public_router() -> Router<AppState> {
     Router::new()
         .route("/auth/methods", get(auth_methods))
-        .route("/auth/local/login", post(local_login))
         .route("/oauth/web/init", post(web_init))
         .route("/oauth/web/redeem", post(web_redeem))
         .route("/oauth/{provider}/start", get(authorize_start))
@@ -37,7 +33,9 @@ pub(super) fn public_router() -> Router<AppState> {
 }
 
 async fn auth_methods(State(state): State<AppState>) -> Json<AuthMethodsResponse> {
-    Json(auth_methods_response(&state))
+    Json(AuthMethodsResponse {
+        oauth_providers: state.providers().names(),
+    })
 }
 
 pub(super) fn protected_router() -> Router<AppState> {
@@ -109,14 +107,6 @@ async fn web_redeem(
         }
         Err(error) => redeem_error_response(error),
     }
-}
-
-async fn local_login(
-    State(state): State<AppState>,
-    Json(payload): Json<LocalLoginRequest>,
-) -> Result<Json<LocalLoginResponse>, LocalAuthError> {
-    let response = local_login_flow(&state, &payload).await?;
-    Ok(Json(response))
 }
 
 #[derive(Debug, Deserialize)]

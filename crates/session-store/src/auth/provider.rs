@@ -1,4 +1,4 @@
-//! GitHub and Google sign-in, ported from `crates/remote`. The provider's own
+//! GitHub sign-in, ported from `crates/remote`. The provider's own
 //! tokens are used once, to read the profile, and then dropped.
 
 use std::{collections::BTreeMap, error::Error as _, sync::Arc, time::Duration};
@@ -223,102 +223,6 @@ impl AuthorizationProvider for GitHubOAuthProvider {
             email,
             name: user.name,
             avatar_url: user.avatar_url,
-        })
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct GoogleEndpoints {
-    pub authorize: Url,
-    pub token: Url,
-    pub userinfo: Url,
-}
-
-impl Default for GoogleEndpoints {
-    fn default() -> Self {
-        Self {
-            authorize: constant("https://accounts.google.com/o/oauth2/v2/auth"),
-            token: constant("https://oauth2.googleapis.com/token"),
-            userinfo: constant("https://openidconnect.googleapis.com/v1/userinfo"),
-        }
-    }
-}
-
-pub struct GoogleOAuthProvider {
-    client: Client,
-    credentials: ProviderCredentials,
-    endpoints: GoogleEndpoints,
-}
-
-impl GoogleOAuthProvider {
-    pub fn new(
-        credentials: ProviderCredentials,
-        endpoints: GoogleEndpoints,
-    ) -> Result<Self, ProviderError> {
-        Ok(Self {
-            client: client()?,
-            credentials,
-            endpoints,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-struct GoogleUser {
-    sub: String,
-    email: Option<String>,
-    name: Option<String>,
-    picture: Option<String>,
-}
-
-#[async_trait]
-impl AuthorizationProvider for GoogleOAuthProvider {
-    fn name(&self) -> &'static str {
-        "google"
-    }
-
-    /// No `access_type=offline`: Google's refresh token would not be used.
-    fn authorize_url(&self, state: &str, redirect_uri: &str) -> Url {
-        let mut url = self.endpoints.authorize.clone();
-        url.query_pairs_mut()
-            .append_pair("client_id", &self.credentials.client_id)
-            .append_pair("redirect_uri", redirect_uri)
-            .append_pair("response_type", "code")
-            .append_pair("scope", "openid email profile")
-            .append_pair("state", state);
-        url
-    }
-
-    async fn exchange_code(
-        &self,
-        code: &str,
-        redirect_uri: &str,
-    ) -> Result<SecretString, ProviderError> {
-        let req = self.client.post(self.endpoints.token.clone()).form(&[
-            ("client_id", self.credentials.client_id.as_str()),
-            (
-                "client_secret",
-                self.credentials.client_secret.expose_secret(),
-            ),
-            ("code", code),
-            ("grant_type", "authorization_code"),
-            ("redirect_uri", redirect_uri),
-        ]);
-        Ok(send_json::<TokenResponse>(req).await?.access_token)
-    }
-
-    async fn fetch_user(&self, access_token: &SecretString) -> Result<ProviderUser, ProviderError> {
-        let req = self
-            .client
-            .get(self.endpoints.userinfo.clone())
-            .bearer_auth(access_token.expose_secret());
-        let user: GoogleUser = send_json(req).await?;
-        Ok(ProviderUser {
-            id: user.sub,
-            login: user.email.clone(),
-            email: user.email,
-            name: user.name,
-            avatar_url: user.picture,
         })
     }
 }

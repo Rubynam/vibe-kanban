@@ -55,12 +55,8 @@ const REMOTE_ONBOARDING_EVENTS = {
 } as const;
 
 type SignInCompletionMethod =
-  | 'continue_logged_in'
-  | 'skip_sign_in'
-  | 'auth_dialog'
-  | 'local_auth'
-  | 'oauth_github'
-  | 'oauth_google';
+  'continue_logged_in' | 'skip_sign_in' | 'oauth_github';
+
 function resolveTheme(theme: ThemeMode): 'light' | 'dark' {
   if (theme === ThemeMode.SYSTEM) {
     return window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -86,7 +82,6 @@ export function OnboardingSignInPage() {
   const [pendingProvider, setPendingProvider] = useState<OAuthProvider | null>(
     null
   );
-  const [isAuthDialogOpen, setIsAuthDialogOpen] = useState(false);
   const {
     data: authMethods,
     error: authMethodsError,
@@ -96,9 +91,7 @@ export function OnboardingSignInPage() {
     queryFn: (): Promise<AuthMethodsResponse> => oauthApi.authMethods(),
     staleTime: 60_000,
   });
-  const hasLocalAuth = authMethods?.local_auth_enabled ?? false;
-  const oauthProviders = authMethods?.oauth_providers ?? [];
-  const hasOAuthProviders = oauthProviders.length > 0;
+  const hasGitHub = authMethods?.oauth_providers.includes('github') ?? false;
 
   const trackRemoteOnboardingEvent = useCallback(
     (eventName: string, properties: Record<string, unknown> = {}) => {
@@ -224,27 +217,7 @@ export function OnboardingSignInPage() {
     });
 
     if (didSignIn) {
-      await finishOnboarding({
-        method: provider === 'github' ? 'oauth_github' : 'oauth_google',
-      });
-    }
-  };
-
-  const handleDialogSignIn = async () => {
-    if (saving || pendingProvider || isAuthDialogOpen) return;
-
-    setIsAuthDialogOpen(true);
-    let profile = null;
-    try {
-      profile = await OAuthDialog.show({});
-    } finally {
-      setIsAuthDialogOpen(false);
-    }
-
-    if (profile) {
-      await finishOnboarding({
-        method: 'auth_dialog',
-      });
+      await finishOnboarding({ method: 'oauth_github' });
     }
   };
 
@@ -321,36 +294,15 @@ export function OnboardingSignInPage() {
           ) : (
             <>
               <section className="flex flex-col items-center gap-2">
-                {!isAuthMethodsError && hasLocalAuth ? (
-                  <PrimaryButton
-                    value={isAuthDialogOpen ? 'Opening sign in...' : 'Sign in'}
-                    onClick={() => void handleDialogSignIn()}
-                    disabled={
-                      saving || pendingProvider !== null || isAuthDialogOpen
-                    }
+                {!isAuthMethodsError && hasGitHub && (
+                  <OAuthSignInButton
+                    provider="github"
+                    onClick={() => void handleProviderSignIn('github')}
+                    disabled={saving || pendingProvider !== null}
+                    loading={pendingProvider === 'github'}
+                    loadingText="Opening GitHub..."
                   />
-                ) : !isAuthMethodsError ? (
-                  <>
-                    {hasOAuthProviders && oauthProviders.includes('github') && (
-                      <OAuthSignInButton
-                        provider="github"
-                        onClick={() => void handleProviderSignIn('github')}
-                        disabled={saving || pendingProvider !== null}
-                        loading={pendingProvider === 'github'}
-                        loadingText="Opening GitHub..."
-                      />
-                    )}
-                    {hasOAuthProviders && oauthProviders.includes('google') && (
-                      <OAuthSignInButton
-                        provider="google"
-                        onClick={() => void handleProviderSignIn('google')}
-                        disabled={saving || pendingProvider !== null}
-                        loading={pendingProvider === 'google'}
-                        loadingText="Opening Google..."
-                      />
-                    )}
-                  </>
-                ) : null}
+                )}
               </section>
 
               <div className="flex justify-center">

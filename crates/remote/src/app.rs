@@ -1,6 +1,6 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use secrecy::ExposeSecret;
 use tracing::instrument;
 
@@ -9,8 +9,7 @@ use crate::{
     analytics::{AnalyticsConfig, AnalyticsService},
     attachments::cleanup::spawn_cleanup_task,
     auth::{
-        GitHubOAuthProvider, GoogleOAuthProvider, JwtService, OAuthHandoffService,
-        OAuthTokenValidator, ProviderRegistry,
+        GitHubOAuthProvider, JwtService, OAuthHandoffService, OAuthTokenValidator, ProviderRegistry,
     },
     azure_blob::AzureBlobService,
     billing::BillingService,
@@ -57,25 +56,12 @@ impl Server {
         let auth_config = config.auth.clone();
         let jwt = Arc::new(JwtService::new(auth_config.jwt_secret().clone()));
 
+        let github = auth_config.github();
         let mut registry = ProviderRegistry::new();
-
-        if let Some(github) = auth_config.github() {
-            registry.register(GitHubOAuthProvider::new(
-                github.client_id().to_string(),
-                github.client_secret().clone(),
-            )?);
-        }
-
-        if let Some(google) = auth_config.google() {
-            registry.register(GoogleOAuthProvider::new(
-                google.client_id().to_string(),
-                google.client_secret().clone(),
-            )?);
-        }
-
-        if registry.is_empty() && auth_config.local().is_none() {
-            bail!("no OAuth providers configured");
-        }
+        registry.register(GitHubOAuthProvider::new(
+            github.client_id().to_string(),
+            github.client_secret().clone(),
+        )?);
 
         let registry = Arc::new(registry);
 

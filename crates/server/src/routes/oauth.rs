@@ -1,6 +1,5 @@
 use api_types::{
-    AuthMethodsResponse, HandoffInitRequest, HandoffRedeemRequest, LocalLoginRequest,
-    ProfileResponse, StatusResponse,
+    AuthMethodsResponse, HandoffInitRequest, HandoffRedeemRequest, ProfileResponse, StatusResponse,
 };
 use axum::{
     Router,
@@ -84,7 +83,6 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/auth/methods", get(auth_methods))
         .route("/auth/handoff/init", post(handoff_init))
         .route("/auth/handoff/complete", get(handoff_complete))
-        .route("/auth/local/login", post(local_login))
         .route("/auth/logout", post(logout))
         .route("/auth/status", get(status))
         .route("/auth/token", get(get_token))
@@ -210,25 +208,6 @@ async fn handoff_complete(
         format!("Signed in with {provider}. You can return to the app."),
         is_desktop,
     ))
-}
-
-async fn local_login(
-    State(deployment): State<DeploymentImpl>,
-    Json(payload): Json<LocalLoginRequest>,
-) -> Result<ResponseJson<ApiResponse<ProfileResponse>>, ApiError> {
-    let client = deployment.remote_client()?;
-    let response = client.local_login(&payload).await?;
-    let profile = finalize_login(
-        &deployment,
-        Credentials {
-            access_token: Some(response.access_token),
-            refresh_token: response.refresh_token,
-            expires_at: None,
-        },
-    )
-    .await?;
-
-    Ok(ResponseJson(ApiResponse::success(profile)))
 }
 
 async fn logout(State(deployment): State<DeploymentImpl>) -> Result<StatusCode, ApiError> {

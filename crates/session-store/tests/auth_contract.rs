@@ -15,7 +15,6 @@ use async_trait::async_trait;
 use axum::{
     Form, Json, Router,
     body::Body,
-    extract::Query,
     http::{HeaderMap, Method, Request, StatusCode, header},
     middleware,
     routing::{get, post},
@@ -36,8 +35,8 @@ use session_store::{
         jwt::{AgentGrant, JwtService},
         ports::{ApiTokenRow, NewApiToken, SessionLocator, StoreError, TokenStore},
         provider::{
-            AuthorizationProvider, GitHubEndpoints, GitHubOAuthProvider, GoogleEndpoints,
-            GoogleOAuthProvider, ProviderError, ProviderRegistry, ProviderUser,
+            AuthorizationProvider, GitHubEndpoints, GitHubOAuthProvider, ProviderError,
+            ProviderRegistry, ProviderUser,
         },
         require_org_auth, sst,
     },
@@ -1440,7 +1439,7 @@ const CLIENT_SECRET: &str = "stub-client-secret";
 const OAUTH_CODE: &str = "stub-oauth-code";
 const PROVIDER_TOKEN: &str = "stub-provider-token";
 
-/// GitHub's and Google's endpoints on a local port.
+/// GitHub's endpoints on a local port.
 async fn stub_provider() -> Url {
     type Params = HashMap<String, String>;
 
@@ -1494,20 +1493,6 @@ async fn stub_provider() -> Url {
                     {"email": "octo@example.com", "primary": true, "verified": true},
                 ]))
             }),
-        )
-        .route(
-            "/google/token",
-            post(|Form(form): Form<Params>| async move {
-                assert_eq!(form["grant_type"], "authorization_code");
-                token(&form)
-            }),
-        )
-        .route(
-            "/google/userinfo",
-            get(|headers: HeaderMap, _: Query<Params>| async move {
-                authorized(&headers);
-                Json(json!({"sub": "g-1", "email": "g@example.com", "name": "G"}))
-            }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/", listener.local_addr().unwrap());
@@ -1529,10 +1514,10 @@ impl Write for LogBuffer {
     }
 }
 
-/// Signs in through the real GitHub and Google clients against local stubs.
+/// Signs in through the real GitHub client against a local stub.
 /// CT-U-04: nothing secret is logged on the way, even at `trace`.
 #[tokio::test]
-async fn real_provider_clients_and_no_secrets_in_the_logs() {
+async fn real_provider_client_and_no_secrets_in_the_logs() {
     let logs = LogBuffer::default();
     let writer = logs.clone();
     // Global, since other threads may log. The other tests only add to it.
@@ -1552,22 +1537,13 @@ async fn real_provider_clients_and_no_secrets_in_the_logs() {
         user: url("github/user"),
         emails: url("github/emails"),
     };
-    providers.register(GitHubOAuthProvider::new(credentials.clone(), endpoints).unwrap());
-    let endpoints = GoogleEndpoints {
-        authorize: url("google/authorize"),
-        token: url("google/token"),
-        userinfo: url("google/userinfo"),
-    };
-    providers.register(GoogleOAuthProvider::new(credentials, endpoints).unwrap());
+    providers.register(GitHubOAuthProvider::new(credentials, endpoints).unwrap());
     let server = Server::with_providers(providers);
 
     let mut secrets: Vec<String> = [CLIENT_SECRET, OAUTH_CODE, PROVIDER_TOKEN, VERIFIER]
         .map(Into::into)
         .into();
-    for (provider, id, email) in [
-        ("github", "100", "octo@example.com"),
-        ("google", "g-1", "g@example.com"),
-    ] {
+    for (provider, id, email) in [("github", "100", "octo@example.com")] {
         let (state, _) = server.start(provider).await;
         let back = server
             .callback(provider, &state, &format!("code={OAUTH_CODE}"))

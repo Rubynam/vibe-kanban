@@ -208,8 +208,6 @@ pub enum ConfigError {
     MissingVar(&'static str),
     #[error("invalid value for environment variable `{0}`")]
     InvalidVar(&'static str),
-    #[error("no OAuth providers configured")]
-    NoOAuthProviders,
 }
 
 impl RemoteServerConfig {
@@ -328,49 +326,9 @@ impl OAuthProviderConfig {
 }
 
 #[derive(Debug, Clone)]
-pub struct LocalAuthConfig {
-    email: String,
-    password: SecretString,
-}
-
-impl LocalAuthConfig {
-    fn from_env() -> Result<Option<Self>, ConfigError> {
-        let email = env::var("SELF_HOST_LOCAL_AUTH_EMAIL")
-            .ok()
-            .filter(|v| !v.trim().is_empty());
-        let password = env::var("SELF_HOST_LOCAL_AUTH_PASSWORD")
-            .ok()
-            .filter(|v| !v.is_empty());
-
-        let (email, password) = match (email, password) {
-            (None, None) => return Ok(None),
-            (Some(email), Some(password)) => (email, password),
-            (None, Some(_)) => return Err(ConfigError::MissingVar("SELF_HOST_LOCAL_AUTH_EMAIL")),
-            (Some(_), None) => {
-                return Err(ConfigError::MissingVar("SELF_HOST_LOCAL_AUTH_PASSWORD"));
-            }
-        };
-
-        Ok(Some(Self {
-            email,
-            password: SecretString::new(password.into()),
-        }))
-    }
-
-    pub fn email(&self) -> &str {
-        &self.email
-    }
-
-    pub fn password(&self) -> &SecretString {
-        &self.password
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct AuthConfig {
-    github: Option<OAuthProviderConfig>,
-    google: Option<OAuthProviderConfig>,
-    local: Option<LocalAuthConfig>,
+    /// GitHub is the only way to sign in.
+    github: OAuthProviderConfig,
     jwt_secret: SecretString,
     public_base_url: String,
 }
@@ -382,58 +340,30 @@ impl AuthConfig {
         validate_jwt_secret(&jwt_secret)?;
         let jwt_secret = SecretString::new(jwt_secret.into());
 
-        let github = match env::var("GITHUB_OAUTH_CLIENT_ID") {
-            Ok(client_id) if !client_id.is_empty() => {
-                let client_secret = env::var("GITHUB_OAUTH_CLIENT_SECRET")
-                    .map_err(|_| ConfigError::MissingVar("GITHUB_OAUTH_CLIENT_SECRET"))?;
-                Some(OAuthProviderConfig::new(
-                    client_id,
-                    SecretString::new(client_secret.into()),
-                ))
-            }
-            _ => None,
+        // Docker Compose sets a variable without a value to an empty string.
+        let required = |name: &'static str| {
+            env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or(ConfigError::MissingVar(name))
         };
-
-        let google = match env::var("GOOGLE_OAUTH_CLIENT_ID") {
-            Ok(client_id) if !client_id.is_empty() => {
-                let client_secret = env::var("GOOGLE_OAUTH_CLIENT_SECRET")
-                    .map_err(|_| ConfigError::MissingVar("GOOGLE_OAUTH_CLIENT_SECRET"))?;
-                Some(OAuthProviderConfig::new(
-                    client_id,
-                    SecretString::new(client_secret.into()),
-                ))
-            }
-            _ => None,
-        };
-
-        let local = LocalAuthConfig::from_env()?;
-
-        if github.is_none() && google.is_none() && local.is_none() {
-            return Err(ConfigError::NoOAuthProviders);
-        }
+        let github = OAuthProviderConfig::new(
+            required("GITHUB_OAUTH_CLIENT_ID")?,
+            SecretString::new(required("GITHUB_OAUTH_CLIENT_SECRET")?.into()),
+        );
 
         let public_base_url =
             env::var("SERVER_PUBLIC_BASE_URL").unwrap_or_else(|_| "http://localhost:8081".into());
 
         Ok(Self {
             github,
-            google,
-            local,
             jwt_secret,
             public_base_url,
         })
     }
 
-    pub fn github(&self) -> Option<&OAuthProviderConfig> {
-        self.github.as_ref()
-    }
-
-    pub fn google(&self) -> Option<&OAuthProviderConfig> {
-        self.google.as_ref()
-    }
-
-    pub fn local(&self) -> Option<&LocalAuthConfig> {
-        self.local.as_ref()
+    pub fn github(&self) -> &OAuthProviderConfig {
+        &self.github
     }
 
     pub fn jwt_secret(&self) -> &SecretString {

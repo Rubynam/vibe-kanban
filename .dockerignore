@@ -10,7 +10,7 @@ lerna-debug.log*
 
 # Build artifacts
 **/target/
-dist/
+**/dist/
 build/
 *.tgz
 *.tar.gz
@@ -47,7 +47,8 @@ Dockerfile*
 .dockerignore
 
 # Environment files
-.env
+**/.env
+**/.env.remote
 .env.local
 .env.development.local
 .env.test.local

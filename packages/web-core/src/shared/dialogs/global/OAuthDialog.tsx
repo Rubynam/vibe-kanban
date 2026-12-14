@@ -7,7 +7,6 @@ import {
   DialogTitle,
 } from '@vibe/ui/components/KeyboardDialog';
 import { Button } from '@vibe/ui/components/Button';
-import { Input } from '@vibe/ui/components/Input';
 import { Alert, AlertDescription } from '@vibe/ui/components/Alert';
 import { LogIn, Loader2 } from 'lucide-react';
 import { OAuthSignInButton } from '@vibe/ui/components/OAuthButtons';
@@ -23,7 +22,7 @@ import { oauthApi, type AuthMethodsResponse } from '@/shared/lib/api';
 import { useTranslation } from 'react-i18next';
 import { defineModal } from '@/shared/lib/modals';
 
-export type OAuthProvider = 'github' | 'google';
+export type OAuthProvider = 'github';
 type OAuthDialogProps = { initialProvider?: OAuthProvider };
 
 type OAuthState =
@@ -41,9 +40,6 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
   const popupRef = useRef<Window | null>(null);
   const autoStartedRef = useRef(false);
   const [isPolling, setIsPolling] = useState(false);
-  const [localEmail, setLocalEmail] = useState('');
-  const [localPassword, setLocalPassword] = useState('');
-  const [isSubmittingLocal, setIsSubmittingLocal] = useState(false);
   const {
     data: authMethods,
     error: authMethodsError,
@@ -54,9 +50,7 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
     queryFn: (): Promise<AuthMethodsResponse> => oauthApi.authMethods(),
     staleTime: 60_000,
   });
-  const hasLocalAuth = authMethods?.local_auth_enabled ?? false;
-  const oauthProviders = authMethods?.oauth_providers ?? [];
-  const hasOAuthProviders = oauthProviders.length > 0;
+  const hasGitHub = authMethods?.oauth_providers.includes('github') ?? false;
 
   // Auth mutations hook
   const { initHandoff } = useAuthMutations({
@@ -181,45 +175,6 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
     setState({ type: 'select' });
   };
 
-  const handleLocalLogin = useCallback(async () => {
-    if (isSubmittingLocal) return;
-
-    setIsSubmittingLocal(true);
-
-    try {
-      const profile = await oauthApi.localLogin(
-        localEmail.trim(),
-        localPassword
-      );
-      await reloadSystem();
-      await tokenManager.triggerRefresh();
-      queryClient.invalidateQueries({ queryKey: organizationKeys.all });
-
-      setState({
-        type: 'success',
-        displayName: profile.username || profile.email || null,
-      });
-      setTimeout(() => {
-        modal.resolve(true);
-        modal.remove();
-      }, 800);
-    } catch (error) {
-      setState({
-        type: 'error',
-        message: error instanceof Error ? error.message : 'Failed to sign in',
-      });
-    } finally {
-      setIsSubmittingLocal(false);
-    }
-  }, [
-    isSubmittingLocal,
-    localEmail,
-    localPassword,
-    modal,
-    queryClient,
-    reloadSystem,
-  ]);
-
   // Cleanup polling when dialog closes
   useEffect(() => {
     if (!modal.visible) {
@@ -275,67 +230,12 @@ const OAuthDialogImpl = create<OAuthDialogProps>(({ initialProvider }) => {
                   Retry
                 </Button>
               )}
-              {!isAuthMethodsError &&
-                hasOAuthProviders &&
-                oauthProviders.includes('github') && (
-                  <OAuthSignInButton
-                    provider="github"
-                    className="w-full"
-                    onClick={() => handleProviderSelect('github')}
-                    disabled={isSubmittingLocal}
-                  />
-                )}
-              {!isAuthMethodsError &&
-                hasOAuthProviders &&
-                oauthProviders.includes('google') && (
-                  <OAuthSignInButton
-                    provider="google"
-                    className="w-full"
-                    onClick={() => handleProviderSelect('google')}
-                    disabled={isSubmittingLocal}
-                  />
-                )}
-              {!isAuthMethodsError && hasLocalAuth && hasOAuthProviders && (
-                <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                  <div className="h-px flex-1 bg-border" />
-                  <span>{t('oauth.orUseEmail')}</span>
-                  <div className="h-px flex-1 bg-border" />
-                </div>
-              )}
-              {!isAuthMethodsError && hasLocalAuth && (
-                <>
-                  <Input
-                    id="local-auth-email"
-                    type="email"
-                    value={localEmail}
-                    onChange={(event) => setLocalEmail(event.target.value)}
-                    placeholder="Email"
-                    autoComplete="username"
-                  />
-                  <Input
-                    id="local-auth-password"
-                    type="password"
-                    value={localPassword}
-                    onChange={(event) => setLocalPassword(event.target.value)}
-                    placeholder="Password"
-                    autoComplete="current-password"
-                  />
-                  <button
-                    type="button"
-                    className="relative flex h-10 w-full items-center overflow-hidden rounded-[4px] border border-[#dadce0] bg-[#f2f2f2] px-3 text-[14px] font-medium leading-5 tracking-[0.25px] text-[#1f1f1f] transition-colors duration-150 hover:bg-[#e8eaed] active:bg-[#e2e3e5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1a73e8]/40 disabled:cursor-not-allowed disabled:bg-[#ffffff61] disabled:text-[#1f1f1f]/40"
-                    onClick={() => void handleLocalLogin()}
-                    disabled={
-                      isSubmittingLocal || !localEmail.trim() || !localPassword
-                    }
-                    style={{ fontFamily: "'Roboto', Arial, sans-serif" }}
-                  >
-                    <span className="w-full text-center">
-                      {isSubmittingLocal
-                        ? 'Signing in...'
-                        : 'Sign in with email'}
-                    </span>
-                  </button>
-                </>
+              {!isAuthMethodsError && hasGitHub && (
+                <OAuthSignInButton
+                  provider="github"
+                  className="w-full"
+                  onClick={() => handleProviderSelect('github')}
+                />
               )}
             </div>
 

@@ -12,7 +12,7 @@ Before you begin, ensure you have:
 - **Docker** and **Docker Compose** installed
 - **Git** to clone the repository
 - **Node.js 20+** and **pnpm** (for running the desktop client)
-- A **GitHub** or **Google** OAuth application
+- A **GitHub** OAuth application
 
 ## Step 1: Clone the Repository
 
@@ -23,10 +23,7 @@ cd vibe-kanban
 
 ## Step 2: Create OAuth Application
 
-You need at least one OAuth provider. Choose GitHub, Google, or both.
-
-<Tabs>
-<Tab title="GitHub OAuth">
+GitHub is the only way to sign in.
 
 1. Go to [GitHub Developer Settings](https://github.com/settings/developers)
 2. Click **New OAuth App**
@@ -37,21 +34,6 @@ You need at least one OAuth provider. Choose GitHub, Google, or both.
 4. Click **Register application**
 5. Copy the **Client ID**
 6. Click **Generate a new client secret** and copy it
-
-</Tab>
-
-<Tab title="Google OAuth">
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Create a new project or select an existing one
-3. Click **Create Credentials** → **OAuth client ID**
-4. Select **Web application**
-5. Add authorized redirect URI: `http://localhost:3000/v1/oauth/google/callback`
-6. Click **Create**
-7. Copy the **Client ID** and **Client Secret**
-
-</Tab>
-</Tabs>
 
 ## Step 3: Configure Environment
 
@@ -71,13 +53,9 @@ VIBEKANBAN_REMOTE_JWT_SECRET=<paste_your_generated_secret_here>
 # Optional - Password for ElectricSQL database role (electric_sync user)
 ELECTRIC_ROLE_PASSWORD=
 
-# OAuth — configure at least one provider. Leave the other empty or remove it.
+# GitHub OAuth app, the only way to sign in
 GITHUB_OAUTH_CLIENT_ID=your_github_client_id
 GITHUB_OAUTH_CLIENT_SECRET=your_github_client_secret
-
-# Google OAuth (leave empty if not using Google login)
-GOOGLE_OAUTH_CLIENT_ID=
-GOOGLE_OAUTH_CLIENT_SECRET=
 
 # Email invitations (optional — leave empty to disable)
 LOOPS_EMAIL_API_KEY=
@@ -132,7 +110,7 @@ The remote server no longer ships a web UI. Check that the API is healthy:
 curl -s http://localhost:3000/v1/health
 ```
 
-The command returns the remote server's health JSON. You sign in with your configured OAuth provider (GitHub or Google) from the desktop client.
+The command returns the remote server's health JSON. You sign in with your configured GitHub OAuth app from the desktop client.
 
 ## Step 6: Connect the Desktop Client (Optional)
 
@@ -158,7 +136,6 @@ caddy run --config Caddyfile.example
 
 If you use this HTTPS setup, update OAuth callback URLs to:
 - GitHub: `https://localhost:3001/v1/oauth/github/callback`
-- Google: `https://localhost:3001/v1/oauth/google/callback`
 
 ## Stopping the Stack
 
@@ -193,10 +170,8 @@ docker compose logs remote-db
 Verify your OAuth callback URLs match exactly for your setup:
 - HTTP local stack:
   - GitHub: `http://localhost:3000/v1/oauth/github/callback`
-  - Google: `http://localhost:3000/v1/oauth/google/callback`
 - HTTPS + Caddy:
   - GitHub: `https://localhost:3001/v1/oauth/github/callback`
-  - Google: `https://localhost:3001/v1/oauth/google/callback`
 </Accordion>
 
 <Accordion title="ElectricSQL fails to connect">

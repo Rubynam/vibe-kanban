@@ -31,7 +31,7 @@
 #
 # SESSION_STORE_PUBLIC_URL is the URL clients use. It must be https://, or
 # http:// on a loopback host. Sign-in also needs an OAuth app whose callback is
-# <public url>/v1/oauth/github/callback (or /google/callback); without one,
+# <public url>/v1/oauth/github/callback; without one,
 # only sst_ tokens work.
 #
 # Nothing is evicted: the disk is the limit, at very roughly 150 KB for each
@@ -109,8 +109,6 @@ services:
       SESSION_STORE_JWT_SECRET: ${SESSION_STORE_JWT_SECRET:?set SESSION_STORE_JWT_SECRET, for example to the output of openssl rand -base64 32}
       SESSION_STORE_GITHUB_CLIENT_ID: ${SESSION_STORE_GITHUB_CLIENT_ID:-}
       SESSION_STORE_GITHUB_CLIENT_SECRET: ${SESSION_STORE_GITHUB_CLIENT_SECRET:-}
-      SESSION_STORE_GOOGLE_CLIENT_ID: ${SESSION_STORE_GOOGLE_CLIENT_ID:-}
-      SESSION_STORE_GOOGLE_CLIENT_SECRET: ${SESSION_STORE_GOOGLE_CLIENT_SECRET:-}
       SESSION_STORE_WEB_UI_ORIGIN: ${SESSION_STORE_WEB_UI_ORIGIN:-}
       SESSION_STORE_ACCESS_TOKEN_TTL_SECS: ${SESSION_STORE_ACCESS_TOKEN_TTL_SECS:-}
       SESSION_STORE_REFRESH_TOKEN_TTL_DAYS: ${SESSION_STORE_REFRESH_TOKEN_TTL_DAYS:-}

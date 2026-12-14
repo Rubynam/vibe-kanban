@@ -14,7 +14,6 @@ fn service(secret: u8) -> JwtService {
         refresh_token_overlap_secs: 60,
         agent_token_ttl_secs: 900,
         github: None,
-        google: None,
         web_ui_origin: None,
     };
     let now = Utc.timestamp_opt(NOW, 0).unwrap();

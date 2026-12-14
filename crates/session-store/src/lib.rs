@@ -38,7 +38,7 @@ use crate::{
         AuthService, Clock, OAuthHandoffService,
         jwt::JwtService,
         ports::SessionLocator,
-        provider::{GitHubOAuthProvider, GoogleOAuthProvider, ProviderError, ProviderRegistry},
+        provider::{GitHubOAuthProvider, ProviderError, ProviderRegistry},
     },
     config::{AuthConfig, ConfigError, IndexConfig, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
@@ -146,9 +146,6 @@ fn providers(cfg: &AuthConfig) -> Result<ProviderRegistry, ProviderError> {
     let mut registry = ProviderRegistry::default();
     if let Some(credentials) = cfg.github.clone() {
         registry.register(GitHubOAuthProvider::new(credentials, Default::default())?);
-    }
-    if let Some(credentials) = cfg.google.clone() {
-        registry.register(GoogleOAuthProvider::new(credentials, Default::default())?);
     }
     Ok(registry)
 }

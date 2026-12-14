@@ -29,9 +29,9 @@ name = "Dev Org"
 # name = "viewer"
 # scopes = ["sessions:read"]
 
-# Who may use the org after signing in. `provider` is github or google.
-# `provider_user_id` is the numeric GitHub id (https://api.github.com/users/<login>)
-# or the Google account's `sub`, not a login name or an email address.
+# Who may use the org after signing in. `provider` is github.
+# `provider_user_id` is the numeric GitHub id (https://api.github.com/users/<login>),
+# not a login name or an email address.
 [[members]]
 org_id = "00000000-0000-4000-8000-000000000001"
 provider = "github"

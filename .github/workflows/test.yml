@@ -199,10 +199,7 @@ jobs:
 
   backend-remote-checks:
     needs: changes
-    if: >-
-      always()
-      && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
-      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: always() && (needs.changes.outputs['backend-remote'] == 'true' || needs.changes.result == 'skipped')
     runs-on: *runner_label
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -218,11 +215,6 @@ jobs:
           cache-key: backend-remote-checks-${{ runner.os }}-${{ runner.arch }}-${{ env.RUNNER_LABEL }}
           setup-node: 'true'
           setup-sqlx-cli: 'true'
-
-      - name: Setup SSH Agent for private dependencies
-        uses: webfactory/ssh-agent@dc588b651fe13675774614f8e6a936a468676387 # v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.VK_PRIVATE_DEPLOY_KEY }}
 
       - name: Check remote Cargo.lock is consistent
         run: |

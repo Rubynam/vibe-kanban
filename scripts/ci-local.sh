@@ -109,7 +109,6 @@ job_backend_test() {
 job_backend_remote() {
   local failed=0
   log_job "backend-remote-checks" "remote crates fmt, clippy, types, sqlx"
-  echo -e "${YELLOW}  ! Note: requires SSH access to private deps (VK_PRIVATE_DEPLOY_KEY)${RESET}"
   run_step "Check remote Cargo.lock (remote)"       bash -c 'cargo metadata --locked --format-version 1 --manifest-path crates/remote/Cargo.toml > /dev/null'        || failed=1
   run_step "cargo fmt check (remote)"       cargo fmt --all --manifest-path crates/remote/Cargo.toml -- --check                                                        || failed=1
   run_step "cargo clippy (remote)"       cargo clippy --all-targets --manifest-path crates/remote/Cargo.toml -- -D warnings                                            || failed=1

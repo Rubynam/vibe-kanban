@@ -5,37 +5,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Parse arguments
-BILLING_MANIFEST_PATH=""
 CHECK_MODE=""
 
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK_MODE="--check" ;;
-    *) BILLING_MANIFEST_PATH="$arg" ;;
+    *) echo "Unknown argument: $arg" >&2; exit 1 ;;
   esac
 done
 
-# Convert relative paths to absolute (relative to repo root, since pnpm runs from there)
-BILLING_DIR=""
-if [ -n "$BILLING_MANIFEST_PATH" ]; then
-  if [[ "$BILLING_MANIFEST_PATH" != /* ]]; then
-    REPO_ROOT="$(cd "$REMOTE_DIR/../.." && pwd)"
-    BILLING_MANIFEST_PATH="$REPO_ROOT/$BILLING_MANIFEST_PATH"
-  fi
-
-  if [ -f "$BILLING_MANIFEST_PATH" ]; then
-    BILLING_DIR="$(cd "$(dirname "$BILLING_MANIFEST_PATH")" && pwd)"
-  else
-    echo "⚠️  Billing manifest not found: $BILLING_MANIFEST_PATH (skipping billing)" >&2
-  fi
-fi
-
 # For --check mode, run offline without database (just verify .sqlx cache)
 if [ "$CHECK_MODE" = "--check" ]; then
-  if [ -n "$BILLING_DIR" ]; then
-    echo "➤ Checking SQLx data for billing (offline mode)..."
-    (cd "$BILLING_DIR" && SQLX_OFFLINE=true cargo sqlx prepare --check)
-  fi
   echo "➤ Checking SQLx data for remote (offline mode)..."
   SQLX_OFFLINE=true cargo sqlx prepare --check
 
@@ -66,11 +46,6 @@ export DATABASE_URL="postgres://localhost:$PORT/remote"
 
 echo "➤ Running migrations..."
 sqlx migrate run
-
-if [ -n "$BILLING_DIR" ]; then
-  echo "➤ Preparing SQLx data for billing..."
-  (cd "$BILLING_DIR" && cargo sqlx prepare)
-fi
 
 echo "➤ Preparing SQLx data for remote..."
 cargo sqlx prepare

@@ -6,7 +6,6 @@ use crate::{
     analytics::AnalyticsService,
     auth::{JwtService, OAuthHandoffService, OAuthTokenValidator, ProviderRegistry},
     azure_blob::AzureBlobService,
-    billing::BillingService,
     config::RemoteServerConfig,
     github_app::GitHubAppService,
     mail::Mailer,
@@ -26,7 +25,6 @@ pub struct AppState {
     r2: Option<R2Service>,
     azure_blob: Option<AzureBlobService>,
     github_app: Option<Arc<GitHubAppService>>,
-    billing: BillingService,
     analytics: Option<AnalyticsService>,
 }
 
@@ -44,7 +42,6 @@ impl AppState {
         r2: Option<R2Service>,
         azure_blob: Option<AzureBlobService>,
         github_app: Option<Arc<GitHubAppService>>,
-        billing: BillingService,
         analytics: Option<AnalyticsService>,
     ) -> Self {
         Self {
@@ -59,7 +56,6 @@ impl AppState {
             r2,
             azure_blob,
             github_app,
-            billing,
             analytics,
         }
     }
@@ -98,10 +94,6 @@ impl AppState {
 
     pub fn github_app(&self) -> Option<&GitHubAppService> {
         self.github_app.as_deref()
-    }
-
-    pub fn billing(&self) -> &BillingService {
-        &self.billing
     }
 
     pub fn analytics(&self) -> Option<&AnalyticsService> {

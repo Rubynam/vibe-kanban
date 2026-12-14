@@ -15,6 +15,14 @@
 - [`docs/AGENTS.md`](docs/AGENTS.md) — Mintlify documentation writing guidelines and component reference.
 - [`packages/local-web/AGENTS.md`](packages/local-web/AGENTS.md) — Web app design system styling guidelines.
 
+## What Runs in Containers
+Anything that can run on the user's machine runs there directly, not in a container. Containers are only for components that can move to the cloud.
+
+- In containers (the remote stack, `crates/remote/docker-compose.yml`): Postgres, Qdrant, the embedding model server, ElectricSQL, and the cloud servers written in Rust (`remote-server`, `session-store`).
+- On the machine, never in a container: the local server (`crates/server`, although it is Rust), its SQLite database, the web app, the coding agent CLIs (Claude Code, Codex, Gemini, ...), and git worktrees.
+- For a new component, ask: could it move to the cloud unchanged? If it needs the user's files, worktrees, or agent sign-ins, it stays on the machine.
+- Local code reaches containers only over the network, through a configurable URL, so that moving one to the cloud changes settings, not code.
+
 ## Managing Shared Types Between Rust and TypeScript
 
 ts-rs allows you to derive TypeScript types from Rust structs/enums. By annotating your Rust types with #[derive(TS)] and related macros, ts-rs will generate .ts declaration files for those types.

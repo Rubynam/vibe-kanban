@@ -55,6 +55,8 @@ mv "$tmp_file" "$env_file"
 
 log "Wrote $env_file (readable only by you, do not commit it)"
 log "Sign in with GitHub. Callback URL of the OAuth app: http://localhost:$port/v1/oauth/github/callback"
+[ -e "$REPO_DIR/crates/session-store/.env" ] ||
+  log "The stack also needs crates/session-store/.env: see crates/remote/README.md"
 log "Next, from $REPO_DIR:"
 echo "  docker compose -f crates/remote/docker-compose.yml -f operation_tool/remote-localhost.override.yml --env-file crates/remote/.env.remote up --build -d"
 echo "  VK_SHARED_API_BASE=http://localhost:$port operation_tool/restart.sh"

@@ -1,5 +1,11 @@
 # Self-hosting: set PUBLIC_BASE_URL to your public URL (e.g. https://kanban.example.com)
 # and REMOTE_SERVER_PORTS=0.0.0.0:3000:8081 so the server is reachable from other hosts.
+
+# session-store, with a Postgres and a Qdrant of its own. Its settings come from
+# crates/session-store/.env (see README.md).
+include:
+  - ../session-store/docker-compose.yml
+
 services:
   remote-db:
     image: postgres:16-alpine

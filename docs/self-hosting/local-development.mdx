@@ -73,6 +73,16 @@ For production or self-hosting on a server, add `PUBLIC_BASE_URL` (your public U
 Never commit `.env.remote` to version control. It's already in `.gitignore`.
 </Warning>
 
+The stack also runs session-store, which keeps the sessions your local servers send it. Create `crates/session-store/.env` for it:
+
+```env .env
+SESSION_STORE_JWT_SECRET=replace_with_openssl_rand_base64_32
+SESSION_STORE_POSTGRES_PASSWORD=replace_with_openssl_rand_hex_32
+SESSION_STORE_CONFIG_FILE=./session-store.example.toml
+SESSION_STORE_PORT=127.0.0.1:8090
+SESSION_STORE_PUBLIC_URL=http://localhost:8090
+```
+
 ## Step 4: Start the Stack
 
 From the `crates/remote` directory, start all services:
@@ -92,6 +102,9 @@ This starts:
 - **PostgreSQL** on port 5433 (external) / 5432 (internal)
 - **ElectricSQL** on port 3000 (internal only, used by Remote Server for real-time sync)
 - **Remote Server** on port 3000 (external) / 8081 (internal)
+- **session-store** on port 8090, with its own PostgreSQL and Qdrant (internal only)
+
+`pnpm run remote:dev` deletes all data of the stack when it stops, including the sessions in session-store.
 
 <Warning>
 The remote server binds to `127.0.0.1:3000` only - it's not accessible from other machines. For production, use a reverse proxy.

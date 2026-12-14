@@ -74,6 +74,7 @@ impl Server {
         let id = records.instance_id();
         let state = state_over(
             records,
+            None,
             &cfg,
             &serde_json::from_value(tenancy).unwrap(),
             ProviderRegistry::default(),

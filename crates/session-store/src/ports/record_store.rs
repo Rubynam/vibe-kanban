@@ -223,6 +223,15 @@ pub struct KeywordLookup {
     pub sessions: HashMap<Uuid, SessionStatus>,
 }
 
+/// Where a chunk is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChunkLocation {
+    pub chunk_id: Uuid,
+    pub session_id: Uuid,
+    pub turn_id: Uuid,
+    pub part: u32,
+}
+
 /// Totals over all orgs. Counts only, so they can be published.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StoreStats {
@@ -302,6 +311,16 @@ pub trait RecordStore: Send + Sync {
         filter: &SessionFilter,
         max_chunks: Option<usize>,
     ) -> Result<KeywordLookup>;
+
+    /// Where those of the chunks `ids` are that exist, in sessions that `filter`
+    /// admits and whose status is one of `status`. In no particular order.
+    async fn locate_chunks(
+        &self,
+        org_id: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> Result<Vec<ChunkLocation>>;
 
     /// Every surface form of a canonical key in the org, sorted. Not filtered,
     /// so never show these to a caller.

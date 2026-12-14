@@ -1,8 +1,10 @@
 //! [`Search`]: the one [`SessionQuery`], over the record store.
 //!
-//! Search fuses two ranked lists (AD-11): sessions with the query's words, and
-//! sessions that share words with the best of those. The store filters by scope
-//! and retention, so hidden sessions never reach the code here.
+//! Search fuses three ranked lists (AD-11): sessions with the query's words,
+//! sessions that share words with the best of those, and sessions about the same
+//! thing. The last one needs the vector index and has a deadline; without it,
+//! the other two are the answer. The store filters by scope and retention, so
+//! hidden sessions never reach the code here.
 //!
 //! The index answers which sessions match; their texts are loaded after that,
 //! for the few that are needed. A session that was deleted, hidden or given
@@ -12,7 +14,7 @@ use std::{
     cmp::{Ordering, Reverse, min_by_key},
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -23,8 +25,8 @@ use crate::{
     auth::ProjectScope,
     domain::{Retention, SessionStatus, key_ranges, mentions, query_keys},
     ports::{
-        ChunkMention, KeywordLookup, RecordStore, RecordStoreError, SessionFilter, SessionView,
-        TurnRecord,
+        ChunkLocation, ChunkMention, KeywordLookup, RecordStore, RecordStoreError, SessionFilter,
+        SessionView, TurnRecord,
     },
     services::{
         metrics::LatencyHistogram,
@@ -33,17 +35,14 @@ use crate::{
             RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage, SearchRequest, SessionDetail,
             SessionQuery, SessionSummary, TurnView,
         },
+        semantic::{self, Fallback, SemanticSearch},
     },
 };
 
 type Result<T> = std::result::Result<T, QueryError>;
 
-const RRF_K: f64 = 60.0;
+pub const DEFAULT_RRF_K: u16 = 60;
 const LEXICAL_WEIGHT: f64 = 1.0;
-const GRAPH_WEIGHT: f64 = 1.0 / 3.0;
-/// Within the cap, a session with a query word is above every one without.
-const _: () =
-    assert!(GRAPH_WEIGHT / (RRF_K + 1.0) < LEXICAL_WEIGHT / (RRF_K + SEARCH_DEPTH_CAP as f64));
 /// How many chunks the graph branch takes its words from.
 const SEED_CHUNKS: usize = 5;
 /// A word in more visible chunks than this is too common to follow.
@@ -59,6 +58,9 @@ pub struct Search {
     store: Arc<dyn RecordStore>,
     retention: Arc<dyn Retention>,
     latency: Arc<LatencyHistogram>,
+    rrf_k: f64,
+    /// `None` to search by keyword only.
+    semantic: Option<SemanticSearch>,
 }
 
 impl Search {
@@ -67,12 +69,26 @@ impl Search {
             store,
             retention,
             latency: Arc::default(),
+            rrf_k: DEFAULT_RRF_K.into(),
+            semantic: None,
         }
     }
 
     /// Records in `latency` how long each search takes, over REST and MCP.
     pub fn with_latency(mut self, latency: Arc<LatencyHistogram>) -> Self {
         self.latency = latency;
+        self
+    }
+
+    /// The `k` of `weight / (k + rank)`, the points a session gets for its rank
+    /// in a list.
+    pub fn with_rrf_k(mut self, k: u16) -> Self {
+        self.rrf_k = k.into();
+        self
+    }
+
+    pub fn with_semantic(mut self, semantic: Option<SemanticSearch>) -> Self {
+        self.semantic = semantic;
         self
     }
 
@@ -160,38 +176,32 @@ impl Search {
         Ok(ranking)
     }
 
-    async fn search_now(&self, scope: &QueryScope, req: SearchRequest) -> Result<SearchPage> {
-        self.check_project(scope).await?;
-        let offset = match req.page.cursor {
-            None => 0,
-            Some(Position::Offset(n)) => usize::from(n),
-            Some(Position::Keyset { .. }) => return Err(wrong_cursor()),
-        };
-        let keys = query_keys(&req.query);
+    /// The sessions with one of `keys`, and those that share words with the best
+    /// of them. Puts the latter's sessions in `views`.
+    async fn by_words(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        keys: &[String],
+        status: Option<&[SessionStatus]>,
+        views: &mut Views,
+    ) -> Result<(Ranking, Ranking)> {
         if keys.is_empty() {
-            return Ok(SearchPage {
-                hits: Vec::new(),
-                next: None,
-            });
+            return Ok(Default::default());
         }
-
-        let filter = self.filter(&scope.projects);
         let found = self
             .store
-            .lookup_keywords(scope.org_id, &keys, &filter, None)
+            .lookup_keywords(org_id, keys, filter, None)
             .await?;
         let mut lexical = Ranking::new(found);
-        let mut views = Views::new();
         let best = &lexical.sessions[..lexical.sessions.len().min(SEED_CHUNKS)];
         let ids = best.iter().map(|s| s.session_id);
-        self.load(scope.org_id, &filter, ids, &mut views).await?;
+        self.load(org_id, filter, ids, views).await?;
         let seeds: Vec<&str> = best
             .iter()
             .filter_map(|s| text(views.get(&s.session_id)?, s.best))
             .collect();
-        let mut graph = self
-            .follow(scope.org_id, &filter, &seeds, &keys, None)
-            .await?;
+        let mut graph = self.follow(org_id, filter, &seeds, keys, None).await?;
 
         // Direct matches keep their order: graph points would lift those that
         // share words with others above better ones that do not.
@@ -200,21 +210,205 @@ impl Search {
             .sessions
             .retain(|s| !direct.contains_key(&s.session_id));
         // Not earlier: a session with another status is still a good seed.
-        lexical.keep_status(req.status.as_deref());
-        graph.keep_status(req.status.as_deref());
+        lexical.keep_status(status);
+        graph.keep_status(status);
         graph.sessions.truncate(GRAPH_MAX_HITS);
+        Ok((lexical, graph))
+    }
 
-        let mut fused = fuse(&lexical, &graph);
+    /// The sessions about the same thing as the query. The vector index names
+    /// chunks; the store decides which of them count, and where they are.
+    async fn by_meaning(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        req: &SearchRequest,
+    ) -> Result<Meaning> {
+        let Some(semantic) = &self.semantic else {
+            return Ok(Meaning::fallback(semantic::OFF));
+        };
+        let status = req.status.as_deref();
+        let found = semantic.find(org_id, &filter.projects, status, &req.query);
+        let found = match found.await {
+            Ok(found) => found,
+            Err(code) => return Ok(Meaning::fallback(code)),
+        };
+        if found.is_empty() {
+            return Ok(Meaning::default());
+        }
+        let ids: Vec<Uuid> = found.iter().map(|hit| hit.chunk_id).collect();
+        let places = self.store.locate_chunks(org_id, &ids, filter, status);
+        let places: HashMap<Uuid, ChunkLocation> =
+            places.await?.into_iter().map(|p| (p.chunk_id, p)).collect();
+        let mut seen = HashSet::new();
+        // The chunks come best first, so the first of a session is its best.
+        let sessions = found
+            .iter()
+            .filter_map(|hit| Some((places.get(&hit.chunk_id)?, hit.score)))
+            .filter(|(place, _)| seen.insert(place.session_id))
+            .map(|(place, score)| Ranked {
+                session_id: place.session_id,
+                best: (place.turn_id, place.part),
+                score: score.into(),
+                keys: 0,
+            })
+            .take(semantic.settings.max_sessions)
+            .collect();
+        Ok(Meaning {
+            sessions,
+            candidates: found.len(),
+            dropped: found.len() - places.len(),
+            fallback: None,
+        })
+    }
+
+    async fn search_now(
+        &self,
+        scope: &QueryScope,
+        req: &SearchRequest,
+        keys: &[String],
+    ) -> Result<Found> {
+        self.check_project(scope).await?;
+        let offset = match req.page.cursor {
+            None => 0,
+            Some(Position::Offset(n)) => usize::from(n),
+            Some(Position::Keyset { .. }) => return Err(wrong_cursor()),
+        };
+        let filter = self.filter(&scope.projects);
+        let status = req.status.as_deref();
+        let mut views = Views::new();
+        let ((lexical, graph), meaning) = tokio::try_join!(
+            self.by_words(scope.org_id, &filter, keys, status, &mut views),
+            self.by_meaning(scope.org_id, &filter, req),
+        )?;
+
+        let weight = self.semantic.as_ref().map_or(0.0, |s| s.settings.weight);
+        let mut fused = fuse(
+            self.rrf_k,
+            &[
+                (&lexical.sessions, LEXICAL_WEIGHT),
+                (&graph.sessions, graph_weight(self.rrf_k)),
+                (&meaning.sessions, weight),
+            ],
+        );
         fused.truncate(usize::from(SEARCH_DEPTH_CAP));
         let end = offset + usize::from(req.page.limit);
         let page = fused.get(offset..end.min(fused.len())).unwrap_or_default();
         let ids = page.iter().map(|(id, _)| *id);
         self.load(scope.org_id, &filter, ids, &mut views).await?;
-        keep_status(&mut views, req.status.as_deref());
-        Ok(SearchPage {
-            hits: hits(page, &[&lexical, &graph], &views),
-            next: (end < fused.len()).then_some(Position::Offset(end as u16)),
+        keep_status(&mut views, status);
+        Ok(Found {
+            page: SearchPage {
+                hits: hits(page, &[&lexical, &graph], &meaning.sessions, &views),
+                next: (end < fused.len()).then_some(Position::Offset(end as u16)),
+            },
+            lexical: lexical.sessions.len(),
+            graph: graph.sessions.len(),
+            meaning,
         })
+    }
+}
+
+/// What the semantic branch found.
+#[derive(Default)]
+struct Meaning {
+    /// Best first.
+    sessions: Vec<Ranked>,
+    /// Chunks the index named.
+    candidates: usize,
+    /// How many of them the store did not admit.
+    dropped: usize,
+    fallback: Option<Fallback>,
+}
+
+impl Meaning {
+    fn fallback(code: Fallback) -> Self {
+        Self {
+            fallback: Some(code),
+            ..Self::default()
+        }
+    }
+}
+
+/// A page, and how it came about.
+struct Found {
+    page: SearchPage,
+    lexical: usize,
+    graph: usize,
+    meaning: Meaning,
+}
+
+/// Logs the search and its outcome, but neither the query nor any text.
+fn log(
+    scope: &QueryScope,
+    req: &SearchRequest,
+    keys: usize,
+    found: &Result<Found>,
+    took: Duration,
+) {
+    let projects = match &scope.projects {
+        ProjectScope::All => "all".to_owned(),
+        ProjectScope::Only(ids) => ids.len().to_string(),
+    };
+    let statuses = match &req.status {
+        None => "any".to_owned(),
+        Some(all) => {
+            let names: Vec<&str> = all.iter().map(|s| s.as_str()).collect();
+            names.join(",")
+        }
+    };
+    let offset = match req.page.cursor {
+        Some(Position::Offset(n)) => n,
+        _ => 0,
+    };
+    let took_ms = took.as_millis() as u64;
+    match found {
+        Ok(found) => {
+            let fallback = found.meaning.fallback;
+            tracing::info!(
+                event = "search_finished",
+                input.org_id = %scope.org_id,
+                input.projects = projects,
+                input.statuses = statuses,
+                input.query_chars = req.query.chars().count(),
+                input.query_keys = keys,
+                input.limit = req.page.limit,
+                input.offset = offset,
+                output.lexical = found.lexical,
+                output.graph = found.graph,
+                output.semantic = found.meaning.sessions.len(),
+                output.candidates = found.meaning.candidates,
+                output.dropped = found.meaning.dropped,
+                output.hits = found.page.hits.len(),
+                output.more = found.page.next.is_some(),
+                output.mode = if fallback.is_none() { "hybrid" } else { "keywords" },
+                code = fallback,
+                took_ms,
+                "search answered"
+            );
+        }
+        Err(err) => {
+            let code = match err {
+                QueryError::InvalidArgument { .. } => "invalid_argument",
+                QueryError::ForbiddenScope => "forbidden_scope",
+                QueryError::NotFound => "not_found",
+                QueryError::Unavailable(_) => "unavailable",
+                QueryError::Internal(_) => "internal",
+            };
+            tracing::warn!(
+                event = "search_failed",
+                input.org_id = %scope.org_id,
+                input.projects = projects,
+                input.statuses = statuses,
+                input.query_chars = req.query.chars().count(),
+                input.query_keys = keys,
+                input.limit = req.page.limit,
+                input.offset = offset,
+                code,
+                took_ms,
+                "search gave no answer"
+            );
+        }
     }
 }
 
@@ -222,9 +416,12 @@ impl Search {
 impl SessionQuery for Search {
     async fn search(&self, scope: &QueryScope, req: SearchRequest) -> Result<SearchPage> {
         let start = Instant::now();
-        let found = self.search_now(scope, req).await;
-        self.latency.observe(start.elapsed());
-        found
+        let keys = query_keys(&req.query);
+        let found = self.search_now(scope, &req, &keys).await;
+        let took = start.elapsed();
+        self.latency.observe(took);
+        log(scope, &req, keys.len(), &found, took);
+        Ok(found?.page)
     }
 
     async fn related(&self, scope: &QueryScope, req: RelatedRequest) -> Result<RelatedPage> {
@@ -243,14 +440,14 @@ impl SessionQuery for Search {
         graph.sessions.retain(|s| s.session_id != req.session_id);
         graph.keep_status(req.status.as_deref());
         graph.sessions.truncate(usize::from(req.limit));
-        let fused = fuse(&Ranking::default(), &graph);
+        let fused = fuse(self.rrf_k, &[(&graph.sessions, graph_weight(self.rrf_k))]);
         let mut views = Views::new();
         let ids = fused.iter().map(|(id, _)| *id);
         self.load(scope.org_id, &filter, ids, &mut views).await?;
         keep_status(&mut views, req.status.as_deref());
         Ok(RelatedPage {
             source_session_id: req.session_id,
-            hits: hits(&fused, &[&graph], &views),
+            hits: hits(&fused, &[&graph], &[], &views),
         })
     }
 
@@ -452,22 +649,37 @@ fn by_score<T: Ord>(a: (f64, T), b: (f64, T)) -> Ordering {
     b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1))
 }
 
-/// Reciprocal rank fusion: session ids and scores, best first. No session is in
-/// both rankings.
-fn fuse(lexical: &Ranking, graph: &Ranking) -> Vec<(Uuid, f64)> {
-    let mut fused = Vec::new();
-    for (ranking, weight) in [(lexical, LEXICAL_WEIGHT), (graph, GRAPH_WEIGHT)] {
-        for (i, session) in ranking.sessions.iter().enumerate() {
-            fused.push((session.session_id, weight / (RRF_K + 1.0 + i as f64)));
+/// Within the cap, a session with a query word is above every one that only
+/// shares words with such a session, whatever `k` is. A small `k` sets the ranks
+/// of a list far apart, so that takes a small weight.
+fn graph_weight(k: f64) -> f64 {
+    let below_last = LEXICAL_WEIGHT * (k + 1.0) / (k + f64::from(SEARCH_DEPTH_CAP));
+    (1.0f64 / 3.0).min(0.99 * below_last)
+}
+
+/// Reciprocal rank fusion of weighted lists: session ids and scores, best first.
+/// A session in several lists gets the points of each.
+fn fuse(k: f64, lists: &[(&[Ranked], f64)]) -> Vec<(Uuid, f64)> {
+    let mut scores: HashMap<Uuid, f64> = HashMap::new();
+    for (sessions, weight) in lists {
+        for (i, session) in sessions.iter().enumerate() {
+            *scores.entry(session.session_id).or_default() += weight / (k + 1.0 + i as f64);
         }
     }
+    let mut fused = Vec::from_iter(scores);
     fused.sort_unstable_by(|a, b| by_score((a.1, a.0), (b.1, b.0)));
     fused
 }
 
-/// Builds the hits of `page` from the rankings they are in, without those that
-/// are not in `views` or no longer have a matching word.
-fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking], views: &Views) -> Vec<SearchHit> {
+/// Builds the hits of `page`, each from the first ranking it is in that still
+/// has a word for it, or else from `similar`. Leaves out those that are not in
+/// `views` or whose chunk is gone.
+fn hits(
+    page: &[(Uuid, f64)],
+    rankings: &[&Ranking],
+    similar: &[Ranked],
+    views: &Views,
+) -> Vec<SearchHit> {
     let wanted: HashSet<Uuid> = page.iter().map(|(id, _)| *id).collect();
     let found: Vec<_> = rankings
         .iter()
@@ -480,9 +692,9 @@ fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking], views: &Views) -> Vec<Searc
             (ranking.keys_of(&best), best)
         })
         .collect();
+    let similar: HashMap<Uuid, ChunkRef> = similar.iter().map(|s| (s.session_id, s.best)).collect();
 
-    let hit = |&(id, score): &(Uuid, f64)| {
-        let session = views.get(&id)?;
+    let by_words = |id: Uuid, score: f64, session: &SessionView| {
         let (keys, best) = found
             .iter()
             .find_map(|(keys, best)| Some((keys.get(&id)?, *best.get(&id)?)))?;
@@ -499,6 +711,19 @@ fn hits(page: &[(Uuid, f64)], rankings: &[&Ranking], views: &Views) -> Vec<Searc
             match_offsets: key_ranges(&best_chunk_text, &keys),
             best_chunk_text,
         })
+    };
+    let by_meaning = |id: Uuid, score: f64, session: &SessionView| {
+        Some(SearchHit {
+            session: summary(session),
+            score: score as f32,
+            matched_keywords: Vec::new(),
+            match_offsets: Vec::new(),
+            best_chunk_text: text(session, *similar.get(&id)?)?.to_owned(),
+        })
+    };
+    let hit = |&(id, score): &(Uuid, f64)| {
+        let session = views.get(&id)?;
+        by_words(id, score, session).or_else(|| by_meaning(id, score, session))
     };
     page.iter().filter_map(hit).collect()
 }
@@ -579,5 +804,14 @@ mod tests {
             RecordStoreError::Other(source()).into(),
             QueryError::Internal(_)
         ));
+    }
+
+    #[test]
+    fn a_session_with_a_query_word_is_above_those_without_for_every_k() {
+        let last_direct = |k| LEXICAL_WEIGHT / (k + f64::from(SEARCH_DEPTH_CAP));
+        for k in (1..=1000).map(f64::from) {
+            assert!(graph_weight(k) / (k + 1.0) < last_direct(k), "{k}");
+        }
+        assert_eq!(graph_weight(DEFAULT_RRF_K.into()), 1.0 / 3.0);
     }
 }

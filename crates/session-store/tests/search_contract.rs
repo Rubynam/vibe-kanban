@@ -27,12 +27,13 @@ use session_store::{
     http, in_memory_auth,
     mcp::McpConfig,
     ports::{
-        KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx, SessionFilter,
-        SessionView, StoreStats,
+        ChunkLocation, KeywordLookup, ProjectRecord, RecordStore, RecordStoreError, RecordTx,
+        SessionFilter, SessionView, StoreStats,
     },
     services::{
         ingest::{Event, Ingest},
         search::Search,
+        semantic::SemanticSettings,
     },
     state::AppState,
 };
@@ -98,6 +99,15 @@ impl RecordStore for WriteAfterRead {
         let found = self.0.sessions(org, ids, filter).await;
         self.write(org).await;
         found
+    }
+    async fn locate_chunks(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> StoreResult<Vec<ChunkLocation>> {
+        self.0.locate_chunks(org, ids, filter, status).await
     }
     async fn aliases(&self, org: Uuid, key: &str) -> StoreResult<Vec<String>> {
         self.0.aliases(org, key).await
@@ -196,6 +206,10 @@ impl Server {
 
     /// Searches `reads`, which must be a view of `records`.
     fn reading(records: Arc<dyn Records>, reads: Arc<dyn RecordStore>) -> Self {
+        Self::searching(records, Search::new(reads, Arc::new(KeepAll)))
+    }
+
+    fn searching(records: Arc<dyn Records>, search: Search) -> Self {
         let secrets: [String; 5] =
             std::array::from_fn(|_| sst::generate().expose_secret().to_owned());
         let token = |i: usize, org: Uuid, kind: &str| {
@@ -230,7 +244,7 @@ impl Server {
             records.clone(),
             Clock::system(),
         );
-        let query = Arc::new(Search::new(reads, Arc::new(KeepAll)));
+        let query = Arc::new(search);
         let state = AppState::new(
             auth,
             Arc::new(Ingest::new(records)),
@@ -776,6 +790,37 @@ async fn rest_and_mcp_give_the_same_answers() {
         assert!(rest.is_object());
         assert_eq!(rest, server.tool(tool, &args).await, "{path}");
     }
+}
+
+#[tokio::test]
+async fn rest_and_mcp_find_the_same_by_meaning() {
+    let records = common::records().await;
+    let server = Server::reading(records.clone(), records.clone());
+    let text = "The sign-in page reloads forever";
+    for n in [1, 2] {
+        server.add(n, None, text, "Done").await;
+    }
+    let mut chunks = Vec::new();
+    for n in [2, 1] {
+        let session = records.session(ORG_A, id(n)).await.unwrap().unwrap();
+        let turn = session.turns.values().next().unwrap();
+        chunks.push(turn.chunks()[0].id);
+    }
+    let (semantic, _) = common::fakes::suggest(chunks, SemanticSettings::default()).await;
+    let search = Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic));
+    let server = Server::searching(records, search);
+
+    let mut args = json!({"query": "vì sao đăng nhập lặp lại", "limit": 1});
+    for n in [2, 1] {
+        let rest = server.search(args.clone()).await.ok();
+        assert_eq!(ids(&rest), [id(n)]);
+        assert_eq!(rest["items"][0]["matched_keywords"], json!([]));
+        let snippet = rest["items"][0]["snippet"].as_str().unwrap();
+        assert!(snippet.starts_with(text), "{snippet}");
+        assert_eq!(rest, server.tool("search_sessions", &args).await);
+        args["cursor"] = rest["next_cursor"].clone();
+    }
+    assert_eq!(args["cursor"], Value::Null);
 }
 
 /// `/mcp` is mounted with the other routes: it carries `X-Store-Instance`,

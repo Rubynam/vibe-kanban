@@ -1,0 +1,110 @@
+[
+  {
+    "step": "the indexer starts"
+  },
+  {
+    "step": "two projects"
+  },
+  {
+    "step": "a session in each"
+  },
+  {
+    "step": "one in another org"
+  },
+  {
+    "step": "a token for one project",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "text": "The sign-in page reloads forever after the callback",
+          "matched_keywords": []
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "1",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 1,
+        "output.candidates": 1,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": false,
+        "output.mode": "hybrid"
+      }
+    ]
+  },
+  {
+    "step": "a token for no project",
+    "answer": {
+      "hits": [],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "0",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 0,
+        "output.candidates": 0,
+        "output.dropped": 0,
+        "output.hits": 0,
+        "output.more": false,
+        "output.mode": "hybrid"
+      }
+    ]
+  },
+  {
+    "step": "the other org",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000053",
+          "text": "The sign-in page reloads forever after the callback",
+          "matched_keywords": []
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000b",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 27,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 0,
+        "output.graph": 0,
+        "output.semantic": 1,
+        "output.candidates": 1,
+        "output.dropped": 0,
+        "output.hits": 1,
+        "output.more": false,
+        "output.mode": "hybrid"
+      }
+    ]
+  }
+]

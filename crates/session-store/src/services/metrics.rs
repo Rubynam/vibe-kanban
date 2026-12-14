@@ -176,6 +176,26 @@ async fn render_index(out: &mut String, index: &IndexStatus) -> Result<(), Recor
         "session_store_index_flush_duration_seconds",
         "Time taken to write one batch of changes to the vector index.",
     );
+    index.search_time.render(
+        out,
+        "session_store_search_semantic_duration_seconds",
+        "Time that searches spent on the embedder and the vector index.",
+    );
+    let name = "session_store_search_mode_total";
+    let _ = writeln!(
+        out,
+        "# HELP {name} Searches by mode, and why by keywords only."
+    );
+    let _ = writeln!(out, "# TYPE {name} counter");
+    for (fallback, count) in index.searches() {
+        let mode = if fallback.is_none() {
+            "hybrid"
+        } else {
+            "keywords"
+        };
+        let code = fallback.unwrap_or_default();
+        let _ = writeln!(out, "{name}{{mode=\"{mode}\",code=\"{code}\"}} {count}");
+    }
     Ok(())
 }
 

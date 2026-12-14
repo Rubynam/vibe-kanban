@@ -1,0 +1,52 @@
+[
+  {
+    "step": "the indexer starts"
+  },
+  {
+    "step": "two sessions with the word, one about sign-in"
+  },
+  {
+    "step": "a question with a word of both",
+    "answer": {
+      "hits": [
+        {
+          "session_id": "00000000-0000-4000-8000-000000000051",
+          "text": "The sign-in page reloads forever after the callback",
+          "matched_keywords": [
+            "sign",
+            "reloads"
+          ]
+        },
+        {
+          "session_id": "00000000-0000-4000-8000-000000000052",
+          "text": "reloads",
+          "matched_keywords": [
+            "reloads"
+          ]
+        }
+      ],
+      "more": false
+    },
+    "log": [
+      {
+        "level": "info",
+        "event": "search_finished",
+        "input.org_id": "00000000-0000-0000-0000-00000000000a",
+        "input.projects": "all",
+        "input.statuses": "any",
+        "input.query_chars": 15,
+        "input.query_keys": "<number>",
+        "input.limit": 10,
+        "input.offset": 0,
+        "output.lexical": 2,
+        "output.graph": 0,
+        "output.semantic": 1,
+        "output.candidates": 1,
+        "output.dropped": 0,
+        "output.hits": 2,
+        "output.more": false,
+        "output.mode": "hybrid"
+      }
+    ]
+  }
+]

@@ -1,0 +1,54 @@
+[
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "a session about sign-in",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000711",
+        "content_hash": "The sign-in page reloads forever after the callback",
+        "prompt": "The sign-in page reloads forever after the callback",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "the indexer stops",
+    "stop": "indexer"
+  },
+  {
+    "step": "someone deletes the collection",
+    "drop_collection": true
+  },
+  {
+    "step": "keywords only",
+    "search": {
+      "query": "reloads"
+    }
+  },
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "built again",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại"
+    }
+  }
+]

@@ -55,6 +55,7 @@ use crate::{
         ingest::Ingest,
         metrics::LatencyHistogram,
         search::Search,
+        semantic::SemanticSearch,
     },
     state::{AppState, Auth},
 };
@@ -201,13 +202,14 @@ pub fn in_memory_state_until(
         max_bytes: cfg.max_bytes,
     };
     let records = Arc::new(InMemoryRecordStore::new(limits));
-    state_over(records, cfg, tenancy, providers, clock, shutdown)
+    state_over(records, None, cfg, tenancy, providers, clock, shutdown)
 }
 
-/// The whole application over `records`. Its `/mcp` streams end when `shutdown`
-/// is cancelled.
+/// The whole application over `records`, searching by keyword only without
+/// `semantic`. Its `/mcp` streams end when `shutdown` is cancelled.
 pub fn state_over<R: RecordStore + SessionLocator + 'static>(
     records: Arc<R>,
+    semantic: Option<SemanticSearch>,
     cfg: &SessionStoreConfig,
     tenancy: &TenancyConfig,
     providers: ProviderRegistry,
@@ -216,7 +218,10 @@ pub fn state_over<R: RecordStore + SessionLocator + 'static>(
 ) -> AppState {
     let auth = in_memory_auth(&cfg.auth, tenancy, providers, records.clone(), clock);
     let latency = Arc::new(LatencyHistogram::default());
-    let search = Search::new(records.clone(), Arc::new(KeepAll)).with_latency(latency.clone());
+    let search = Search::new(records.clone(), Arc::new(KeepAll))
+        .with_latency(latency.clone())
+        .with_rrf_k(cfg.rrf_k)
+        .with_semantic(semantic);
     AppState::new(
         auth,
         Arc::new(Ingest::new(records)),
@@ -299,7 +304,7 @@ pub async fn run() -> Result<(), StartupError> {
 
     let shutdown = CancellationToken::new();
     let index = match &cfg.index {
-        Some(index) => Some((index_services(index).await?, index.qdrant_health_interval)),
+        Some(index) => Some((index_services(index).await?, index)),
         None => {
             tracing::info!(
                 event = "index_off",
@@ -318,21 +323,49 @@ pub async fn run() -> Result<(), StartupError> {
             let records = Arc::new(records.map_err(StartupError::Database)?);
             let id = records.instance_id();
             let feed: Arc<dyn IndexFeed> = records.clone();
-            let mut state = state_over(records, &cfg, &tenancy, providers, clock, shutdown.clone())
-                .with_store_instance(id);
-            if let Some(((embedder, index), interval)) = index {
+            let (mut semantic, mut status) = (None, None);
+            if let Some(((embedder, index), settings)) = index {
                 let health = IndexHealth::watch(
                     index.clone(),
                     Some(feed.clone()),
-                    interval,
+                    settings.qdrant_health_interval,
                     shutdown.clone(),
                 );
                 let health = health.await;
-                let indexer = Indexer::new(feed, index, embedder, health, Timing::default());
-                state = state.with_index(indexer.status());
+                let timing = Timing::default();
+                let indexer = Indexer::new(feed, index.clone(), embedder.clone(), health, timing);
+                let indexer_status = indexer.status();
+                status = Some(indexer_status.clone());
+                let settings = settings.semantic;
+                tracing::info!(
+                    weight = settings.weight,
+                    min_score = settings.min_score,
+                    max_sessions = settings.max_sessions,
+                    deadline_ms = settings.deadline.as_millis() as u64,
+                    "search by meaning is on"
+                );
+                semantic = Some(SemanticSearch::new(
+                    embedder,
+                    index,
+                    indexer_status,
+                    settings,
+                ));
                 indexing = Some(tokio::spawn(indexer.run(shutdown.clone())));
             }
-            state
+            let state = state_over(
+                records,
+                semantic,
+                &cfg,
+                &tenancy,
+                providers,
+                clock,
+                shutdown.clone(),
+            )
+            .with_store_instance(id);
+            match status {
+                Some(status) => state.with_index(status),
+                None => state,
+            }
         }
         None => {
             tracing::warn!(

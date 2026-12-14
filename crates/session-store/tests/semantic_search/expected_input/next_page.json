@@ -1,0 +1,64 @@
+[
+  {
+    "step": "the indexer starts",
+    "start": "indexer"
+  },
+  {
+    "step": "two sessions about sign-in",
+    "events": [
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000051",
+        "turn_id": "00000000-0000-4000-8000-000000000711",
+        "content_hash": "sign-in",
+        "prompt": "sign-in",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "session_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000052",
+        "project_id": null,
+        "name": null,
+        "executor": "CLAUDE_CODE",
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      },
+      {
+        "kind": "turn_upserted",
+        "session_id": "00000000-0000-4000-8000-000000000052",
+        "turn_id": "00000000-0000-4000-8000-000000000721",
+        "content_hash": "sign-in and an invoice",
+        "prompt": "sign-in and an invoice",
+        "summary": null,
+        "created_at": "2026-12-13T10:00:00Z",
+        "updated_at": "2026-12-13T10:00:00Z"
+      }
+    ]
+  },
+  {
+    "step": "the first page",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại",
+      "limit": 1
+    }
+  },
+  {
+    "step": "the next page",
+    "search": {
+      "query": "vì sao đăng nhập cứ lặp lại",
+      "limit": 1,
+      "page": "next"
+    }
+  }
+]

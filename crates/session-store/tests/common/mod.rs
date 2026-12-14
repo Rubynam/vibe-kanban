@@ -5,6 +5,8 @@
 
 #![allow(dead_code)]
 
+pub mod fakes;
+
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use session_store::{

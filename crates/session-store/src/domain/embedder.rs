@@ -22,6 +22,8 @@ pub struct ModelSpec {
     pub dim: u16,
     /// What an embedder may call the model in its replies.
     pub served_names: &'static [&'static str],
+    /// What to embed a search with. Stored text gets none.
+    pub query_instruction: &'static str,
 }
 
 const QWEN3_0_6B: ModelSpec = ModelSpec {
@@ -29,6 +31,8 @@ const QWEN3_0_6B: ModelSpec = ModelSpec {
     dim: 1024,
     // The first is its name in `embededmodel/models.conf`.
     served_names: &["qwen3-0.6b", "qwen3-embedding-0.6b"],
+    // The model's own. It ranked better than one about coding sessions.
+    query_instruction: "Given a web search query, retrieve relevant passages that answer the query",
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]

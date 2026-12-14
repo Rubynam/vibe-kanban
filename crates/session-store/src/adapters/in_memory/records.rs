@@ -29,9 +29,9 @@ use crate::{
     auth::ports::{SessionLocator, StoreError},
     domain::{EvictionKey, Mention, SessionStatus, StateTransition, eviction_key},
     ports::{
-        ChunkMention, EvictionCounts, KeywordHit, KeywordLookup, ProjectRecord, RecordStore,
-        RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView, StoreStats,
-        TurnHead, TurnRecord,
+        ChunkLocation, ChunkMention, EvictionCounts, KeywordHit, KeywordLookup, ProjectRecord,
+        RecordStore, RecordStoreError, RecordTx, SessionFilter, SessionRecord, SessionView,
+        StoreStats, TurnHead, TurnRecord,
     },
 };
 
@@ -239,6 +239,34 @@ impl RecordStore for InMemoryRecordStore {
             found.keywords.push(hit);
         }
         Ok(found)
+    }
+
+    /// Looks at every chunk of the org: no vector index works with this store.
+    async fn locate_chunks(
+        &self,
+        org_id: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> Result<Vec<ChunkLocation>> {
+        let ids: HashSet<&Uuid> = ids.iter().collect();
+        let data = read(&self.data);
+        let sessions = data.orgs.get(&org_id).into_iter();
+        let sessions = sessions.flat_map(|o| o.sessions.values()).filter(|s| {
+            filter.admits(&s.record)
+                && status.is_none_or(|wanted| wanted.contains(&s.record.payload.status))
+        });
+        let found = sessions.flat_map(|s| {
+            let chunks = s.turns.values().flat_map(|t| t.chunks());
+            let chunks = chunks.filter(|c| ids.contains(&c.id));
+            chunks.map(|c| ChunkLocation {
+                chunk_id: c.id,
+                session_id: s.record.id(),
+                turn_id: c.turn_id,
+                part: c.part,
+            })
+        });
+        Ok(found.collect())
     }
 
     async fn aliases(&self, org_id: Uuid, key: &str) -> Result<Vec<String>> {

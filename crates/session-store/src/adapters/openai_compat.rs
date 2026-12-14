@@ -16,8 +16,10 @@ use crate::{
     ports::{EmbedMode, Embedder, EmbedderError},
 };
 
-/// About 1.5 s of work on an M2 for chunks of 2,000 characters.
-const TEXTS_PER_REQUEST: usize = 8;
+/// llama-server has two slots, and a request with more texts takes both until
+/// it is done: with 8, a search had to wait 1.6 s for its vector, with 1 it
+/// waits 0.1 s. The indexer is about 6% slower for it.
+const TEXTS_PER_REQUEST: usize = 1;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(60);
 

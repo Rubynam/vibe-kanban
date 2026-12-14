@@ -1,9 +1,14 @@
 # Vibe Kanban with the session-store it sends its sessions to, and the Postgres
-# and Qdrant of that store. For trying it out on one machine: the ports are on
-# 127.0.0.1 only.
+# and Qdrant of that store. For trying it out on one machine.
 #
-# First fill in crates/session-store/.env (see the docker-compose.yml there), and
-# start the server to sign in to on port 3100 (see crates/remote/README.md):
+# First put this in crates/session-store/.env. The example config has a token
+# that is public, so keep the store on 127.0.0.1 with it:
+#   SESSION_STORE_JWT_SECRET=<openssl rand -base64 32>
+#   SESSION_STORE_POSTGRES_PASSWORD=<openssl rand -hex 32>
+#   SESSION_STORE_CONFIG_FILE=./session-store.example.toml
+#   SESSION_STORE_PORT=127.0.0.1:8090
+#   SESSION_STORE_PUBLIC_URL=http://localhost:8090
+# and start the server to sign in to on port 3100 (see crates/remote/README.md):
 #   cd crates/remote && docker compose --env-file .env.remote up -d
 # Then from this folder:
 #   docker compose up -d --build --wait      # http://localhost:3000

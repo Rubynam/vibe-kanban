@@ -33,6 +33,21 @@ Generate the JWT secret once:
 openssl rand -base64 48
 ```
 
+The stack also runs session-store, which keeps the sessions that local servers
+send it. Create `crates/session-store/.env`, without which the stack does not
+start:
+
+```env
+SESSION_STORE_JWT_SECRET=replace_with_openssl_rand_base64_32
+SESSION_STORE_POSTGRES_PASSWORD=replace_with_openssl_rand_hex_32
+SESSION_STORE_CONFIG_FILE=./session-store.example.toml
+SESSION_STORE_PORT=127.0.0.1:8090
+SESSION_STORE_PUBLIC_URL=http://localhost:8090
+```
+
+The token in the example config is public, so keep the store on `127.0.0.1` with
+it. Keep the Postgres password: the database is created with it.
+
 ## Run
 
 From the repo root:
@@ -59,11 +74,17 @@ This starts:
 - `remote-db`
 - `remote-server`
 - `electric`
+- `session-store`, with its own `postgres` and `qdrant`
+
+`pnpm run remote:dev` and `remote:dev:full` delete all data of the stack when they
+stop, the sessions in session-store included. To keep it, use the manual command
+above with `up -d`, and stop with `docker compose --env-file .env.remote down`.
 
 Default endpoints:
 
 - Remote API: `http://localhost:3000`
 - Postgres: `postgres://remote:remote@localhost:5433/remote`
+- session-store: `http://localhost:8090` (its Postgres and Qdrant have no port on the host)
 
 ## Optional Profiles
 
@@ -118,5 +139,9 @@ To run the desktop/local app against this remote stack:
 
 ```bash
 export VK_SHARED_API_BASE=http://localhost:3000
+# Optional: send sessions to session-store. Token and org of the example config.
+export SESSION_STORE_URL=http://localhost:8090
+export SESSION_STORE_API_TOKEN=sst_dev_local_server_token
+export SESSION_STORE_ORG_ID=00000000-0000-4000-8000-000000000001
 pnpm run dev
 ```

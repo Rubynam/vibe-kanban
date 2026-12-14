@@ -1,0 +1,65 @@
+@startuml agent-runner-architecture
+' How vibe-kanban connects to Claude: today, and a design that scales out.
+' "Today" is from crates/executors/src/executors/claude, crates/local-deployment/src/container.rs
+' and crates/services/src/services/approvals.rs. "Target" is a proposal, not built yet.
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam NoteBackgroundColor #ffffff
+skinparam NoteBorderColor #b5b8c0
+skinparam componentStyle rectangle
+skinparam packageTitleAlignment left
+skinparam RectangleBorderColor #b5b8c0
+skinparam RectangleBackgroundColor #fafafa
+skinparam ComponentBorderColor #2d3142
+skinparam ComponentBackgroundColor #ffffff
+skinparam DatabaseBorderColor #4f5d75
+skinparam DatabaseBackgroundColor #ececec
+skinparam nodesep 45
+skinparam ranksep 55
+
+title Connection to Claude: today and target (proposal)
+
+rectangle "**Today: one server owns every agent process**" as NOW {
+  component "Browser" as B1
+  rectangle "vibe-kanban server (one machine)" as SRV #ffffff {
+    component "API" as A1
+    component "In memory only\n<size:10>child processes, live logs,</size>\n<size:10>pending approvals</size>" as MEM #fbeae4
+    component "claude CLI\n<size:10>child process per run</size>" as C1
+    database "SQLite +\nworktrees" as D1
+  }
+  B1 --> A1
+  A1 --> MEM
+  MEM -[#bf4520]-> C1 : <color:#bf4520>JSON over</color>\n<color:#bf4520>stdin / stdout</color>
+  A1 --> D1
+}
+
+rectangle "**Target: servers hold no process, runners hold no state that matters**" as NEXT {
+  component "Browsers\n<size:10>many people, one board</size>" as B2
+  rectangle "Control plane (N replicas)" as CP #ffffff {
+    component "API\n<size:10>runs, approvals, permissions</size>" as A2
+    component "Runner gateway\n<size:10>leases, event log, decisions</size>" as GW #fbeae4
+  }
+  database "Postgres\n<size:10>run queue, leases,</size>\n<size:10>events, approvals</size>" as PG
+  rectangle "Runner pool (add machines to scale)" as POOL #ffffff {
+    component "Runner 1..N\n<size:10>capacity = slots</size>" as R
+    rectangle "Sandbox per run" as SB #f0f0f0 {
+      component "Agent adapter\n<size:10>Claude, Codex, ...</size>" as AD
+      component "claude CLI\n<size:10>JSON over stdin / stdout,</size>\n<size:10>inside the sandbox only</size>" as C2
+    }
+  }
+  database "Git + object store\n<size:10>branches, transcripts</size>" as GIT
+  B2 --> A2 : HTTPS + live stream
+  A2 --> PG
+  GW --> PG
+  R -[#bf4520]-> GW : <color:#bf4520>Runner protocol</color>\n<color:#bf4520>WebSocket, outbound only</color>
+  R --> AD
+  AD --> C2
+  R --> GIT : checkpoint
+}
+
+NOW -[hidden]right- NEXT
+@enduml

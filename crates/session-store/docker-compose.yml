@@ -1,5 +1,7 @@
 # session-store, the Postgres database that keeps its sessions, and the Qdrant
-# index made from it (spec 05).
+# index made from it (spec 05). Part of the remote stack, whose compose file
+# includes this one: run it from crates/remote. It also runs on its own, as below,
+# but that is another project, with other volumes.
 # Projects, sessions, turns and their text survive a restart, an update and
 # `docker compose down`. `docker compose down -v` deletes them; the local server
 # then notices the new, empty store and sends everything again. Sign-ins are

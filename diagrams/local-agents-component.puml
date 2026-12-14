@@ -1,0 +1,91 @@
+@startuml local-agents-component
+' High-level component design: every coding agent runs on the local machine.
+' Source: crates/executors/src/executors (one adapter per agent),
+'         crates/local-deployment/src/container.rs, crates/services/src/services
+
+!theme plain
+skinparam backgroundColor #f5f5f5
+skinparam defaultFontName Geist
+skinparam defaultFontColor #2d3142
+skinparam ArrowColor #4f5d75
+skinparam nodesep 30
+skinparam ranksep 45
+skinparam RectangleBorderColor #2d3142
+skinparam RectangleBackgroundColor #ffffff
+skinparam DatabaseBorderColor #4f5d75
+skinparam DatabaseBackgroundColor #ececec
+skinparam rectangle<<focal>> {
+  BackgroundColor #fbeae4
+  BorderColor #bf4520
+}
+skinparam rectangle<<user>> {
+  BackgroundColor #e6e8ec
+  BorderColor #5a6580
+}
+skinparam rectangle<<external>> {
+  BackgroundColor #f2f2f3
+  BorderColor #9aa0ad
+}
+skinparam rectangle<<scope>> {
+  BackgroundColor #fafafa
+  BorderColor #9aa0ad
+  BorderStyle dashed
+}
+hide stereotype
+
+title All coding agents on the local machine: component design
+
+rectangle "**Local machine**" as HOST <<scope>> {
+  rectangle "Web UI\n<size:10>board, chat, approvals</size>" as UI <<user>>
+
+  rectangle "**vibe-kanban server (one process)**" as SRV <<scope>> {
+    rectangle "API\n<size:10>crates/server, REST + WebSocket</size>" as API
+    rectangle "Approvals\n<size:10>pending requests, in memory</size>" as APR
+    rectangle "ContainerService\n<size:10>start, stop, watch, commit</size>" as CS
+    rectangle "MsgStore\n<size:10>live log per process, in memory</size>" as MS
+    rectangle "CodingAgent: one interface for all agents\n<size:10>spawn, spawn_follow_up, normalize_logs</size>\n<size:10>starts one child process per run, in the worktree</size>" as IF <<focal>>
+
+    rectangle "Claude adapter\n<size:10>two-way JSON</size>" as A1
+    rectangle "Codex adapter\n<size:10>JSON-RPC</size>" as A2
+    rectangle "ACP adapter\n<size:10>Agent Client Protocol</size>" as A3
+    rectangle "OpenCode adapter\n<size:10>HTTP client</size>" as A4
+    rectangle "One-way adapters\n<size:10>prompt in, JSON out</size>\n<size:10>no approvals in the app</size>" as A5
+  }
+
+  rectangle "**Agent CLIs**" as CLIS <<scope>> {
+    rectangle "Claude Code" as C1 <<external>>
+    rectangle "Codex\n<size:10>app-server</size>" as C2 <<external>>
+    rectangle "Gemini, Qwen, Copilot,\nACP registry agents" as C3 <<external>>
+    rectangle "OpenCode\n<size:10>serve on 127.0.0.1</size>" as C4 <<external>>
+    rectangle "Amp, Cursor, Droid" as C5 <<external>>
+  }
+
+  database "SQLite\n<size:10>workspaces, sessions,</size>\n<size:10>processes</size>" as DB
+  database "Git worktrees\n<size:10>one branch per workspace</size>" as WT
+  database "Home folder\n<size:10>agent sign-ins, sessions</size>" as HOME
+}
+
+rectangle "Model providers (internet)\n<size:10>Anthropic, OpenAI, Google, ...</size>" as CLOUD <<external>>
+
+UI -[#2e5aa8]-> API
+API --> APR : allow / deny
+API --> CS
+MS -up-> API : live logs
+CS --> IF : start run
+CS -left-> DB
+IF -up-> APR : ask
+IF -right-> MS : one log format
+IF --> A1
+IF --> A2
+IF --> A3
+IF --> A4
+IF --> A5
+A1 -[#bf4520]-> C1 : stdin / stdout
+A2 -[#bf4520]-> C2 : stdin / stdout
+A3 -[#bf4520]-> C3 : stdin / stdout
+A4 -[#bf4520]-> C4 : HTTP
+A5 -[#bf4520]-> C5 : stdin / stdout
+CLIS --> WT : read, edit,\nrun commands
+CLIS --> HOME
+CLIS --> CLOUD : HTTPS
+@enduml

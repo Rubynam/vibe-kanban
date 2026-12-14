@@ -13,7 +13,6 @@ use crate::{
         OAuthTokenValidator, ProviderRegistry,
     },
     azure_blob::AzureBlobService,
-    billing::BillingService,
     config::RemoteServerConfig,
     db, digest,
     github_app::GitHubAppService,
@@ -27,10 +26,10 @@ pub struct Server;
 impl Server {
     #[instrument(
         name = "remote_server",
-        skip(config, billing),
+        skip(config),
         fields(listen_addr = %config.listen_addr)
     )]
-    pub async fn run(config: RemoteServerConfig, billing: BillingService) -> anyhow::Result<()> {
+    pub async fn run(config: RemoteServerConfig) -> anyhow::Result<()> {
         let pool = db::create_pool(&config.database_url)
             .await
             .context("failed to create postgres pool")?;
@@ -162,12 +161,6 @@ impl Server {
             }
         };
 
-        if billing.is_configured() {
-            tracing::info!("Billing provider configured");
-        } else {
-            tracing::info!("Billing provider not configured");
-        }
-
         let analytics = match AnalyticsConfig::from_env() {
             Some(analytics_config) => {
                 tracing::info!("PostHog analytics configured");
@@ -213,7 +206,6 @@ impl Server {
             r2,
             azure_blob,
             github_app,
-            billing,
             analytics,
         );
 

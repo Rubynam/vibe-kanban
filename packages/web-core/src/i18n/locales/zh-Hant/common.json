@@ -356,7 +356,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "需要工作區",
-    "inProgressNeedsWorkspace": "將 {{issue}} 移到進行中之前，請先連結一個工作區。進行中表示代理正在該工作區處理此問題。",
+    "inProgressNeedsWorkspace": "將 {{issue}} 移到進行中會依其草稿卡片建立工作區並在其中啟動代理。請先在該卡片上選擇儲存庫和分支（最近或瀏覽），或點擊建立，或連結一個現有工作區。",
+    "thisIssue": "此問題",
+    "createWorkspaceForIssueErrorTitle": "無法建立工作區",
+    "createWorkspaceForIssueError": "為該問題建立工作區失敗。",
     "newIssueCannotStartInProgress": "新問題還沒有工作區。請先以其他狀態建立，連結工作區後再移到進行中。",
     "runAgentErrorTitle": "無法執行代理",
     "runAgentError": "無法在連結的工作區中啟動代理。",

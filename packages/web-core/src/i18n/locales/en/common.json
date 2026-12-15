@@ -371,7 +371,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "Workspace needed",
-    "inProgressNeedsWorkspace": "Link a workspace to {{issue}} before moving it to In progress. In progress means an agent works on the issue in that workspace.",
+    "inProgressNeedsWorkspace": "Moving {{issue}} to In progress creates a workspace from its Draft card and starts the agent there. Pick a repository and branch on that card first (Recent or Browse), or click Create or link an existing workspace.",
+    "thisIssue": "this issue",
+    "createWorkspaceForIssueErrorTitle": "Could not create the workspace",
+    "createWorkspaceForIssueError": "Failed to create a workspace for the issue.",
     "newIssueCannotStartInProgress": "A new issue has no workspace yet. Create it in another status, link a workspace, then move it to In progress.",
     "runAgentErrorTitle": "Could not run the agent",
     "runAgentError": "Failed to start the agent in the linked workspace.",

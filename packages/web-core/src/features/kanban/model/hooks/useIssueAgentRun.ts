@@ -7,6 +7,10 @@ import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { workspacesApi } from '@/shared/lib/api';
 import { buildWorkspaceCreatePrompt } from '@/shared/lib/workspaceCreateState';
 import { isInProgressStatusName } from '@/features/kanban/model/inProgressStatus';
+import {
+  selectPendingLinksForIssue,
+  usePendingWorkspaceLinksStore,
+} from '@/shared/stores/usePendingWorkspaceLinksStore';
 
 /**
  * "In progress" means an agent works on the issue in a workspace linked to it.
@@ -18,6 +22,52 @@ export function useIssueAgentRun() {
   const runtime = useAppRuntime();
   const { userId } = useAuth();
   const { getStatus, getIssue, getWorkspacesForIssue } = useProjectContext();
+  const pendingLinks = usePendingWorkspaceLinksStore((state) => state.links);
+
+  /**
+   * Local IDs of workspaces linked to the issue: synced ones, plus links made
+   * here that the synced list does not show yet. Newest first; only those
+   * this user owns on this machine can run the agent.
+   */
+  const getRunnableWorkspaceIds = useCallback(
+    (issueId: string): string[] => {
+      const synced = getWorkspacesForIssue(issueId);
+      const syncedIds = new Set(
+        synced
+          .map((ws) => ws.local_workspace_id)
+          .filter((id): id is string => id !== null)
+      );
+      const pending = selectPendingLinksForIssue(
+        pendingLinks,
+        issueId,
+        syncedIds
+      )
+        .filter((link) => !link.archived)
+        .map((link) => ({
+          id: link.localWorkspaceId,
+          at: new Date(link.linkedAt).toISOString(),
+        }));
+      const owned = synced
+        .filter(
+          (ws) =>
+            !ws.archived &&
+            !!ws.local_workspace_id &&
+            ws.owner_user_id === userId
+        )
+        .map((ws) => ({ id: ws.local_workspace_id!, at: ws.updated_at }));
+      return [...pending, ...owned]
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .map((ws) => ws.id);
+    },
+    [getWorkspacesForIssue, pendingLinks, userId]
+  );
+
+  const hasLinkedWorkspace = useCallback(
+    (issueId: string) =>
+      getWorkspacesForIssue(issueId).length > 0 ||
+      selectPendingLinksForIssue(pendingLinks, issueId, new Set()).length > 0,
+    [getWorkspacesForIssue, pendingLinks]
+  );
 
   const isInProgressStatus = useCallback(
     (statusId: string) => {
@@ -32,8 +82,8 @@ export function useIssueAgentRun() {
     (issueId: string, statusId: string): boolean =>
       !isInProgressStatus(statusId) ||
       getIssue(issueId)?.status_id === statusId ||
-      getWorkspacesForIssue(issueId).length > 0,
-    [isInProgressStatus, getIssue, getWorkspacesForIssue]
+      hasLinkedWorkspace(issueId),
+    [isInProgressStatus, getIssue, hasLinkedWorkspace]
   );
 
   /**
@@ -72,18 +122,11 @@ export function useIssueAgentRun() {
       );
       if (!prompt) return;
 
-      const workspace = getWorkspacesForIssue(issueId)
-        .filter(
-          (ws) =>
-            !ws.archived &&
-            !!ws.local_workspace_id &&
-            ws.owner_user_id === userId
-        )
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-      if (!workspace?.local_workspace_id) return;
+      const [workspaceId] = getRunnableWorkspaceIds(issueId);
+      if (!workspaceId) return;
 
       try {
-        await workspacesApi.runAgent(workspace.local_workspace_id, prompt);
+        await workspacesApi.runAgent(workspaceId, prompt);
       } catch (error) {
         await ErrorDialog.show({
           title: t('kanban.runAgentErrorTitle'),
@@ -93,7 +136,7 @@ export function useIssueAgentRun() {
         });
       }
     },
-    [runtime, getIssue, getWorkspacesForIssue, userId, t]
+    [runtime, getIssue, getRunnableWorkspaceIds, t]
   );
 
   return {

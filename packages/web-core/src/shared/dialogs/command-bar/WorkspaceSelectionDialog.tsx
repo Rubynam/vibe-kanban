@@ -6,6 +6,7 @@ import { defineModal } from '@/shared/lib/modals';
 import { ApiError, workspacesApi } from '@/shared/lib/api';
 import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
 import { ErrorDialog } from '@vibe/ui/components/ErrorDialog';
+import { usePendingWorkspaceLinksStore } from '@/shared/stores/usePendingWorkspaceLinksStore';
 import { useProjectWorkspaceCreateDraft } from '@/shared/hooks/useProjectWorkspaceCreateDraft';
 import {
   buildLinkedIssueCreateState,
@@ -78,6 +79,9 @@ function WorkspaceSelectionContent({
 
   const [search, setSearch] = useState('');
   const [isLinking, setIsLinking] = useState(false);
+  const addPendingLink = usePendingWorkspaceLinksStore(
+    (state) => state.addLink
+  );
 
   // Capture focus when dialog opens and reset state
   useEffect(() => {
@@ -144,7 +148,14 @@ function WorkspaceSelectionContent({
       setIsLinking(true);
       try {
         await workspacesApi.linkToIssue(workspaceId, projectId, issueId);
-        // Success - close dialog. UI will auto-update via Electric sync.
+        // Show the link at once: the synced workspace list can lag behind.
+        const linked = allWorkspaces.find((ws) => ws.id === workspaceId);
+        addPendingLink({
+          issueId,
+          localWorkspaceId: workspaceId,
+          name: linked?.name ?? null,
+          archived: linked?.isArchived ?? false,
+        });
         modal.hide();
       } catch (err) {
         const errorMessage =
@@ -160,7 +171,7 @@ function WorkspaceSelectionContent({
         setIsLinking(false);
       }
     },
-    [projectId, issueId, isLinking, modal, t]
+    [projectId, issueId, isLinking, modal, t, allWorkspaces, addPendingLink]
   );
 
   const handleCreateNewWorkspace = useCallback(async () => {

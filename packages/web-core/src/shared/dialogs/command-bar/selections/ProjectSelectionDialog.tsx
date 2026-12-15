@@ -222,12 +222,14 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
             const { persisted } = updateIssue(issueId, {
               status_id: result.statusId,
             });
+            persisted.catch((err) => {
+              console.error('Failed to update issue status:', err);
+            });
+            // Do not wait for `persisted`: it resolves only once Electric has
+            // synced the change back, which can take tens of seconds. The
+            // check above is the one the server applies.
             if (startsAgent) {
-              persisted
-                .then(() => runAgentForIssue(issueId))
-                .catch((err) => {
-                  console.error('Failed to update issue status:', err);
-                });
+              void runAgentForIssue(issueId);
             }
           }
         })();

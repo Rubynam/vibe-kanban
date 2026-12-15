@@ -7,6 +7,7 @@ import { useAuth } from '@/shared/hooks/auth/useAuth';
 import { useOrgContext } from '@/shared/hooks/useOrgContext';
 import { useUserContext } from '@/shared/hooks/useUserContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useProjectWorkspaceCreateDraft } from '@/shared/hooks/useProjectWorkspaceCreateDraft';
 import { workspacesApi } from '@/shared/lib/api';
@@ -17,6 +18,7 @@ import {
   buildWorkspaceCreateInitialState,
   buildWorkspaceCreatePrompt,
 } from '@/shared/lib/workspaceCreateState';
+import { IssueRepoPickerContainer } from './IssueRepoPickerContainer';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { DeleteWorkspaceDialog } from '@vibe/ui/components/DeleteWorkspaceDialog';
 import type { WorkspaceWithStats } from '@vibe/ui/components/IssueWorkspaceCard';
@@ -37,6 +39,7 @@ export function IssueWorkspacesSectionContainer({
   const { t } = useTranslation('common');
   const { projectId } = useParams({ strict: false });
   const appNavigation = useAppNavigation();
+  const runtime = useAppRuntime();
   const { openWorkspaceCreateFromState } = useProjectWorkspaceCreateDraft();
   const { userId } = useAuth();
   const { workspaces } = useUserContext();
@@ -115,6 +118,20 @@ export function IssueWorkspacesSectionContainer({
     userId,
     localWorkspacesById,
   ]);
+
+  // Local, unarchived workspaces not linked to any issue yet: the draft card
+  // offers to link one of these before creating another.
+  const linkableWorkspaceCount = useMemo(() => {
+    const linkedToIssue = new Set(
+      workspaces
+        .filter((workspace) => workspace.issue_id !== null)
+        .map((workspace) => workspace.local_workspace_id)
+        .filter((id): id is string => id !== null)
+    );
+    return activeWorkspaces.filter(
+      (workspace) => !workspace.isArchived && !linkedToIssue.has(workspace.id)
+    ).length;
+  }, [workspaces, activeWorkspaces]);
 
   const isLoading = projectLoading || orgLoading;
   const shouldAnimateCreateButton = useMemo(() => {
@@ -310,6 +327,13 @@ export function IssueWorkspacesSectionContainer({
       onUnlinkWorkspace={handleUnlinkWorkspace}
       onDeleteWorkspace={handleDeleteWorkspace}
       shouldAnimateCreateButton={shouldAnimateCreateButton}
+      linkableWorkspaceCount={runtime === 'local' ? linkableWorkspaceCount : 0}
+      onLinkExistingWorkspace={handleLinkWorkspace}
+      repoPicker={
+        runtime === 'local' && projectId ? (
+          <IssueRepoPickerContainer projectId={projectId} />
+        ) : undefined
+      }
     />
   );
 }

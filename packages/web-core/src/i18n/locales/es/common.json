@@ -114,6 +114,9 @@
     "label": "Etiqueta"
   },
   "workspaces": {
+    "linkExisting": "Vincular existente",
+    "linkableAvailable_one": "{{count}} workspace local sin vincular",
+    "linkableAvailable_other": "{{count}} workspaces locales sin vincular",
     "title": "Espacios de trabajo",
     "searchPlaceholder": "Buscar...",
     "active": "Activo",
@@ -492,6 +495,12 @@
       "chatStep": "¿En qué te gustaría trabajar?"
     },
     "repoPicker": {
+      "label": "Repositorios",
+      "projectHint": "Se usan en los nuevos espacios de trabajo de este proyecto",
+      "empty": "Ningún repositorio seleccionado",
+      "remove": "Quitar {{name}}",
+      "noRecent": "No hay otros repositorios recientes. Usa Explorar.",
+      "loadError": "No se pudieron cargar los repositorios",
       "actions": {
         "recent": "Recientes",
         "browse": "Explorar",

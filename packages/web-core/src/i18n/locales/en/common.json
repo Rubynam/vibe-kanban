@@ -128,6 +128,9 @@
     "label": "Label"
   },
   "workspaces": {
+    "linkExisting": "Link existing",
+    "linkableAvailable_one": "{{count}} local workspace not linked",
+    "linkableAvailable_other": "{{count}} local workspaces not linked",
     "title": "Workspaces",
     "searchPlaceholder": "Search...",
     "active": "Active",
@@ -506,6 +509,12 @@
       "chatStep": "What would you like to work on?"
     },
     "repoPicker": {
+      "label": "Repositories",
+      "projectHint": "Used for new workspaces in this project",
+      "empty": "No repository selected",
+      "remove": "Remove {{name}}",
+      "noRecent": "No other recent repositories. Browse for one instead.",
+      "loadError": "Could not load the repositories",
       "actions": {
         "recent": "Recent",
         "browse": "Browse",

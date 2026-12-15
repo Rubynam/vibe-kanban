@@ -114,6 +114,8 @@
     "label": "标签"
   },
   "workspaces": {
+    "linkExisting": "关联现有",
+    "linkableAvailable_other": "{{count}} 个未关联的本地工作区",
     "title": "工作区",
     "searchPlaceholder": "搜索...",
     "active": "活跃",
@@ -492,6 +494,12 @@
       "chatStep": "你想做什么工作？"
     },
     "repoPicker": {
+      "label": "仓库",
+      "projectHint": "用于此项目的新工作区",
+      "empty": "未选择仓库",
+      "remove": "移除 {{name}}",
+      "noRecent": "没有其他最近使用的仓库，请浏览选择。",
+      "loadError": "无法加载仓库",
       "actions": {
         "recent": "最近",
         "browse": "浏览",

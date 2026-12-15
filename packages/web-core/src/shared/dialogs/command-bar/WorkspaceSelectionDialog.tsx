@@ -88,15 +88,18 @@ function WorkspaceSelectionContent({
     }
   }, [modal.visible]);
 
-  // Get IDs of workspaces already linked to this issue
+  // IDs of local workspaces already linked to an issue (this one or another):
+  // linking one of those again is refused by the server.
   const linkedLocalWorkspaceIds = useMemo(() => {
-    const remoteWorkspaces = getWorkspacesForIssue(issueId);
     return new Set(
-      remoteWorkspaces
+      [
+        ...getWorkspacesForIssue(issueId),
+        ...workspaces.filter((w) => w.issue_id !== null),
+      ]
         .map((w) => w.local_workspace_id)
         .filter((id): id is string => id !== null)
     );
-  }, [getWorkspacesForIssue, issueId]);
+  }, [getWorkspacesForIssue, issueId, workspaces]);
 
   // Combine active and archived workspaces with archived flag
   const allWorkspaces = useMemo(() => {

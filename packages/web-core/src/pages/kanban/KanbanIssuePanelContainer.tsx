@@ -19,6 +19,8 @@ import { SearchableTagDropdownContainer } from '@/shared/components/SearchableTa
 import { IssueCommentsSectionContainer } from './IssueCommentsSectionContainer';
 import { IssueSubIssuesSectionContainer } from './IssueSubIssuesSectionContainer';
 import { IssueRelationshipsSectionContainer } from './IssueRelationshipsSectionContainer';
+import { IssueRepoPickerContainer } from './IssueRepoPickerContainer';
+import { useAppRuntime } from '@/shared/hooks/useAppRuntime';
 import { IssueWorkspacesSectionContainer } from './IssueWorkspacesSectionContainer';
 import {
   KanbanIssuePanel,
@@ -83,6 +85,7 @@ export function KanbanIssuePanelContainer({
   const routeState = useCurrentKanbanRouteState();
 
   const { openWorkspaceCreateFromState } = useProjectWorkspaceCreateDraft();
+  const runtime = useAppRuntime();
   const { workspaces } = useUserContext();
   const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
 
@@ -1092,6 +1095,11 @@ export function KanbanIssuePanelContainer({
       renderDescriptionEditor={(props) => (
         <WYSIWYGEditor {...props} localAttachments={localAttachments} />
       )}
+      renderRepoPicker={
+        runtime === 'local' && projectId
+          ? () => <IssueRepoPickerContainer projectId={projectId} />
+          : undefined
+      }
       renderWorkspacesSection={(issueId) => (
         <IssueWorkspacesSectionContainer issueId={issueId} />
       )}

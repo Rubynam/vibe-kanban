@@ -1,9 +1,11 @@
+import type { ReactNode } from 'react';
 import { cn } from '../lib/cn';
 import { useTranslation } from 'react-i18next';
 import {
   GitPullRequestIcon,
   DotsThreeIcon,
   LinkBreakIcon,
+  LinkIcon,
   TrashIcon,
   PlayIcon,
   HandIcon,
@@ -60,6 +62,10 @@ export interface IssueWorkspaceCreateCardProps {
   onClick?: () => void;
   className?: string;
   shouldAnimateCreateButton?: boolean;
+  repoPicker?: ReactNode;
+  /** Local workspaces not yet linked to any issue; links one instead of creating. */
+  linkableWorkspaceCount?: number;
+  onLinkExisting?: () => void;
 }
 
 interface IssueWorkspaceCardContainerProps {
@@ -315,8 +321,14 @@ export function IssueWorkspaceCreateCard({
   onClick,
   className,
   shouldAnimateCreateButton = false,
+  repoPicker,
+  linkableWorkspaceCount = 0,
+  onLinkExisting,
 }: IssueWorkspaceCreateCardProps) {
   const { t } = useTranslation('common');
+  const canLink = !!onLinkExisting && linkableWorkspaceCount > 0;
+  const primaryClassName =
+    'shrink-0 rounded-sm px-base py-half text-cta h-cta flex items-center gap-half bg-brand-secondary text-on-brand hover:bg-brand-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
 
   return (
     <IssueWorkspaceCardContainer
@@ -330,21 +342,51 @@ export function IssueWorkspaceCreateCard({
         </div>
       </div>
 
+      {repoPicker}
+
       <div className="flex items-center justify-between gap-base">
         <span className="text-sm text-low truncate">
-          {t('workspaces.newWorkspace')}
+          {canLink
+            ? t('workspaces.linkableAvailable', {
+                count: linkableWorkspaceCount,
+              })
+            : t('workspaces.newWorkspace')}
         </span>
-        <button
-          type="button"
-          onClick={onClick}
-          disabled={!onClick}
-          className={cn(
-            'shrink-0 rounded-sm px-base py-half text-cta h-cta flex items-center bg-brand-secondary text-on-brand hover:bg-brand-hover transition-colors disabled:opacity-50 disabled:cursor-not-allowed',
-            shouldAnimateCreateButton && 'create-issue-attention'
-          )}
-        >
-          {t('buttons.create')}
-        </button>
+        {canLink ? (
+          <div className="flex shrink-0 items-center gap-base">
+            <button
+              type="button"
+              onClick={onClick}
+              disabled={!onClick}
+              className="text-sm text-low hover:text-high disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {t('buttons.create')}
+            </button>
+            <button
+              type="button"
+              onClick={onLinkExisting}
+              className={cn(
+                primaryClassName,
+                shouldAnimateCreateButton && 'create-issue-attention'
+              )}
+            >
+              <LinkIcon className="size-icon-xs" weight="bold" />
+              {t('workspaces.linkExisting')}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onClick}
+            disabled={!onClick}
+            className={cn(
+              primaryClassName,
+              shouldAnimateCreateButton && 'create-issue-attention'
+            )}
+          >
+            {t('buttons.create')}
+          </button>
+        )}
       </div>
     </IssueWorkspaceCardContainer>
   );

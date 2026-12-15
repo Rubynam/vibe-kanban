@@ -150,6 +150,7 @@ export interface KanbanIssuePanelProps {
   onDismissAttachmentError?: () => void;
 
   // Edit-mode section renderers
+  renderRepoPicker?: () => ReactNode;
   renderWorkspacesSection?: (issueId: string) => ReactNode;
   renderRelationshipsSection?: (issueId: string) => ReactNode;
   renderSubIssuesSection?: (issueId: string) => ReactNode;
@@ -190,6 +191,7 @@ export function KanbanIssuePanel({
   isUploading,
   attachmentError,
   onDismissAttachmentError,
+  renderRepoPicker,
   renderWorkspacesSection,
   renderRelationshipsSection,
   renderSubIssuesSection,
@@ -484,6 +486,11 @@ export function KanbanIssuePanel({
             )}
           </div>
         </div>
+
+        {/* Repositories for the issue's workspace (Create mode only) */}
+        {isCreateMode && renderRepoPicker && (
+          <div className="p-base border-t">{renderRepoPicker()}</div>
+        )}
 
         {/* Create Draft Workspace Toggle (Create mode only) */}
         {isCreateMode && (

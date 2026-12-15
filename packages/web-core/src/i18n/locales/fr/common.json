@@ -114,6 +114,9 @@
     "label": "Libellé"
   },
   "workspaces": {
+    "linkExisting": "Lier un existant",
+    "linkableAvailable_one": "{{count}} workspace local non lié",
+    "linkableAvailable_other": "{{count}} workspaces locaux non liés",
     "title": "Espaces de travail",
     "searchPlaceholder": "Rechercher...",
     "active": "Actif",
@@ -492,6 +495,12 @@
       "chatStep": "Sur quoi voulez-vous travailler ?"
     },
     "repoPicker": {
+      "label": "Dépôts",
+      "projectHint": "Utilisés pour les nouveaux espaces de travail de ce projet",
+      "empty": "Aucun dépôt sélectionné",
+      "remove": "Retirer {{name}}",
+      "noRecent": "Aucun autre dépôt récent. Parcourez vos dossiers.",
+      "loadError": "Impossible de charger les dépôts",
       "actions": {
         "recent": "Récents",
         "browse": "Parcourir",

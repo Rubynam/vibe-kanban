@@ -7,15 +7,12 @@ import {
 import type { ReactNode } from 'react';
 import {
   LayoutIcon,
-  DownloadSimpleIcon,
   PlusIcon,
   KanbanIcon,
   SpinnerIcon,
-  StarIcon,
   type Icon,
 } from '@phosphor-icons/react';
 import { cn } from '../lib/cn';
-import { AppBarSocialLink } from './AppBarSocialLink';
 import {
   Popover,
   PopoverTrigger,
@@ -24,12 +21,6 @@ import {
 } from './Popover';
 import { Tooltip } from './Tooltip';
 import { useTranslation } from 'react-i18next';
-
-function formatStarCount(count: number): string {
-  if (count < 1000) return String(count);
-  const k = count / 1000;
-  return k >= 10 ? `${Math.floor(k)}k` : `${k.toFixed(1)}k`;
-}
 
 function getProjectInitials(name: string): string {
   const trimmed = name.trim();
@@ -45,14 +36,12 @@ function getProjectInitials(name: string): string {
 interface AppBarProps {
   projects: AppBarProject[];
   onCreateProject: () => void;
-  onExportClick?: () => void;
   onWorkspacesClick: () => void;
   showWorkspacesButton?: boolean;
   onProjectClick: (projectId: string) => void;
   onProjectsDragEnd: (result: DropResult) => void;
   isSavingProjectOrder?: boolean;
   isWorkspacesActive: boolean;
-  isExportActive?: boolean;
   activeProjectId: string | null;
   isSignedIn?: boolean;
   isLoadingProjects?: boolean;
@@ -61,13 +50,9 @@ interface AppBarProps {
   onHoverEnd?: () => void;
   notificationBell?: ReactNode;
   userPopover?: ReactNode;
-  starCount?: number | null;
-  onlineCount?: number | null;
   appVersion?: string | null;
   updateVersion?: string | null;
   onUpdateClick?: () => void;
-  githubIconPath: string;
-  discordIconPath: string;
 }
 
 export interface AppBarProject {
@@ -88,7 +73,7 @@ const appBarItemBaseClassName =
   'flex items-center justify-center w-10 h-10 rounded-lg text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand';
 
 type AppBarSection = {
-  key: 'local' | 'projects' | 'export';
+  key: 'local' | 'projects';
   label: string;
   items: AppBarSectionItem[];
 };
@@ -144,14 +129,12 @@ function getStandardAppBarButtonClassName({
 export function AppBar({
   projects,
   onCreateProject,
-  onExportClick,
   onWorkspacesClick,
   showWorkspacesButton = true,
   onProjectClick,
   onProjectsDragEnd,
   isSavingProjectOrder,
   isWorkspacesActive,
-  isExportActive = false,
   activeProjectId,
   isSignedIn,
   isLoadingProjects,
@@ -160,13 +143,9 @@ export function AppBar({
   onHoverEnd,
   notificationBell,
   userPopover,
-  starCount,
-  onlineCount,
   appVersion,
   updateVersion,
   onUpdateClick,
-  githubIconPath,
-  discordIconPath,
 }: AppBarProps) {
   const { t } = useTranslation('common');
   const sections: AppBarSection[] = [];
@@ -232,23 +211,6 @@ export function AppBar({
       key: 'projects',
       label: 'Projects',
       items: projectSectionItems,
-    });
-  }
-
-  if (isSignedIn && onExportClick) {
-    sections.push({
-      key: 'export',
-      label: 'Export',
-      items: [
-        {
-          key: 'export-data',
-          kind: 'icon-button',
-          label: 'Export data',
-          icon: DownloadSimpleIcon,
-          isActive: isExportActive,
-          onClick: onExportClick,
-        },
-      ],
     });
   }
 
@@ -407,31 +369,10 @@ export function AppBar({
         </div>
       ))}
 
-      {/* Bottom section: Notifications + User popover + GitHub + Discord */}
+      {/* Bottom section: Notifications + User popover + version */}
       <div className="mt-auto pt-base flex flex-col items-center gap-4">
         {notificationBell}
         {userPopover}
-        <AppBarSocialLink
-          href="https://github.com/BloopAI/vibe-kanban"
-          label="Star on GitHub"
-          iconPath={githubIconPath}
-          badge={
-            starCount != null && (
-              <>
-                <StarIcon size={10} weight="fill" />
-                {formatStarCount(starCount)}
-              </>
-            )
-          }
-        />
-        <AppBarSocialLink
-          href="https://discord.gg/AC4nwVtJM3"
-          label="Join our Discord"
-          iconPath={discordIconPath}
-          badge={
-            onlineCount != null && (onlineCount > 999 ? '999+' : onlineCount)
-          }
-        />
         {updateVersion ? (
           <Tooltip content={`Update to v${updateVersion}`} side="right">
             <button

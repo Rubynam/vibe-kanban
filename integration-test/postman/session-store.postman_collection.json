@@ -1,0 +1,3189 @@
+{
+  "info": {
+    "_postman_id": "33c0c033-077b-50be-8deb-dd68ba3f9739",
+    "name": "Vibe Kanban – Session store (integration test)",
+    "description": "Chuyển từ bộ test cũ `requests/*.json` + `run.sh` (đã xoá; collection này là nguồn chính). Mỗi file là một folder, mỗi bước là một request; bước có nhiều câu `queries` thành nhiều request.\n\nChạy `00-data` trước: nó xoá dữ liệu cũ, gửi 11 session mẫu và lưu `project`, `other_project`. Các folder sau dựa vào dữ liệu đó. Đường dẫn tính từ `/v1/orgs/{{org_id}}/`. Token `write_token`/`read_token` là giá trị test công khai trong `integration-test/config.toml`, chỉ dùng cho store test.\n\nPhần `expect` cũ nằm trong mô tả từng request, chỉ để tham khảo.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "00-data",
+      "item": [
+        {
+          "name": "lấy id của hai project",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: lấy id của hai project",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": [\n    {\n      \"kind\": \"project_upserted\",\n      \"local_project_id\": \"00000000-0000-4000-8000-000000000011\",\n      \"name\": \"Web\",\n      \"updated_at\": \"2026-01-05T10:00:00Z\"\n    },\n    {\n      \"kind\": \"project_upserted\",\n      \"local_project_id\": \"00000000-0000-4000-8000-000000000012\",\n      \"name\": \"Thanh toán\",\n      \"updated_at\": \"2026-01-05T10:00:00Z\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('project', j[\"results\"][0][\"project_id\"]); } catch (e) {}",
+                  "try { pm.collectionVariables.set('other_project', j[\"results\"][1][\"project_id\"]); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "xoá dữ liệu của lần chạy trước",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: xoá dữ liệu của lần chạy trước\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \"all(.results[]; .outcome == \\\"applied\\\")\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": [\n    {\n      \"kind\": \"project_deleted\",\n      \"project_id\": \"{{project}}\"\n    },\n    {\n      \"kind\": \"project_deleted\",\n      \"project_id\": \"{{other_project}}\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "tạo lại hai project",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: tạo lại hai project",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": [\n    {\n      \"kind\": \"project_upserted\",\n      \"local_project_id\": \"00000000-0000-4000-8000-000000000011\",\n      \"name\": \"Web\",\n      \"updated_at\": \"2026-01-05T10:00:00Z\"\n    },\n    {\n      \"kind\": \"project_upserted\",\n      \"local_project_id\": \"00000000-0000-4000-8000-000000000012\",\n      \"name\": \"Thanh toán\",\n      \"updated_at\": \"2026-01-05T10:00:00Z\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('project', j[\"results\"][0][\"project_id\"]); } catch (e) {}",
+                  "try { pm.collectionVariables.set('other_project', j[\"results\"][1][\"project_id\"]); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "org không còn session nào",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: org không còn session nào\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```"
+          }
+        },
+        {
+          "name": "gửi các session",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: gửi các session\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \"all(.results[]; .outcome == \\\"applied\\\")\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": [\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000101\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Login\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:01:00Z\",\n      \"updated_at\": \"2026-01-05T10:01:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000101\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000201\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Lỗi đăng nhập OAuth callback trên trình duyệt\",\n      \"summary\": \"Đã sửa redirect URI\",\n      \"created_at\": \"2026-01-05T10:01:00Z\",\n      \"updated_at\": \"2026-01-05T10:01:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000101\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:01:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000102\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Callback\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:02:00Z\",\n      \"updated_at\": \"2026-01-05T10:02:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000102\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000202\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"OAuth callback trả về token hết hạn\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:02:00Z\",\n      \"updated_at\": \"2026-01-05T10:02:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000102\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"failed\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:02:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000103\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Stale index\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:03:00Z\",\n      \"updated_at\": \"2026-01-05T10:03:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000103\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000203\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Searching indexes returned stale refresh tokens\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:03:00Z\",\n      \"updated_at\": \"2026-01-05T10:03:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000103\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:03:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000104\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Viết NFD\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:04:00Z\",\n      \"updated_at\": \"2026-01-05T10:04:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000104\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000204\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Tìm kiếm phiên làm việc\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:04:00Z\",\n      \"updated_at\": \"2026-01-05T10:04:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000105\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Chữ hoa\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:05:00Z\",\n      \"updated_at\": \"2026-01-05T10:05:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000105\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000205\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"ĐƯỜNG DẪN WORKTREE KHÁC NHAU\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:05:00Z\",\n      \"updated_at\": \"2026-01-05T10:05:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000105\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"done\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:05:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000106\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Nhập liệu\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:06:00Z\",\n      \"updated_at\": \"2026-01-05T10:06:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000106\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000206\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Biểu mẫu nhập liệu khách hàng\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:06:00Z\",\n      \"updated_at\": \"2026-01-05T10:06:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000106\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:06:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000107\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Mã nguồn\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:07:00Z\",\n      \"updated_at\": \"2026-01-05T10:07:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000107\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000207\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Mã nguồn tải chậm\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:07:00Z\",\n      \"updated_at\": \"2026-01-05T10:07:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000107\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:07:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000108\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Deploy ba lần\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:08:00Z\",\n      \"updated_at\": \"2026-01-05T10:08:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000108\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000208\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Deploying twice: deployed, then deploys again\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:08:00Z\",\n      \"updated_at\": \"2026-01-05T10:08:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000108\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"running\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:08:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000109\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Deploy một lần\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:09:00Z\",\n      \"updated_at\": \"2026-01-05T10:09:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000109\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000209\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"One deploy finished\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:09:00Z\",\n      \"updated_at\": \"2026-01-05T10:09:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000109\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:09:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000110\",\n      \"project_id\": \"{{other_project}}\",\n      \"name\": \"Deploy ở project khác\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:10:00Z\",\n      \"updated_at\": \"2026-01-05T10:10:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000110\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000210\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Deploy webhook thanh toán\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:10:00Z\",\n      \"updated_at\": \"2026-01-05T10:10:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000110\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:10:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000111\",\n      \"project_id\": \"{{other_project}}\",\n      \"name\": \"Dài\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:11:00Z\",\n      \"updated_at\": \"2026-01-05T10:11:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000111\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000211\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. \",\n      \"summary\": \"Cụm kubernetes hết bộ nhớ. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. \",\n      \"created_at\": \"2026-01-05T10:11:00Z\",\n      \"updated_at\": \"2026-01-05T10:11:00Z\"\n    },\n    {\n      \"kind\": \"status_snapshot\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000111\",\n      \"stream_epoch\": \"00000000-0000-4000-8000-000000000001\",\n      \"seq\": 1,\n      \"status\": \"idle\",\n      \"active_subagent\": null,\n      \"at\": \"2026-01-05T10:11:00Z\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "gửi lại thì không đổi gì",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: gửi lại thì không đổi gì\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \"all(.results[]; .outcome == \\\"ignored\\\")\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": [\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000101\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Login\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:01:00Z\",\n      \"updated_at\": \"2026-01-05T10:01:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000101\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000201\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Lỗi đăng nhập OAuth callback trên trình duyệt\",\n      \"summary\": \"Đã sửa redirect URI\",\n      \"created_at\": \"2026-01-05T10:01:00Z\",\n      \"updated_at\": \"2026-01-05T10:01:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000102\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Callback\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:02:00Z\",\n      \"updated_at\": \"2026-01-05T10:02:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000102\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000202\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"OAuth callback trả về token hết hạn\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:02:00Z\",\n      \"updated_at\": \"2026-01-05T10:02:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000103\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Stale index\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:03:00Z\",\n      \"updated_at\": \"2026-01-05T10:03:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000103\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000203\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Searching indexes returned stale refresh tokens\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:03:00Z\",\n      \"updated_at\": \"2026-01-05T10:03:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000104\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Viết NFD\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:04:00Z\",\n      \"updated_at\": \"2026-01-05T10:04:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000104\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000204\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Tìm kiếm phiên làm việc\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:04:00Z\",\n      \"updated_at\": \"2026-01-05T10:04:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000105\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Chữ hoa\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:05:00Z\",\n      \"updated_at\": \"2026-01-05T10:05:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000105\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000205\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"ĐƯỜNG DẪN WORKTREE KHÁC NHAU\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:05:00Z\",\n      \"updated_at\": \"2026-01-05T10:05:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000106\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Nhập liệu\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:06:00Z\",\n      \"updated_at\": \"2026-01-05T10:06:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000106\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000206\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Biểu mẫu nhập liệu khách hàng\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:06:00Z\",\n      \"updated_at\": \"2026-01-05T10:06:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000107\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Mã nguồn\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:07:00Z\",\n      \"updated_at\": \"2026-01-05T10:07:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000107\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000207\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Mã nguồn tải chậm\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:07:00Z\",\n      \"updated_at\": \"2026-01-05T10:07:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000108\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Deploy ba lần\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:08:00Z\",\n      \"updated_at\": \"2026-01-05T10:08:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000108\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000208\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Deploying twice: deployed, then deploys again\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:08:00Z\",\n      \"updated_at\": \"2026-01-05T10:08:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000109\",\n      \"project_id\": \"{{project}}\",\n      \"name\": \"Deploy một lần\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:09:00Z\",\n      \"updated_at\": \"2026-01-05T10:09:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000109\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000209\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"One deploy finished\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:09:00Z\",\n      \"updated_at\": \"2026-01-05T10:09:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000110\",\n      \"project_id\": \"{{other_project}}\",\n      \"name\": \"Deploy ở project khác\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:10:00Z\",\n      \"updated_at\": \"2026-01-05T10:10:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000110\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000210\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Deploy webhook thanh toán\",\n      \"summary\": null,\n      \"created_at\": \"2026-01-05T10:10:00Z\",\n      \"updated_at\": \"2026-01-05T10:10:00Z\"\n    },\n    {\n      \"kind\": \"session_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000111\",\n      \"project_id\": \"{{other_project}}\",\n      \"name\": \"Dài\",\n      \"executor\": \"CLAUDE_CODE\",\n      \"created_at\": \"2026-01-05T10:11:00Z\",\n      \"updated_at\": \"2026-01-05T10:11:00Z\"\n    },\n    {\n      \"kind\": \"turn_upserted\",\n      \"session_id\": \"00000000-0000-4000-8000-000000000111\",\n      \"turn_id\": \"00000000-0000-4000-8000-000000000211\",\n      \"content_hash\": \"1\",\n      \"prompt\": \"Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. Ghi chép cuộc họp hằng tuần. \",\n      \"summary\": \"Cụm kubernetes hết bộ nhớ. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. Nội dung phía sau. \",\n      \"created_at\": \"2026-01-05T10:11:00Z\",\n      \"updated_at\": \"2026-01-05T10:11:00Z\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "01-normalization",
+      "item": [
+        {
+          "name": "dấu, chữ hoa và NFD trong câu hỏi: \"phiên làm việc\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu, chữ hoa và NFD trong câu hỏi\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Viết NFD\"\n  ],\n  \"keywords\": [\n    [\n      \"làm\",\n      \"làm việc\",\n      \"phiên\",\n      \"phiên làm\",\n      \"việc\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"phiên làm việc\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu, chữ hoa và NFD trong câu hỏi: \"phien lam viec\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu, chữ hoa và NFD trong câu hỏi\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Viết NFD\"\n  ],\n  \"keywords\": [\n    [\n      \"làm\",\n      \"làm việc\",\n      \"phiên\",\n      \"phiên làm\",\n      \"việc\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"phien lam viec\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu, chữ hoa và NFD trong câu hỏi: \"PHIÊN LÀM VIỆC\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu, chữ hoa và NFD trong câu hỏi\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Viết NFD\"\n  ],\n  \"keywords\": [\n    [\n      \"làm\",\n      \"làm việc\",\n      \"phiên\",\n      \"phiên làm\",\n      \"việc\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"PHIÊN LÀM VIỆC\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu, chữ hoa và NFD trong câu hỏi: \"phiên làm việc\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu, chữ hoa và NFD trong câu hỏi\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Viết NFD\"\n  ],\n  \"keywords\": [\n    [\n      \"làm\",\n      \"làm việc\",\n      \"phiên\",\n      \"phiên làm\",\n      \"việc\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"phiên làm việc\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đ và Đ thành d: \"đường dẫn\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đ và Đ thành d\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"dẫn\",\n      \"đường\",\n      \"đường dẫn\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"đường dẫn\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đ và Đ thành d: \"duong dan\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đ và Đ thành d\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"dẫn\",\n      \"đường\",\n      \"đường dẫn\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"duong dan\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đ và Đ thành d: \"Đường Dẫn\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đ và Đ thành d\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"dẫn\",\n      \"đường\",\n      \"đường dẫn\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Đường Dẫn\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đ và Đ thành d: \"DUONG DAN\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đ và Đ thành d\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"dẫn\",\n      \"đường\",\n      \"đường dẫn\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"DUONG DAN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "từ tiếng Anh về dạng gốc: \"search index\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: từ tiếng Anh về dạng gốc\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"indexes\",\n      \"searching\",\n      \"searching indexes\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"search index\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "từ tiếng Anh về dạng gốc: \"searching indexes\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: từ tiếng Anh về dạng gốc\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"indexes\",\n      \"searching\",\n      \"searching indexes\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"searching indexes\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "từ tiếng Anh về dạng gốc: \"Searched, INDEXED\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: từ tiếng Anh về dạng gốc\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"indexes\",\n      \"searching\",\n      \"searching indexes\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"Searched, INDEXED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu câu và khoảng trắng không tính: \"  stale...refresh!  \"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu câu và khoảng trắng không tính\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"refresh\",\n      \"stale\",\n      \"stale refresh\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"  stale...refresh!  \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu câu và khoảng trắng không tính: \"stale\\n\\trefresh\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu câu và khoảng trắng không tính\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"refresh\",\n      \"stale\",\n      \"stale refresh\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"stale\\n\\trefresh\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "dấu câu và khoảng trắng không tính: \"(stale) [refresh]\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: dấu câu và khoảng trắng không tính\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\"\n  ],\n  \"keywords\": [\n    [\n      \"refresh\",\n      \"stale\",\n      \"stale refresh\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"(stale) [refresh]\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "stopword trong câu hỏi không tính: \"the stale của worktree\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: stopword trong câu hỏi không tính\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\",\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"stale\"\n    ],\n    [\n      \"worktree\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"the stale của worktree\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "stopword trong câu hỏi không tính: \"stale worktree\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: stopword trong câu hỏi không tính\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Stale index\",\n    \"Chữ hoa\"\n  ],\n  \"keywords\": [\n    [\n      \"stale\"\n    ],\n    [\n      \"worktree\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"stale worktree\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "chỉ có stopword hoặc dấu câu: không kết quả: \"của và the\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: chỉ có stopword hoặc dấu câu: không kết quả\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"của và the\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "chỉ có stopword hoặc dấu câu: không kết quả: \"?!...\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: chỉ có stopword hoặc dấu câu: không kết quả\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"?!...\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "không khớp một phần của từ: \"work\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: không khớp một phần của từ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"work\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "không khớp một phần của từ: \"kubernete5\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: không khớp một phần của từ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"kubernete5\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mã\" khác stopword \"mà\": \"mã\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mã\" khác stopword \"mà\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"mã\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"mã\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mã\" khác stopword \"mà\": \"MÃ\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mã\" khác stopword \"mà\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"mã\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"MÃ\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mã\" khác stopword \"mà\": \"mã\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mã\" khác stopword \"mà\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"mã\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"mã\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"tải\" khác stopword \"tại\": \"tải\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"tải\" khác stopword \"tại\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"tải\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"tải\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"tải\" khác stopword \"tại\": \"TẢI\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"tải\" khác stopword \"tại\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"tải\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"TẢI\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"tải\" khác stopword \"tại\": \"tải\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"tải\" khác stopword \"tại\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Mã nguồn\"\n  ],\n  \"keywords\": [\n    [\n      \"tải\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"tải\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mà\", \"tại\", \"đang\" là stopword: \"mà\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mà\", \"tại\", \"đang\" là stopword\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"mà\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mà\", \"tại\", \"đang\" là stopword: \"tại\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mà\", \"tại\", \"đang\" là stopword\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"tại\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mà\", \"tại\", \"đang\" là stopword: \"đang\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mà\", \"tại\", \"đang\" là stopword\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"đang\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"mà\", \"tại\", \"đang\" là stopword: \"mà tại đang\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"mà\", \"tại\", \"đang\" là stopword\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"mà tại đang\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"ma\", \"tai\" không dấu có thể là stopword nên bị bỏ: \"ma\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"ma\", \"tai\" không dấu có thể là stopword nên bị bỏ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"ma\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"ma\", \"tai\" không dấu có thể là stopword nên bị bỏ: \"tai\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"ma\", \"tai\" không dấu có thể là stopword nên bị bỏ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"tai\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"đăng nhập\" đứng trên \"nhập liệu\": \"đăng nhập\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"đăng nhập\" đứng trên \"nhập liệu\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Login\",\n    \"Nhập liệu\",\n    \"Callback\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"đăng nhập\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"đăng nhập\" đứng trên \"nhập liệu\": \"ĐĂNG NHẬP\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"đăng nhập\" đứng trên \"nhập liệu\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Login\",\n    \"Nhập liệu\",\n    \"Callback\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"ĐĂNG NHẬP\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"đăng nhập\" đứng trên \"nhập liệu\": \"đăng nhập\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"đăng nhập\" đứng trên \"nhập liệu\"\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Login\",\n    \"Nhập liệu\",\n    \"Callback\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"đăng nhập\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "\"dang nhap\" không dấu vẫn tìm ra: \"dang nhap\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: \"dang nhap\" không dấu vẫn tìm ra\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Login\",\n    \"Nhập liệu\",\n    \"Callback\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"dang nhap\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "02-search",
+      "item": [
+        {
+          "name": "từ lặp nhiều hơn đứng trên, bằng điểm thì theo id: \"deploy\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: từ lặp nhiều hơn đứng trên, bằng điểm thì theo id\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Deploy ba lần\",\n    \"Deploy một lần\",\n    \"Deploy ở project khác\"\n  ],\n  \"keywords\": [\n    [\n      \"deploying\"\n    ],\n    [\n      \"deploy\"\n    ],\n    [\n      \"deploy\"\n    ]\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "session chung từ với kết quả đứng sau: \"trình duyệt\"",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: session chung từ với kết quả đứng sau\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Login\",\n    \"Callback\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"trình duyệt\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "điểm giảm dần",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: điểm giảm dần\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \"[.items[].score] | . == (sort | reverse) and all(.[]; . > 0)\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "lọc theo status",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: lọc theo status\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Deploy ba lần\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\",\n  \"status\": [\n    \"running\",\n    \"failed\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "lọc theo project",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: lọc theo project\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Deploy ở project khác\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\",\n  \"project_id\": \"{{other_project}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "trang 1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: trang 1\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Deploy ba lần\",\n    \"Deploy một lần\"\n  ],\n  \"check\": [\n    \".next_cursor != null\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\",\n  \"limit\": 2\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('cursor', j[\"next_cursor\"]); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "trang 2 là trang cuối",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: trang 2 là trang cuối\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Deploy ở project khác\"\n  ],\n  \"check\": [\n    \".next_cursor == null\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"deploy\",\n  \"limit\": 2,\n  \"cursor\": \"{{cursor}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "cursor của câu hỏi khác",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: cursor của câu hỏi khác\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"cursor\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"stale\",\n  \"limit\": 2,\n  \"cursor\": \"{{cursor}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đoạn trích nằm quanh từ khớp, tối đa 300 ký tự",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đoạn trích nằm quanh từ khớp, tối đa 300 ký tự\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Dài\"\n  ],\n  \"check\": [\n    \".items[0].snippet | startswith(\\\"…\\\") and contains(\\\"kubernetes\\\") and length <= 300\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"kubernetes\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "đoạn trích giữ dấu, ở dạng NFC",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: đoạn trích giữ dấu, ở dạng NFC\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \".items[0].snippet == \\\"Tìm kiếm phiên làm việc\\\"\"\n  ]\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"phien\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03-list-get-related",
+      "item": [
+        {
+          "name": "danh sách: vào status gần nhất trước",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: danh sách: vào status gần nhất trước\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Dài\",\n    \"Deploy ở project khác\",\n    \"Deploy một lần\",\n    \"Deploy ba lần\",\n    \"Mã nguồn\",\n    \"Nhập liệu\",\n    \"Chữ hoa\",\n    \"Viết NFD\",\n    \"Stale index\",\n    \"Callback\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "danh sách lọc theo status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions?status=failed,done",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "failed,done"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: danh sách lọc theo status\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\",\n    \"Callback\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "danh sách lọc theo project",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions?project_id={{other_project}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ],
+              "query": [
+                {
+                  "key": "project_id",
+                  "value": "{{other_project}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: danh sách lọc theo project\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Dài\",\n    \"Deploy ở project khác\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "danh sách, trang 1",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions?limit=6",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "6"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: danh sách, trang 1\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Dài\",\n    \"Deploy ở project khác\",\n    \"Deploy một lần\",\n    \"Deploy ba lần\",\n    \"Mã nguồn\",\n    \"Nhập liệu\"\n  ]\n}\n```"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const j = pm.response.json();",
+                  "try { pm.collectionVariables.set('list_cursor', j[\"next_cursor\"]); } catch (e) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "danh sách, trang 2: không lặp, không sót",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions?limit=6&cursor={{list_cursor}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "6"
+                },
+                {
+                  "key": "cursor",
+                  "value": "{{list_cursor}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: danh sách, trang 2: không lặp, không sót\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Chữ hoa\",\n    \"Viết NFD\",\n    \"Stale index\",\n    \"Callback\",\n    \"Login\"\n  ],\n  \"check\": [\n    \".next_cursor == null\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "chi tiết một session",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/00000000-0000-4000-8000-000000000101",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "00000000-0000-4000-8000-000000000101"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: chi tiết một session\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"check\": [\n    \".session.name == \\\"Login\\\" and .session.status == \\\"idle\\\" and .session.project_name == \\\"Web\\\"\",\n    \".session.last_summary == \\\"Đã sửa redirect URI\\\"\",\n    \".turns[0].prompt_snippet == \\\"Lỗi đăng nhập OAuth callback trên trình duyệt\\\"\",\n    \"[.transitions[].to] == [\\\"idle\\\", \\\"todo\\\"]\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "session liên quan, không có chính nó",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/00000000-0000-4000-8000-000000000101/related",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "00000000-0000-4000-8000-000000000101",
+                "related"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: session liên quan, không có chính nó\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": [\n    \"Callback\"\n  ],\n  \"check\": [\n    \".source_session_id == \\\"00000000-0000-4000-8000-000000000101\\\"\"\n  ]\n}\n```"
+          }
+        },
+        {
+          "name": "session không có thật",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/00000000-0000-4000-8000-000000000999",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "00000000-0000-4000-8000-000000000999"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: session không có thật\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 404,\n  \"code\": \"not_found\"\n}\n```"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04-bad-requests",
+      "item": [
+        {
+          "name": "thiếu query",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: thiếu query\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"query\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "query trắng",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: query trắng\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"query\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \" \\n \"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "query 501 ký tự",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: query 501 ký tự\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"query\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"ỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗ\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "query 500 ký tự thì được",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: query 500 ký tự thì được\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"names\": []\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"ỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗỗ\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "limit 0",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: limit 0\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"limit\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\",\n  \"limit\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "limit 21",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: limit 21\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"limit\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\",\n  \"limit\": 21\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "status lạ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: status lạ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"status\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\",\n  \"status\": [\n    \"open\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "tham số lạ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: tham số lạ\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 400,\n  \"code\": \"invalid_argument\",\n  \"field\": \"org_id\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\",\n  \"org_id\": \"1\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "project không thuộc org",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: project không thuộc org\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 403,\n  \"code\": \"forbidden_scope\"\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\",\n  \"project_id\": \"00000000-0000-4000-8000-000000000199\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "token ghi không được đọc",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/sessions/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "sessions",
+                "search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{write_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: token ghi không được đọc\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 403\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"query\": \"x\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "token đọc không được ghi",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/orgs/{{org_id}}/events",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "orgs",
+                "{{org_id}}",
+                "events"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{read_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Bước: token đọc không được ghi\n\nKết quả mong đợi (run.sh cũ dùng để so sánh; ở đây chỉ để tham khảo):\n\n```json\n{\n  \"status\": 403\n}\n```",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"events\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "project",
+      "value": ""
+    },
+    {
+      "key": "other_project",
+      "value": ""
+    },
+    {
+      "key": "cursor",
+      "value": ""
+    },
+    {
+      "key": "list_cursor",
+      "value": ""
+    }
+  ]
+}

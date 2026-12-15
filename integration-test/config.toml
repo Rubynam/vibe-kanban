@@ -1,0 +1,48 @@
+# Tenancy of the test store (see README.md). The tokens are public test values:
+# never use them, or this file, for a store that others can reach.
+
+# Filled and emptied by run.sh.
+[[orgs]]
+id = "00000000-0000-4000-8000-0000000000f1"
+name = "Fixture"
+
+# Filled by a local server; read by real.sh.
+[[orgs]]
+id = "00000000-0000-4000-8000-0000000000e1"
+name = "Real data"
+
+# sst_it_write_fixture
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a1"
+name = "fixture writer"
+org_id = "00000000-0000-4000-8000-0000000000f1"
+kind = "local_server"
+sha256 = "478d90fae8e388440d6b29bbf3390fd7b7c07e38864be13ec5e1bf9fa0bdad6c"
+all_projects = true
+
+# sst_it_read_fixture
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a2"
+name = "fixture reader"
+org_id = "00000000-0000-4000-8000-0000000000f1"
+kind = "personal"
+sha256 = "ee855891e4f697ee572848580f4f08eb75c4476f57cd0ef035770667dff74ece"
+all_projects = true
+
+# sst_it_write_real
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a3"
+name = "real data writer"
+org_id = "00000000-0000-4000-8000-0000000000e1"
+kind = "local_server"
+sha256 = "d3d7d8b8b70b91be24b909cd0ecfe94c5cf8a7cf7566e6a2e986d1e94bd436f7"
+all_projects = true
+
+# sst_it_read_real
+[[tokens]]
+id = "00000000-0000-4000-8000-0000000000a4"
+name = "real data reader"
+org_id = "00000000-0000-4000-8000-0000000000e1"
+kind = "personal"
+sha256 = "d6fa36948172885e613486aa34786c5ea6c8b594a3ffa346d0d52139bbbab8fc"
+all_projects = true

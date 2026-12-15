@@ -114,6 +114,8 @@
     "label": "ラベル"
   },
   "workspaces": {
+    "linkExisting": "既存をリンク",
+    "linkableAvailable_other": "未リンクのローカルワークスペース {{count}} 件",
     "title": "ワークスペース",
     "searchPlaceholder": "検索...",
     "active": "アクティブ",
@@ -492,6 +494,12 @@
       "chatStep": "何に取り組みますか？"
     },
     "repoPicker": {
+      "label": "リポジトリ",
+      "projectHint": "このプロジェクトの新しいワークスペースで使用されます",
+      "empty": "リポジトリが選択されていません",
+      "remove": "{{name}} を削除",
+      "noRecent": "他に最近使用したリポジトリはありません。参照から選択してください。",
+      "loadError": "リポジトリを読み込めませんでした",
       "actions": {
         "recent": "最近",
         "browse": "参照",

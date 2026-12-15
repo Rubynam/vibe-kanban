@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   IssueWorkspaceCard,
@@ -18,6 +19,9 @@ export interface IssueWorkspacesSectionProps {
   onUnlinkWorkspace?: (localWorkspaceId: string) => void;
   onDeleteWorkspace?: (localWorkspaceId: string) => void;
   shouldAnimateCreateButton?: boolean;
+  repoPicker?: ReactNode;
+  linkableWorkspaceCount?: number;
+  onLinkExistingWorkspace?: () => void;
 }
 
 /**
@@ -33,6 +37,9 @@ export function IssueWorkspacesSection({
   onUnlinkWorkspace,
   onDeleteWorkspace,
   shouldAnimateCreateButton = false,
+  repoPicker,
+  linkableWorkspaceCount,
+  onLinkExistingWorkspace,
 }: IssueWorkspacesSectionProps) {
   const { t } = useTranslation('common');
 
@@ -50,6 +57,9 @@ export function IssueWorkspacesSection({
           <IssueWorkspaceCreateCard
             onClick={onCreateWorkspace}
             shouldAnimateCreateButton={shouldAnimateCreateButton}
+            repoPicker={repoPicker}
+            linkableWorkspaceCount={linkableWorkspaceCount}
+            onLinkExisting={onLinkExistingWorkspace}
           />
         ) : (
           workspaces.map((workspace) => {

@@ -114,6 +114,8 @@
     "label": "標籤"
   },
   "workspaces": {
+    "linkExisting": "連結現有",
+    "linkableAvailable_other": "{{count}} 個未連結的本地工作區",
     "title": "工作區",
     "searchPlaceholder": "搜尋...",
     "active": "活躍",
@@ -492,6 +494,12 @@
       "chatStep": "你想做什麼工作？"
     },
     "repoPicker": {
+      "label": "儲存庫",
+      "projectHint": "用於此專案的新工作區",
+      "empty": "未選擇儲存庫",
+      "remove": "移除 {{name}}",
+      "noRecent": "沒有其他最近使用的儲存庫，請瀏覽選擇。",
+      "loadError": "無法載入儲存庫",
       "actions": {
         "recent": "最近",
         "browse": "瀏覽",

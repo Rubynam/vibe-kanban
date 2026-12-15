@@ -1,0 +1,37 @@
+# A session-store for tests, apart from the remote stack: its own project, port
+# and database. The database is in memory, so down.sh leaves nothing behind.
+# Without Qdrant: search is by keyword only, so each answer is exact.
+name: session-store-integration-test
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: session_store
+      POSTGRES_DB: session_store
+      POSTGRES_PASSWORD: test
+    tmpfs: /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "session_store", "-d", "session_store"]
+      interval: 1s
+      retries: 60
+
+  session-store:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    build:
+      context: ..
+      dockerfile: crates/session-store/Dockerfile
+    ports:
+      - "127.0.0.1:${IT_PORT:-8091}:8090"
+    environment:
+      SESSION_STORE_DATABASE_URL: postgres://session_store:test@postgres:5432/session_store
+      SESSION_STORE_PUBLIC_URL: http://localhost:${IT_PORT:-8091}
+      SESSION_STORE_JWT_SECRET: ${IT_JWT_SECRET:-}
+    volumes:
+      - ./config.toml:/etc/session-store/session-store.toml:ro
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8090/readyz"]
+      interval: 1s
+      retries: 60

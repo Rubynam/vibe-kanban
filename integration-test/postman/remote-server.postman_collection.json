@@ -1,0 +1,4412 @@
+{
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Tự làm mới access_token khi còn dưới 20 s (server cho sống 120 s).",
+          "const needsToken = (pm.request.auth && pm.request.auth.type) !== 'noauth';",
+          "const refreshToken = pm.environment.get('refresh_token') || pm.collectionVariables.get('refresh_token');",
+          "const accessToken = pm.environment.get('access_token') || pm.collectionVariables.get('access_token');",
+          "const expOf = (t) => {",
+          "  try {",
+          "    const p = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');",
+          "    return JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4))).exp || 0;",
+          "  } catch (e) { return 0; }",
+          "};",
+          "if (needsToken && refreshToken && (!accessToken || expOf(accessToken) - Date.now() / 1000 < 20)) {",
+          "  pm.sendRequest({",
+          "    url: pm.variables.replaceIn('{{base_url}}') + '/v1/tokens/refresh',",
+          "    method: 'POST',",
+          "    header: { 'Content-Type': 'application/json' },",
+          "    body: { mode: 'raw', raw: JSON.stringify({ refresh_token: refreshToken }) },",
+          "  }, (err, res) => {",
+          "    if (err || res.code !== 200) { console.warn('Làm mới token lỗi: ' + (err || res.code + ' ' + res.text())); return; }",
+          "    const j = res.json();",
+          "    pm.environment.set('access_token', j.access_token);",
+          "    pm.collectionVariables.set('access_token', j.access_token);",
+          "    pm.environment.set('refresh_token', j.refresh_token);",
+          "    pm.collectionVariables.set('refresh_token', j.refresh_token);",
+          "  });",
+          "}",
+          "",
+          "// Không gửi request khi một {{biến}} còn trống: báo request nào tạo ra nó.",
+          "const producers = {\"handoff_id\": \"00 Auth / 1. OAuth web init (mở authorize_url trên trình duyệt)\", \"authorize_url\": \"00 Auth / 1. OAuth web init (mở authorize_url trên trình duyệt)\", \"access_token\": \"chạy get-token.py rồi import file environment nó tạo\", \"refresh_token\": \"00 Auth / 2. OAuth web redeem (lấy access_token)\", \"user_id\": \"00 Auth / Identity (lấy user_id)\", \"org_id\": \"01 Organizations & members / Create organization (hoặc List organizations để lấy org có sẵn)\", \"invitation_id\": \"01 Organizations & members / Create invitation\", \"invitation_token\": \"01 Organizations & members / Create invitation\", \"project_id\": \"02 Projects, statuses, tags / Create project\", \"status_id\": \"02 Projects, statuses, tags / Create project status\", \"done_status_id\": \"02 Projects, statuses, tags / List project statuses\", \"tag_id\": \"02 Projects, statuses, tags / Create tag\", \"issue_id\": \"03 Issues / Create issue A\", \"issue_b_id\": \"03 Issues / Create issue B\", \"issue_assignee_id\": \"03 Issues / Create issue assignee\", \"issue_follower_id\": \"03 Issues / Create issue follower\", \"issue_tag_id\": \"03 Issues / Create issue tag\", \"issue_relationship_id\": \"03 Issues / Create issue relationship (A blocking B)\", \"comment_id\": \"04 Comments & reactions / Create comment\", \"reply_comment_id\": \"04 Comments & reactions / Reply to comment\", \"reaction_id\": \"04 Comments & reactions / Create reaction\", \"workspace_id\": \"05 Workspaces & pull requests / Create workspace\", \"pull_request_id\": \"05 Workspaces & pull requests / Create pull request\", \"pull_request_issue_id\": \"05 Workspaces & pull requests / Link PR to issue B\", \"upload_id\": \"06 Attachments / Init upload\", \"upload_url\": \"06 Attachments / Init upload\", \"attachment_id\": \"06 Attachments / Confirm upload\", \"notification_id\": \"07 Notifications, export, GitHub app, review / List notifications\", \"review_id\": \"07 Notifications, export, GitHub app, review / Review init (public)\", \"local_workspace_id\": \"99 Cleanup / Delete workspace\", \"app_code\": \"chạy get-token.py, hoặc chép app_code từ thanh địa chỉ sau khi đăng nhập\", \"member_user_id\": \"điền tay user_id của một thành viên khác trong org\"};",
+          "const selfSet = [\"app_challenge\", \"app_verifier\", \"run_suffix\", \"local_workspace_id\"];",
+          "const text = [pm.request.url.toString(), pm.request.body && pm.request.body.raw || '',",
+          "  // Request không ghi auth riêng thì dùng Bearer của collection.",
+          "  (pm.request.auth && pm.request.auth.type) === 'noauth' ? '' : '{{access_token}}'].join(' ');",
+          "const names = [...new Set([...text.matchAll(/\\{\\{([A-Za-z_]+)\\}\\}/g)].map(m => m[1]))];",
+          "const missing = names.filter(n => !selfSet.includes(n) && !pm.variables.get(n));",
+          "if (missing.length) {",
+          "  throw new Error('Thiếu biến: ' + missing.map(n => n + ' -> ' + (producers[n] || 'chạy request tạo ra nó trước')).join('; '));",
+          "}"
+        ]
+      }
+    }
+  ],
+  "info": {
+    "_postman_id": "1dbae50b-f536-514f-a540-6b46e69041c8",
+    "name": "Vibe Kanban – Remote server",
+    "description": "Bộ request kiểm thử `crates/remote` (remote-server). Mọi route nằm dưới `/v1`.\n\n1. Chọn environment *Remote server – local* (base_url mặc định http://localhost:3100).\n2. Lấy token (đăng nhập GitHub): Postman không tự đăng nhập GitHub được vì server dùng luồng handoff riêng, không phải OAuth2 chuẩn. Cách nhanh: chạy `python3 integration-test/postman/get-token.py`, đăng nhập trên trình duyệt vừa mở, rồi import file `remote-server-token.postman_environment.json` nó tạo ra. Cách thủ công: chạy `00 Auth / 1. OAuth web init`, mở `authorize_url`, đăng nhập, chép `app_code` trên thanh địa chỉ vào biến collection `app_code`, chạy `2. OAuth web redeem`.\n3. Chạy các folder 01 → 05 theo thứ tự (Collection Runner hoặc newman); mỗi request tự lưu id cho request sau. 06/07 cần blob storage, GitHub app, review worker nên có thể lỗi trên stack local. 99 dọn dữ liệu đã tạo.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{access_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "00 Auth",
+      "item": [
+        {
+          "name": "Health",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /health -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('status ok', () => pm.expect(j.status).to.eql('ok'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/health",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "health"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Auth methods",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /auth/methods -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('has oauth_providers', () => pm.expect(j.oauth_providers).to.be.an('array'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/auth/methods",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "auth",
+                "methods"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "1. OAuth web init (mở authorize_url trên trình duyệt)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// PKCE: verifier ngẫu nhiên, challenge = sha256 hex của verifier (giống handoff.rs).",
+                  "const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';",
+                  "let v = ''; for (let i = 0; i < 64; i++) v += chars[Math.floor(Math.random() * chars.length)];",
+                  "pm.collectionVariables.set('app_verifier', v);",
+                  "pm.collectionVariables.set('app_challenge', CryptoJS.SHA256(v).toString(CryptoJS.enc.Hex));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /oauth/web/init -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('handoff_id', j.handoff_id);",
+                  "pm.collectionVariables.set('authorize_url', j.authorize_url);",
+                  "console.log('Mở URL này trên trình duyệt, đăng nhập, rồi chép app_code từ URL chuyển về vào biến app_code:', j.authorize_url);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/oauth/web/init",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "oauth",
+                "web",
+                "init"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"provider\": \"{{oauth_provider}}\",\n  \"return_to\": \"{{oauth_return_to}}\",\n  \"app_challenge\": \"{{app_challenge}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Sinh app_verifier/app_challenge rồi tạo handoff. Mở `authorize_url` (xem Console) trên trình duyệt; sau khi đăng nhập, server chuyển về `return_to?handoff_id=...&app_code=...`. Chép `app_code` vào biến collection `app_code` rồi chạy bước 2."
+          }
+        },
+        {
+          "name": "2. OAuth web redeem (lấy access_token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /oauth/web/redeem -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.environment.set('access_token', j.access_token); pm.collectionVariables.set('access_token', j.access_token);",
+                  "pm.environment.set('refresh_token', j.refresh_token);",
+                  "pm.collectionVariables.set('refresh_token', j.refresh_token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/oauth/web/redeem",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "oauth",
+                "web",
+                "redeem"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"handoff_id\": \"{{handoff_id}}\",\n  \"app_code\": \"{{app_code}}\",\n  \"app_verifier\": \"{{app_verifier}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Refresh token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /tokens/refresh -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.environment.set('access_token', j.access_token); pm.collectionVariables.set('access_token', j.access_token);",
+                  "if (j.refresh_token) { pm.environment.set('refresh_token', j.refresh_token); pm.collectionVariables.set('refresh_token', j.refresh_token); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/tokens/refresh",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tokens",
+                "refresh"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Identity (lấy user_id)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /identity -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('user_id', j.user_id);",
+                  "pm.test('has user_id', () => pm.expect(j.user_id).to.be.a('string'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/identity",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "identity"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Profile",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /profile -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/profile",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "profile"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Hosts",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /hosts -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/hosts",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "hosts"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Without token -> 401",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /identity -> 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/identity",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "identity"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Kiểm tra middleware require_session từ chối khi thiếu Bearer token."
+          }
+        }
+      ]
+    },
+    {
+      "name": "01 Organizations & members",
+      "item": [
+        {
+          "name": "Create organization",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('run_suffix', Date.now().toString(36));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /organizations -> 201', () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('org_id', j.organization.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Org {{run_suffix}}\",\n  \"slug\": \"postman-{{run_suffix}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List organizations",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const o = (j.organizations || [])[0];",
+                  "if (o && !pm.collectionVariables.get('org_id')) pm.collectionVariables.set('org_id', o.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations"
+              ]
+            },
+            "description": "Nếu chưa có org_id (chưa chạy Create organization) thì lấy org đầu tiên."
+          }
+        },
+        {
+          "name": "Get organization",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update organization",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /organizations/{{org_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman Org (renamed)\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List members",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}}/members -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const m = (j.members || [])[0];",
+                  "if (m && !pm.collectionVariables.get('user_id')) pm.collectionVariables.set('user_id', m.user_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/members",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "members"
+              ]
+            },
+            "description": "Chưa chạy 00 Auth / Identity thì lấy user_id từ thành viên đầu tiên (org vừa tạo chỉ có bạn)."
+          }
+        },
+        {
+          "name": "Create invitation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /organizations/{{org_id}}/invitations -> 201', () => pm.response.to.have.status(201));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('invitation_id', j.invitation.id);",
+                  "if (j.invitation.token) pm.collectionVariables.set('invitation_token', j.invitation.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/invitations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "invitations"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{invite_email}}\",\n  \"role\": \"MEMBER\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List invitations",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}}/invitations -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/invitations",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "invitations"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get invitation by token (public)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /invitations/{{invitation_token}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/invitations/{{invitation_token}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "invitations",
+                "{{invitation_token}}"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Revoke invitation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /organizations/{{org_id}}/invitations/revoke -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/invitations/revoke",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "invitations",
+                "revoke"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invitation_id\": \"{{invitation_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Update member role",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /organizations/{{org_id}}/members/{{member_user_id}}/role -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/members/{{member_user_id}}/role",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "members",
+                "{{member_user_id}}",
+                "role"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"ADMIN\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Cần một thành viên khác (member_user_id). Bỏ qua nếu org chỉ có mình bạn."
+          }
+        },
+        {
+          "name": "Remove member",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /organizations/{{org_id}}/members/{{member_user_id}} -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/members/{{member_user_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "members",
+                "{{member_user_id}}"
+              ]
+            },
+            "description": "Cần một thành viên khác (member_user_id)."
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Projects, statuses, tags",
+      "item": [
+        {
+          "name": "Create project",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /projects -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('project_id', j.data.id);",
+                  "pm.test('has txid', () => pm.expect(j.txid).to.be.a('number'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/projects",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"organization_id\": \"{{org_id}}\",\n  \"name\": \"Postman project\",\n  \"color\": \"217 91% 60%\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List projects",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /projects -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/projects?organization_id={{org_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects"
+              ],
+              "query": [
+                {
+                  "key": "organization_id",
+                  "value": "{{org_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get project",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /projects/{{project_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/projects/{{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects",
+                "{{project_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update project",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /projects/{{project_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/projects/{{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects",
+                "{{project_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman project (renamed)\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Bulk update projects",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /projects/bulk -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/projects/bulk",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects",
+                "bulk"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"updates\": [\n    {\n      \"id\": \"{{project_id}}\",\n      \"color\": \"160 84% 39%\",\n      \"sort_order\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create project status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /project_statuses -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('status_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"name\": \"Todo (Postman)\",\n  \"color\": \"220 9% 46%\",\n  \"sort_order\": 100,\n  \"hidden\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List project statuses",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /project_statuses -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const s = j.project_statuses || [];",
+                  "const done = s.find(x => /done/i.test(x.name)); if (done) pm.collectionVariables.set('done_status_id', done.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses?project_id={{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses"
+              ],
+              "query": [
+                {
+                  "key": "project_id",
+                  "value": "{{project_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get project status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /project_statuses/{{status_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses/{{status_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses",
+                "{{status_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update project status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /project_statuses/{{status_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses/{{status_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses",
+                "{{status_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Todo (renamed)\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Bulk update project statuses",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /project_statuses/bulk -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses/bulk",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses",
+                "bulk"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"updates\": [\n    {\n      \"id\": \"{{status_id}}\",\n      \"sort_order\": 101\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /tags -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('tag_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/tags",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tags"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"name\": \"postman\",\n  \"color\": \"38 92% 50%\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List tags",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /tags -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tags?project_id={{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tags"
+              ],
+              "query": [
+                {
+                  "key": "project_id",
+                  "value": "{{project_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /tags/{{tag_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tags/{{tag_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tags",
+                "{{tag_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /tags/{{tag_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/tags/{{tag_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tags",
+                "{{tag_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"postman-renamed\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Issues",
+      "item": [
+        {
+          "name": "Create issue A",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issues -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"status_id\": \"{{status_id}}\",\n  \"title\": \"Postman issue A\",\n  \"description\": \"Tạo từ Postman\",\n  \"priority\": \"high\",\n  \"start_date\": null,\n  \"target_date\": null,\n  \"completed_at\": null,\n  \"sort_order\": 1,\n  \"parent_issue_id\": null,\n  \"parent_issue_sort_order\": null,\n  \"extension_metadata\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create issue B",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issues -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_b_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"status_id\": \"{{status_id}}\",\n  \"title\": \"Postman issue B\",\n  \"description\": \"Tạo từ Postman\",\n  \"priority\": \"low\",\n  \"start_date\": null,\n  \"target_date\": null,\n  \"completed_at\": null,\n  \"sort_order\": 2,\n  \"parent_issue_id\": null,\n  \"parent_issue_sort_order\": null,\n  \"extension_metadata\": {}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issues",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issues -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issues?project_id={{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues"
+              ],
+              "query": [
+                {
+                  "key": "project_id",
+                  "value": "{{project_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get issue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issues/{{issue_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update issue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /issues/{{issue_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Postman issue A (edited)\",\n  \"priority\": \"urgent\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Search issues",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issues/search -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.test('found issues', () => pm.expect(j.total_count).to.be.at.least(1));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/search",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "search"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"search\": \"Postman\",\n  \"sort_field\": \"priority\",\n  \"sort_direction\": \"asc\",\n  \"limit\": 20,\n  \"offset\": 0\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Bulk update issues",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issues/bulk -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/bulk",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "bulk"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"updates\": [\n    {\n      \"id\": \"{{issue_id}}\",\n      \"sort_order\": 10\n    },\n    {\n      \"id\": \"{{issue_b_id}}\",\n      \"sort_order\": 11\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create issue assignee",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_assignees -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_assignee_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_assignees",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_assignees"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"user_id\": \"{{user_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issue assignees",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_assignees -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_assignees?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_assignees"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get issue assignee",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_assignees/{{issue_assignee_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_assignees/{{issue_assignee_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_assignees",
+                "{{issue_assignee_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create issue follower",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_followers -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_follower_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_followers",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_followers"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"user_id\": \"{{user_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issue followers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_followers -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const f = (j.issue_followers || [])[0]; if (f) pm.collectionVariables.set('issue_follower_id', f.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_followers?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_followers"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            },
+            "description": "Người tạo issue đã tự là follower, nên Create issue follower với chính mình trả 409."
+          }
+        },
+        {
+          "name": "Get issue follower",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_followers/{{issue_follower_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_followers/{{issue_follower_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_followers",
+                "{{issue_follower_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create issue tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_tags -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_tag_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_tags",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_tags"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"tag_id\": \"{{tag_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issue tags",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_tags -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_tags?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_tags"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get issue tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_tags/{{issue_tag_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_tags/{{issue_tag_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_tags",
+                "{{issue_tag_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Create issue relationship (A blocking B)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_relationships -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('issue_relationship_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_relationships",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_relationships"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"related_issue_id\": \"{{issue_b_id}}\",\n  \"relationship_type\": \"blocking\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issue relationships",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_relationships -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_relationships?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_relationships"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get issue relationship",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_relationships/{{issue_relationship_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_relationships/{{issue_relationship_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_relationships",
+                "{{issue_relationship_id}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Comments & reactions",
+      "item": [
+        {
+          "name": "Create comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_comments -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('comment_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"message\": \"Comment từ Postman\",\n  \"parent_id\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Reply to comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_comments -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('reply_comment_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_id}}\",\n  \"message\": \"Reply\",\n  \"parent_id\": \"{{comment_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List comments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_comments -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_comments/{{comment_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments/{{comment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments",
+                "{{comment_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /issue_comments/{{comment_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments/{{comment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments",
+                "{{comment_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Comment đã sửa\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create reaction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issue_comment_reactions -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('reaction_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comment_reactions",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comment_reactions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"comment_id\": \"{{comment_id}}\",\n  \"emoji\": \"👍\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List reactions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_comment_reactions -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comment_reactions?comment_id={{comment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comment_reactions"
+              ],
+              "query": [
+                {
+                  "key": "comment_id",
+                  "value": "{{comment_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get reaction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issue_comment_reactions/{{reaction_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comment_reactions/{{reaction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comment_reactions",
+                "{{reaction_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update reaction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /issue_comment_reactions/{{reaction_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comment_reactions/{{reaction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comment_reactions",
+                "{{reaction_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"emoji\": \"🎉\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Workspaces & pull requests",
+      "item": [
+        {
+          "name": "Create workspace",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('local_workspace_id')) pm.collectionVariables.set('local_workspace_id', pm.variables.replaceIn('{{$guid}}'));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /workspaces -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('workspace_id', j.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"local_workspace_id\": \"{{local_workspace_id}}\",\n  \"issue_id\": \"{{issue_id}}\",\n  \"name\": \"postman-ws\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Workspace exists (HEAD)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HEAD /workspaces/exists/{{local_workspace_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "HEAD",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces/exists/{{local_workspace_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces",
+                "exists",
+                "{{local_workspace_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get workspace by local id",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /workspaces/by-local-id/{{local_workspace_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces/by-local-id/{{local_workspace_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces",
+                "by-local-id",
+                "{{local_workspace_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update workspace",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /workspaces -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"local_workspace_id\": \"{{local_workspace_id}}\",\n  \"name\": \"postman-ws-renamed\",\n  \"files_changed\": 3\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Create pull request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /pull_requests -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('pull_request_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_requests",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_requests"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{pr_url}}\",\n  \"number\": 1,\n  \"status\": \"open\",\n  \"merged_at\": null,\n  \"merge_commit_sha\": null,\n  \"target_branch_name\": \"main\",\n  \"issue_id\": \"{{issue_id}}\",\n  \"local_workspace_id\": null\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List pull requests",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /pull_requests -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_requests?issue_id={{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_requests"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update pull request",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /pull_requests -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_requests",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_requests"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{pr_url}}\",\n  \"status\": \"merged\",\n  \"merged_at\": \"2026-01-01T00:00:00Z\",\n  \"merge_commit_sha\": \"0000000000000000000000000000000000000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Upsert pull request (by workspace)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PUT /pull_requests -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_requests",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_requests"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"{{pr_url}}\",\n  \"number\": 1,\n  \"status\": \"open\",\n  \"target_branch_name\": \"main\",\n  \"local_workspace_id\": \"{{local_workspace_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Link PR to issue B",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /pull_request_issues -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('pull_request_issue_id', j.data.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_request_issues",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_request_issues"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"issue_id\": \"{{issue_b_id}}\",\n  \"url\": \"{{pr_url}}\",\n  \"number\": 1,\n  \"status\": \"open\",\n  \"merged_at\": null,\n  \"merge_commit_sha\": null,\n  \"target_branch_name\": \"main\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List pull request issues",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /pull_request_issues -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_request_issues?issue_id={{issue_b_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_request_issues"
+              ],
+              "query": [
+                {
+                  "key": "issue_id",
+                  "value": "{{issue_b_id}}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get pull request issue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /pull_request_issues/{{pull_request_issue_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_request_issues/{{pull_request_issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_request_issues",
+                "{{pull_request_issue_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Sync issue status from local merge",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /workspaces/{{local_workspace_id}}/sync_issue_status_from_local_merge -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces/{{local_workspace_id}}/sync_issue_status_from_local_merge",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces",
+                "{{local_workspace_id}}",
+                "sync_issue_status_from_local_merge"
+              ]
+            },
+            "description": "Chuyển issue sang Done như khi merge cục bộ."
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 Attachments",
+      "item": [
+        {
+          "name": "Init upload",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /attachments/init -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('upload_id', j.upload_id);",
+                  "pm.collectionVariables.set('upload_url', j.upload_url);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/attachments/init",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "attachments",
+                "init"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"filename\": \"hello.txt\",\n  \"size_bytes\": 5,\n  \"hash\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Cần cấu hình blob storage (Azure/R2). `hash` là sha256 của chuỗi `hello`. Sau đó PUT nội dung file lên `upload_url` rồi gọi Confirm."
+          }
+        },
+        {
+          "name": "Confirm upload",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /attachments/confirm -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const a = j.attachment || j; if (a && a.id) pm.collectionVariables.set('attachment_id', a.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/attachments/confirm",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "attachments",
+                "confirm"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"project_id\": \"{{project_id}}\",\n  \"upload_id\": \"{{upload_id}}\",\n  \"filename\": \"hello.txt\",\n  \"content_type\": \"text/plain\",\n  \"size_bytes\": 5,\n  \"hash\": \"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Commit issue attachments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /issues/{{issue_id}}/attachments/commit -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_id}}/attachments/commit",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_id}}",
+                "attachments",
+                "commit"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"attachment_ids\": [\n    \"{{attachment_id}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List issue attachments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /issues/{{issue_id}}/attachments -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_id}}/attachments",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_id}}",
+                "attachments"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Commit comment attachments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /comments/{{comment_id}}/attachments/commit -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/comments/{{comment_id}}/attachments/commit",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "comments",
+                "{{comment_id}}",
+                "attachments",
+                "commit"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"attachment_ids\": [\n    \"{{attachment_id}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "List comment attachments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /comments/{{comment_id}}/attachments -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/comments/{{comment_id}}/attachments",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "comments",
+                "{{comment_id}}",
+                "attachments"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Attachment file URL",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /attachments/{{attachment_id}}/file -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/attachments/{{attachment_id}}/file",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "attachments",
+                "{{attachment_id}}",
+                "file"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Attachment thumbnail URL",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /attachments/{{attachment_id}}/thumbnail -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/attachments/{{attachment_id}}/thumbnail",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "attachments",
+                "{{attachment_id}}",
+                "thumbnail"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete attachment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /attachments/{{attachment_id}} -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/attachments/{{attachment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "attachments",
+                "{{attachment_id}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Notifications, export, GitHub app, review",
+      "item": [
+        {
+          "name": "List notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /notifications -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "const n = (j.notifications || [])[0]; if (n) pm.collectionVariables.set('notification_id', n.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/notifications?include_dismissed=false",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "notifications"
+              ],
+              "query": [
+                {
+                  "key": "include_dismissed",
+                  "value": "false"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /notifications/{{notification_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/notifications/{{notification_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "notifications",
+                "{{notification_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Update notification",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /notifications/{{notification_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/notifications/{{notification_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "notifications",
+                "{{notification_id}}"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"seen\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Bulk update notifications",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /notifications/bulk -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/notifications/bulk",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "notifications",
+                "bulk"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"updates\": [\n    {\n      \"id\": \"{{notification_id}}\",\n      \"seen\": true\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Export (zip)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /export -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/export",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "export"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"organization_id\": \"{{org_id}}\",\n  \"project_ids\": [],\n  \"include_attachments\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Trả về file zip; trong Postman chọn Send and Download."
+          }
+        },
+        {
+          "name": "GitHub app install url",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}}/github-app/install-url -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/github-app/install-url",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "github-app",
+                "install-url"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GitHub app status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}}/github-app/status -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/github-app/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "github-app",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "GitHub app repositories",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /organizations/{{org_id}}/github-app/repositories -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/github-app/repositories",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "github-app",
+                "repositories"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Bulk set review-enabled",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PATCH /organizations/{{org_id}}/github-app/repositories/review-enabled -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/github-app/repositories/review-enabled",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "github-app",
+                "repositories",
+                "review-enabled"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Uninstall GitHub app",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /organizations/{{org_id}}/github-app -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}/github-app",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}",
+                "github-app"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Review init (public)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /review/init -> 200', () => pm.response.to.have.status(200));",
+                  "const j = pm.response.json();",
+                  "pm.collectionVariables.set('review_id', j.review_id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/review/init",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "review",
+                "init"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"gh_pr_url\": \"{{pr_url}}\",\n  \"email\": \"{{invite_email}}\",\n  \"pr_title\": \"Postman review\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Review status (public)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /review/{{review_id}}/status -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/review/{{review_id}}/status",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "review",
+                "{{review_id}}",
+                "status"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Review (public)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /review/{{review_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/review/{{review_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "review",
+                "{{review_id}}"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        },
+        {
+          "name": "Review metadata (public)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('GET /review/{{review_id}}/metadata -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/review/{{review_id}}/metadata",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "review",
+                "{{review_id}}",
+                "metadata"
+              ]
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "99 Cleanup",
+      "item": [
+        {
+          "name": "Delete reaction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_comment_reactions/{{reaction_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comment_reactions/{{reaction_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comment_reactions",
+                "{{reaction_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete reply comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_comments/{{reply_comment_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments/{{reply_comment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments",
+                "{{reply_comment_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete comment",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_comments/{{comment_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_comments/{{comment_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_comments",
+                "{{comment_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete pull request issue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /pull_request_issues/{{pull_request_issue_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/pull_request_issues/{{pull_request_issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "pull_request_issues",
+                "{{pull_request_issue_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete issue relationship",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_relationships/{{issue_relationship_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_relationships/{{issue_relationship_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_relationships",
+                "{{issue_relationship_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete issue tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_tags/{{issue_tag_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_tags/{{issue_tag_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_tags",
+                "{{issue_tag_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete issue follower",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_followers/{{issue_follower_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_followers/{{issue_follower_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_followers",
+                "{{issue_follower_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete issue assignee",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issue_assignees/{{issue_assignee_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issue_assignees/{{issue_assignee_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issue_assignees",
+                "{{issue_assignee_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete workspace",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /workspaces -> 204', () => pm.response.to.have.status(204));",
+                  "pm.collectionVariables.set('local_workspace_id', '');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/v1/workspaces",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "workspaces"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"local_workspace_id\": \"{{local_workspace_id}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Delete issue B",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issues/{{issue_b_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_b_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_b_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete issue A",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /issues/{{issue_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/issues/{{issue_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "issues",
+                "{{issue_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete tag",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /tags/{{tag_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/tags/{{tag_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "tags",
+                "{{tag_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete project status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /project_statuses/{{status_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/project_statuses/{{status_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "project_statuses",
+                "{{status_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete project",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /projects/{{project_id}} -> 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/projects/{{project_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "projects",
+                "{{project_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Delete organization",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DELETE /organizations/{{org_id}} -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/organizations/{{org_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "organizations",
+                "{{org_id}}"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Logout",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('POST /oauth/logout -> 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/v1/oauth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "v1",
+                "oauth",
+                "logout"
+              ]
+            },
+            "description": "Huỷ session; access_token hiện tại sẽ không dùng được nữa."
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "oauth_provider",
+      "value": "github"
+    },
+    {
+      "key": "oauth_return_to",
+      "value": "{{base_url}}/"
+    },
+    {
+      "key": "app_verifier",
+      "value": ""
+    },
+    {
+      "key": "app_challenge",
+      "value": ""
+    },
+    {
+      "key": "handoff_id",
+      "value": ""
+    },
+    {
+      "key": "authorize_url",
+      "value": ""
+    },
+    {
+      "key": "app_code",
+      "value": ""
+    },
+    {
+      "key": "refresh_token",
+      "value": ""
+    },
+    {
+      "key": "user_id",
+      "value": ""
+    },
+    {
+      "key": "run_suffix",
+      "value": ""
+    },
+    {
+      "key": "org_id",
+      "value": ""
+    },
+    {
+      "key": "invitation_id",
+      "value": ""
+    },
+    {
+      "key": "invitation_token",
+      "value": ""
+    },
+    {
+      "key": "member_user_id",
+      "value": ""
+    },
+    {
+      "key": "invite_email",
+      "value": "postman-invitee@example.com"
+    },
+    {
+      "key": "project_id",
+      "value": ""
+    },
+    {
+      "key": "status_id",
+      "value": ""
+    },
+    {
+      "key": "done_status_id",
+      "value": ""
+    },
+    {
+      "key": "tag_id",
+      "value": ""
+    },
+    {
+      "key": "issue_id",
+      "value": ""
+    },
+    {
+      "key": "issue_b_id",
+      "value": ""
+    },
+    {
+      "key": "issue_assignee_id",
+      "value": ""
+    },
+    {
+      "key": "issue_follower_id",
+      "value": ""
+    },
+    {
+      "key": "issue_tag_id",
+      "value": ""
+    },
+    {
+      "key": "issue_relationship_id",
+      "value": ""
+    },
+    {
+      "key": "comment_id",
+      "value": ""
+    },
+    {
+      "key": "reply_comment_id",
+      "value": ""
+    },
+    {
+      "key": "reaction_id",
+      "value": ""
+    },
+    {
+      "key": "workspace_id",
+      "value": ""
+    },
+    {
+      "key": "local_workspace_id",
+      "value": ""
+    },
+    {
+      "key": "pr_url",
+      "value": "https://github.com/example/repo/pull/1"
+    },
+    {
+      "key": "pull_request_id",
+      "value": ""
+    },
+    {
+      "key": "pull_request_issue_id",
+      "value": ""
+    },
+    {
+      "key": "upload_id",
+      "value": ""
+    },
+    {
+      "key": "upload_url",
+      "value": ""
+    },
+    {
+      "key": "attachment_id",
+      "value": ""
+    },
+    {
+      "key": "notification_id",
+      "value": ""
+    },
+    {
+      "key": "review_id",
+      "value": ""
+    }
+  ]
+}

@@ -727,6 +727,22 @@ impl RemoteClient {
         Ok(())
     }
 
+    /// Tells the remote server an agent started in this local workspace, so the
+    /// issue linked to it leaves "Backlog" or "To do" for "In progress".
+    pub async fn sync_issue_status_from_agent_start(
+        &self,
+        local_workspace_id: Uuid,
+    ) -> Result<(), RemoteClientError> {
+        self.send(
+            reqwest::Method::POST,
+            &format!("/v1/workspaces/{local_workspace_id}/sync_issue_status_from_agent_start"),
+            true,
+            None::<&()>,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Creates a workspace on the remote server, linking it to a local workspace and an issue.
     pub async fn create_workspace(
         &self,

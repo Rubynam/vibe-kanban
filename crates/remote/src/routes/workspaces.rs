@@ -48,6 +48,10 @@ pub(super) fn router() -> Router<AppState> {
             post(sync_issue_status_from_local_merge),
         )
         .route(
+            "/workspaces/{local_workspace_id}/sync_issue_status_from_agent_start",
+            post(sync_issue_status_from_agent_start),
+        )
+        .route(
             "/workspaces/by-local-id/{local_workspace_id}",
             get(get_workspace_by_local_id),
         )
@@ -184,6 +188,42 @@ async fn sync_issue_status_from_local_merge(
     })?;
 
     IssueRepository::sync_status_from_local_workspace_merge(&mut conn, issue_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, issue_id = %issue_id, "failed to sync issue status");
+            ErrorResponse::new(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+        })?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An agent started in a local workspace: the issue it is linked to cannot
+/// stay in "Backlog" or "To do", so it moves to "In progress".
+#[instrument(
+    name = "workspaces.sync_issue_status_from_agent_start",
+    skip(state, ctx),
+    fields(local_workspace_id = %local_workspace_id, user_id = %ctx.user.id)
+)]
+async fn sync_issue_status_from_agent_start(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(local_workspace_id): Path<Uuid>,
+) -> Result<StatusCode, ErrorResponse> {
+    let workspace = WorkspaceRepository::find_by_local_id(state.pool(), local_workspace_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, local_workspace_id = %local_workspace_id, "failed to find workspace");
+            ErrorResponse::new(StatusCode::INTERNAL_SERVER_ERROR, "failed to find workspace")
+        })?
+        .ok_or_else(|| ErrorResponse::new(StatusCode::NOT_FOUND, "workspace not found"))?;
+
+    ensure_project_access(state.pool(), ctx.user.id, workspace.project_id).await?;
+
+    let Some(issue_id) = workspace.issue_id else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+
+    IssueRepository::move_to_in_progress_if_pending(state.pool(), issue_id)
         .await
         .map_err(|error| {
             tracing::error!(?error, issue_id = %issue_id, "failed to sync issue status");

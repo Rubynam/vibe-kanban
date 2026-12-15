@@ -115,6 +115,40 @@ pub async fn sync_local_workspace_merge_to_remote(client: &RemoteClient, workspa
     }
 }
 
+/// Moves the issue linked to `workspace_id` to "In progress" when an agent
+/// starts in it. A workspace not linked to any issue is skipped quietly.
+pub async fn sync_agent_start_to_remote(client: &RemoteClient, workspace_id: Uuid) {
+    match client
+        .sync_issue_status_from_agent_start(workspace_id)
+        .await
+    {
+        Ok(()) => {
+            debug!(
+                "Synced agent start to remote issue status for workspace {}",
+                workspace_id
+            );
+        }
+        Err(RemoteClientError::Auth) => {
+            debug!(
+                "Agent start sync skipped for workspace {}: not authenticated",
+                workspace_id
+            );
+        }
+        Err(RemoteClientError::Http { status: 404, .. }) => {
+            debug!(
+                "Agent start sync skipped for workspace {}: not linked on remote",
+                workspace_id
+            );
+        }
+        Err(e) => {
+            error!(
+                "Failed to sync agent start for workspace {}: {}",
+                workspace_id, e
+            );
+        }
+    }
+}
+
 async fn upsert_pr_on_remote(client: &RemoteClient, request: UpsertPullRequestRequest) {
     let number = request.number;
     let workspace_id = request.local_workspace_id;

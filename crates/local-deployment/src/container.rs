@@ -1388,6 +1388,17 @@ impl ContainerService for LocalContainerService {
         let hn = self.spawn_exit_monitor(&execution_process.id, spawned.exit_signal);
         self.add_exit_monitor_handle(execution_process.id, hn).await;
 
+        // An agent working on an issue means the issue is "In progress".
+        if execution_process.run_reason == ExecutionProcessRunReason::CodingAgent
+            && let Some(client) = &self.remote_client
+        {
+            let client = client.clone();
+            let workspace_id = workspace.id;
+            tokio::spawn(async move {
+                remote_sync::sync_agent_start_to_remote(&client, workspace_id).await;
+            });
+        }
+
         Ok(())
     }
 

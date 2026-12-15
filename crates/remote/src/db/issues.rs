@@ -634,6 +634,47 @@ impl IssueRepository {
         Ok(())
     }
 
+    /// Moves the issue, and its parent if it is a sub-issue, from "Backlog" or
+    /// "To do" to "In progress". Issues already further along keep their status.
+    pub async fn move_to_in_progress_if_pending(
+        pool: &PgPool,
+        issue_id: Uuid,
+    ) -> Result<(), IssueError> {
+        let Some(issue) = Self::find_by_id(pool, issue_id).await? else {
+            return Ok(());
+        };
+
+        let Some(in_progress_status) =
+            ProjectStatusRepository::find_by_name(pool, issue.project_id, "In progress").await?
+        else {
+            return Ok(());
+        };
+
+        let mut conn = pool.acquire().await?;
+
+        Self::move_to_status_if_pending(
+            &mut conn,
+            issue_id,
+            issue.status_id,
+            in_progress_status.id,
+        )
+        .await?;
+
+        if let Some(parent_issue_id) = issue.parent_issue_id
+            && let Some(parent_issue) = Self::find_by_id(pool, parent_issue_id).await?
+        {
+            Self::move_to_status_if_pending(
+                &mut conn,
+                parent_issue_id,
+                parent_issue.status_id,
+                in_progress_status.id,
+            )
+            .await?;
+        }
+
+        Ok(())
+    }
+
     /// Syncs issue state when a workspace is created:
     /// - If this is the first workspace and the issue is in "Backlog" or "To do", moves to "In progress"
     /// - If sub-issue, also moves parent issue to "In progress" if pending
@@ -646,39 +687,7 @@ impl IssueRepository {
         // Status sync: only on first workspace
         let workspace_count = WorkspaceRepository::count_by_issue_id(pool, issue_id).await?;
         if workspace_count == 1 {
-            let Some(issue) = Self::find_by_id(pool, issue_id).await? else {
-                return Ok(());
-            };
-
-            let Some(in_progress_status) =
-                ProjectStatusRepository::find_by_name(pool, issue.project_id, "In progress")
-                    .await?
-            else {
-                return Ok(());
-            };
-
-            let mut conn = pool.acquire().await?;
-
-            Self::move_to_status_if_pending(
-                &mut conn,
-                issue_id,
-                issue.status_id,
-                in_progress_status.id,
-            )
-            .await?;
-
-            // If sub-issue, also move parent issue to "In progress"
-            if let Some(parent_issue_id) = issue.parent_issue_id
-                && let Some(parent_issue) = Self::find_by_id(pool, parent_issue_id).await?
-            {
-                Self::move_to_status_if_pending(
-                    &mut conn,
-                    parent_issue_id,
-                    parent_issue.status_id,
-                    in_progress_status.id,
-                )
-                .await?;
-            }
+            Self::move_to_in_progress_if_pending(pool, issue_id).await?;
         }
 
         // Assignee sync: add creator if no assignees exist

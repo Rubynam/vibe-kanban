@@ -356,6 +356,12 @@
     "noCommands": "No hay comandos disponibles para este agente."
   },
   "kanban": {
+    "inProgressNeedsWorkspaceTitle": "Se necesita un workspace",
+    "inProgressNeedsWorkspace": "Vincula un workspace a {{issue}} antes de moverla a En progreso. En progreso significa que un agente trabaja en la incidencia en ese workspace.",
+    "newIssueCannotStartInProgress": "Una incidencia nueva aún no tiene workspace. Créala en otro estado, vincula un workspace y luego muévela a En progreso.",
+    "runAgentErrorTitle": "No se pudo ejecutar el agente",
+    "runAgentError": "No se pudo iniciar el agente en el workspace vinculado.",
+    "agentRunning": "IA en ejecución",
     "noVisibleStatuses": "Todos los estados están ocultos. Usa la configuración de visualización o cambia a otra pestaña para ver los problemas.",
     "noProjectFound": "No se encontró el proyecto",
     "unassigned": "Sin asignar",

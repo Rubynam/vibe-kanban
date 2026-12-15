@@ -44,6 +44,7 @@ import {
   RunAgentSetupResponse,
   GhCliSetupError,
   RunScriptError,
+  RunAgentResponse,
   StatusResponse,
   CreateOrganizationRequest,
   CreateOrganizationResponse,
@@ -467,6 +468,21 @@ export const workspacesApi = {
       body: JSON.stringify({ project_id: projectId, issue_id: issueId }),
     });
     return handleApiResponse<void>(response);
+  },
+
+  /** Runs the coding agent in the workspace; starts nothing if it is busy. */
+  runAgent: async (
+    workspaceId: string,
+    prompt: string
+  ): Promise<RunAgentResponse> => {
+    const response = await makeRequest(
+      `/api/workspaces/${workspaceId}/execution/run-agent`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ prompt }),
+      }
+    );
+    return handleApiResponse<RunAgentResponse>(response);
   },
 
   unlinkFromIssue: async (workspaceId: string): Promise<void> => {

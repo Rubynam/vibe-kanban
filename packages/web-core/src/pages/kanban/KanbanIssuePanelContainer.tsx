@@ -31,6 +31,8 @@ import { useUserContext } from '@/shared/hooks/useUserContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { CommandBarDialog } from '@/shared/dialogs/command-bar/CommandBarDialog';
 import { getWorkspaceDefaults } from '@/shared/lib/workspaceDefaults';
+import { useIssueAgentRun } from '@/features/kanban/model/hooks/useIssueAgentRun';
+import { ErrorDialog } from '@vibe/ui/components/ErrorDialog';
 import {
   buildLinkedIssueCreateState,
   buildWorkspaceCreateInitialState,
@@ -814,9 +816,21 @@ export function KanbanIssuePanelContainer({
     ]
   );
 
+  const { isInProgressStatus } = useIssueAgentRun();
+
   // Submit handler
   const handleSubmit = useCallback(async () => {
     if (!displayData.title.trim() || hasPendingAttachments) return;
+
+    // A new issue has no workspace yet, so it cannot start "In progress".
+    if (mode === 'create' && isInProgressStatus(displayData.statusId)) {
+      await ErrorDialog.show({
+        title: t('kanban.inProgressNeedsWorkspaceTitle'),
+        message: t('kanban.newIssueCannotStartInProgress'),
+        buttonText: t('ok'),
+      });
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -963,6 +977,7 @@ export function KanbanIssuePanelContainer({
     clearAttachments,
     hasPendingAttachments,
     onExpectIssueOpen,
+    isInProgressStatus,
     t,
   ]);
 

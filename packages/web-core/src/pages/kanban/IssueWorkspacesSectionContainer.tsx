@@ -19,6 +19,10 @@ import {
   buildWorkspaceCreatePrompt,
 } from '@/shared/lib/workspaceCreateState';
 import { IssueRepoPickerContainer } from './IssueRepoPickerContainer';
+import {
+  selectPendingLinksForIssue,
+  usePendingWorkspaceLinksStore,
+} from '@/shared/stores/usePendingWorkspaceLinksStore';
 import { ConfirmDialog } from '@vibe/ui/components/ConfirmDialog';
 import { DeleteWorkspaceDialog } from '@vibe/ui/components/DeleteWorkspaceDialog';
 import type { WorkspaceWithStats } from '@vibe/ui/components/IssueWorkspaceCard';
@@ -53,6 +57,10 @@ export function IssueWorkspacesSectionContainer({
   } = useProjectContext();
   const { activeWorkspaces, archivedWorkspaces } = useWorkspaceContext();
   const { membersWithProfilesById, isLoading: orgLoading } = useOrgContext();
+  const pendingLinks = usePendingWorkspaceLinksStore((state) => state.links);
+  const removePendingLink = usePendingWorkspaceLinksStore(
+    (state) => state.removeLink
+  );
 
   const localWorkspacesById = useMemo(() => {
     const map = new Map<string, (typeof activeWorkspaces)[number]>();
@@ -118,6 +126,51 @@ export function IssueWorkspacesSectionContainer({
     userId,
     localWorkspacesById,
   ]);
+
+  // Workspaces just linked here whose synced row has not arrived yet.
+  const pendingWorkspaces: WorkspaceWithStats[] = useMemo(() => {
+    const synced = new Set(
+      workspacesWithStats
+        .map((workspace) => workspace.localWorkspaceId)
+        .filter((id): id is string => id !== null)
+    );
+    return selectPendingLinksForIssue(pendingLinks, issueId, synced).map(
+      (link) => {
+        const localWorkspace = localWorkspacesById.get(link.localWorkspaceId);
+        return {
+          id: `pending-${link.localWorkspaceId}`,
+          localWorkspaceId: link.localWorkspaceId,
+          name: link.name,
+          archived: link.archived,
+          filesChanged: 0,
+          linesAdded: 0,
+          linesRemoved: 0,
+          prs: [],
+          owner: userId ? (membersWithProfilesById.get(userId) ?? null) : null,
+          updatedAt: new Date(link.linkedAt).toISOString(),
+          isOwnedByCurrentUser: true,
+          isRunning: localWorkspace?.isRunning,
+          hasPendingApproval: localWorkspace?.hasPendingApproval,
+          hasRunningDevServer: localWorkspace?.hasRunningDevServer,
+          hasUnseenActivity: localWorkspace?.hasUnseenActivity,
+          latestProcessCompletedAt: localWorkspace?.latestProcessCompletedAt,
+          latestProcessStatus: localWorkspace?.latestProcessStatus,
+        };
+      }
+    );
+  }, [
+    pendingLinks,
+    issueId,
+    workspacesWithStats,
+    localWorkspacesById,
+    membersWithProfilesById,
+    userId,
+  ]);
+
+  const displayedWorkspaces = useMemo(
+    () => [...workspacesWithStats, ...pendingWorkspaces],
+    [workspacesWithStats, pendingWorkspaces]
+  );
 
   // Local, unarchived workspaces not linked to any issue yet: the draft card
   // offers to link one of these before creating another.
@@ -234,6 +287,7 @@ export function IssueWorkspacesSectionContainer({
       if (result === 'confirmed') {
         try {
           await workspacesApi.unlinkFromIssue(localWorkspaceId);
+          removePendingLink(localWorkspaceId);
         } catch (error) {
           ConfirmDialog.show({
             title: t('common:error'),
@@ -247,7 +301,7 @@ export function IssueWorkspacesSectionContainer({
         }
       }
     },
-    [t]
+    [t, removePendingLink]
   );
 
   // Handle deleting a workspace (unlinks first, then deletes local)
@@ -319,7 +373,7 @@ export function IssueWorkspacesSectionContainer({
 
   return (
     <IssueWorkspacesSection
-      workspaces={workspacesWithStats}
+      workspaces={displayedWorkspaces}
       isLoading={isLoading}
       actions={actions}
       onWorkspaceClick={handleWorkspaceClick}

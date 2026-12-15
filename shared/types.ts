@@ -360,6 +360,15 @@ export type PrError = { "type": "cli_not_installed", provider: ProviderKind, } |
 
 export type RunScriptError = { "type": "no_script_configured" } | { "type": "process_already_running" };
 
+export type RunAgentRequest = { prompt: string, };
+
+export type RunAgentResponse = { 
+/**
+ * False when an agent (or another non-dev-server process) was already
+ * running in the workspace, so nothing new was started.
+ */
+started: boolean, execution_process_id: string | null, };
+
 export type AssociateWorkspaceAttachmentsRequest = { attachment_ids: Array<string>, };
 
 export type ImportIssueAttachmentsRequest = { issue_id: string, };

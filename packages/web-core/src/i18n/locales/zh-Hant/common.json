@@ -355,6 +355,12 @@
     "noCommands": "此代理沒有可用的指令。"
   },
   "kanban": {
+    "inProgressNeedsWorkspaceTitle": "需要工作區",
+    "inProgressNeedsWorkspace": "將 {{issue}} 移到進行中之前，請先連結一個工作區。進行中表示代理正在該工作區處理此問題。",
+    "newIssueCannotStartInProgress": "新問題還沒有工作區。請先以其他狀態建立，連結工作區後再移到進行中。",
+    "runAgentErrorTitle": "無法執行代理",
+    "runAgentError": "無法在連結的工作區中啟動代理。",
+    "agentRunning": "AI 執行中",
     "noVisibleStatuses": "所有狀態已隱藏。請使用顯示設定或切換到其他標籤頁查看問題。",
     "noProjectFound": "找不到專案",
     "unassigned": "未指派",

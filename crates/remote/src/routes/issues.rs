@@ -22,7 +22,7 @@ use crate::{
     auth::RequestContext,
     db::{
         get_txid, issue_followers::IssueFollowerRepository, issues::IssueRepository,
-        project_statuses::ProjectStatusRepository,
+        project_statuses::ProjectStatusRepository, workspaces::WorkspaceRepository,
     },
     mutation_definition::MutationBuilder,
     notifications::{
@@ -46,6 +46,62 @@ pub fn router() -> axum::Router<AppState> {
         .router()
         .route("/issues/search", post(search_issues))
         .route("/issues/bulk", post(bulk_update_issues))
+}
+
+/// Name of the status an issue may only enter once a workspace is linked to it.
+const IN_PROGRESS_STATUS_NAME: &str = "In progress";
+
+const IN_PROGRESS_REQUIRES_WORKSPACE: &str =
+    "Link a workspace to this issue before moving it to In progress";
+
+fn is_in_progress_status_name(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case(IN_PROGRESS_STATUS_NAME)
+}
+
+/// Refuses to put an issue in "In progress" while no workspace is linked to it:
+/// that status means an agent is working on the issue in a linked workspace.
+/// `issue_id` is `None` for an issue being created, which has no workspace yet.
+/// Moving an issue that is already in progress (reordering) is always allowed.
+async fn ensure_status_allowed(
+    state: &AppState,
+    issue_id: Option<Uuid>,
+    current_status_id: Option<Uuid>,
+    new_status_id: Uuid,
+) -> Result<(), ErrorResponse> {
+    if current_status_id == Some(new_status_id) {
+        return Ok(());
+    }
+
+    let status = ProjectStatusRepository::find_by_id(state.pool(), new_status_id)
+        .await
+        .map_err(|error| {
+            tracing::error!(?error, %new_status_id, "failed to load status");
+            ErrorResponse::new(StatusCode::INTERNAL_SERVER_ERROR, "failed to load status")
+        })?;
+    let Some(status) = status else {
+        return Ok(());
+    };
+    if !is_in_progress_status_name(&status.name) {
+        return Ok(());
+    }
+
+    let workspace_count = match issue_id {
+        Some(issue_id) => WorkspaceRepository::count_by_issue_id(state.pool(), issue_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(?error, %issue_id, "failed to count issue workspaces");
+                ErrorResponse::new(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
+            })?,
+        None => 0,
+    };
+    if workspace_count == 0 {
+        return Err(ErrorResponse::new(
+            StatusCode::CONFLICT,
+            IN_PROGRESS_REQUIRES_WORKSPACE,
+        ));
+    }
+
+    Ok(())
 }
 
 async fn notify_issue_update_changes(
@@ -269,6 +325,8 @@ async fn create_issue(
     let organization_id =
         ensure_project_access(state.pool(), ctx.user.id, payload.project_id).await?;
 
+    ensure_status_allowed(&state, None, None, payload.status_id).await?;
+
     let has_parent = payload.parent_issue_id.is_some();
     let has_description = payload.description.is_some();
     let priority = payload.priority;
@@ -356,6 +414,10 @@ async fn update_issue(
 
     let organization_id =
         ensure_project_access(state.pool(), ctx.user.id, issue.project_id).await?;
+
+    if let Some(new_status_id) = payload.status_id {
+        ensure_status_allowed(&state, Some(issue.id), Some(issue.status_id), new_status_id).await?;
+    }
 
     let mut tx = crate::db::begin_tx(state.pool()).await.map_err(|error| {
         tracing::error!(?error, "failed to begin transaction");
@@ -537,6 +599,11 @@ async fn bulk_update_issues(
             ));
         }
 
+        if let Some(new_status_id) = item.changes.status_id {
+            ensure_status_allowed(&state, Some(issue.id), Some(issue.status_id), new_status_id)
+                .await?;
+        }
+
         // Update the issue
         let updated = IssueRepository::update(
             &mut *tx,
@@ -581,4 +648,17 @@ async fn bulk_update_issues(
         data: results,
         txid,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_in_progress_status_name;
+
+    #[test]
+    fn recognises_the_in_progress_status_by_name() {
+        assert!(is_in_progress_status_name("In progress"));
+        assert!(is_in_progress_status_name(" in Progress "));
+        assert!(!is_in_progress_status_name("In review"));
+        assert!(!is_in_progress_status_name("To do"));
+    }
 }

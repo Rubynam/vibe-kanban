@@ -175,49 +175,15 @@ pub async fn follow_up(
             .await?;
     }
 
-    let latest_session_info = CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
-
-    let prompt = payload.prompt;
-
-    let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
-    let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);
-
-    let working_dir = session
-        .agent_working_dir
-        .as_ref()
-        .filter(|dir| !dir.is_empty())
-        .cloned();
-
-    let action_type = if let Some(info) = latest_session_info {
-        let is_reset = payload.retry_process_id.is_some();
-        ExecutorActionType::CodingAgentFollowUpRequest(CodingAgentFollowUpRequest {
-            prompt: prompt.clone(),
-            session_id: info.session_id,
-            reset_to_message_id: if is_reset { info.message_id } else { None },
-            executor_config: payload.executor_config.clone(),
-            working_dir: working_dir.clone(),
-        })
-    } else {
-        ExecutorActionType::CodingAgentInitialRequest(
-            executors::actions::coding_agent_initial::CodingAgentInitialRequest {
-                prompt,
-                executor_config: payload.executor_config.clone(),
-                working_dir,
-            },
-        )
-    };
-
-    let action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
-
-    let execution_process = deployment
-        .container()
-        .start_execution(
-            &workspace,
-            &session,
-            &action,
-            &ExecutionProcessRunReason::CodingAgent,
-        )
-        .await?;
+    let execution_process = start_coding_agent_turn(
+        &deployment,
+        &workspace,
+        &session,
+        payload.prompt,
+        payload.executor_config,
+        payload.retry_process_id.is_some(),
+    )
+    .await?;
 
     // Clear the draft follow-up scratch on successful spawn
     // This ensures the scratch is wiped even if the user navigates away quickly
@@ -231,6 +197,60 @@ pub async fn follow_up(
     }
 
     Ok(ResponseJson(ApiResponse::success(execution_process)))
+}
+
+/// Starts a coding agent turn in `session`: a follow-up when the session
+/// already has an agent conversation, else its first request. The caller has
+/// made sure the workspace's container exists and the executor fits the session.
+pub(crate) async fn start_coding_agent_turn(
+    deployment: &DeploymentImpl,
+    workspace: &Workspace,
+    session: &Session,
+    prompt: String,
+    executor_config: ExecutorConfig,
+    is_reset: bool,
+) -> Result<ExecutionProcess, ApiError> {
+    let pool = &deployment.db().pool;
+    let latest_session_info = CodingAgentTurn::find_latest_session_info(pool, session.id).await?;
+
+    let repos = WorkspaceRepo::find_repos_for_workspace(pool, workspace.id).await?;
+    let cleanup_action = deployment.container().cleanup_actions_for_repos(&repos);
+
+    let working_dir = session
+        .agent_working_dir
+        .as_ref()
+        .filter(|dir| !dir.is_empty())
+        .cloned();
+
+    let action_type = if let Some(info) = latest_session_info {
+        ExecutorActionType::CodingAgentFollowUpRequest(CodingAgentFollowUpRequest {
+            prompt,
+            session_id: info.session_id,
+            reset_to_message_id: if is_reset { info.message_id } else { None },
+            executor_config,
+            working_dir,
+        })
+    } else {
+        ExecutorActionType::CodingAgentInitialRequest(
+            executors::actions::coding_agent_initial::CodingAgentInitialRequest {
+                prompt,
+                executor_config,
+                working_dir,
+            },
+        )
+    };
+
+    let action = ExecutorAction::new(action_type, cleanup_action.map(Box::new));
+
+    Ok(deployment
+        .container()
+        .start_execution(
+            workspace,
+            session,
+            &action,
+            &ExecutionProcessRunReason::CodingAgent,
+        )
+        .await?)
 }
 
 pub async fn reset_process(

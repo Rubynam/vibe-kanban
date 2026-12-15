@@ -12,6 +12,7 @@ import { useOrgContext } from '@/shared/hooks/useOrgContext';
 import { useWorkspaceContext } from '@/shared/hooks/useWorkspaceContext';
 import { useActions } from '@/shared/hooks/useActions';
 import { useAuth } from '@/shared/hooks/auth/useAuth';
+import { useIssueAgentRun } from '@/features/kanban/model/hooks/useIssueAgentRun';
 import { useAppNavigation } from '@/shared/hooks/useAppNavigation';
 import { useIsMobile } from '@/shared/hooks/useIsMobile';
 import { cn } from '@/shared/lib/utils';
@@ -157,6 +158,12 @@ export function KanbanContainer() {
   } = useOrgContext();
   const { activeWorkspaces } = useWorkspaceContext();
   const { userId } = useAuth();
+  const {
+    isInProgressStatus,
+    canMoveToStatus,
+    ensureCanMoveToStatus,
+    runAgentForIssue,
+  } = useIssueAgentRun();
 
   // Get project name by finding the project matching current projectId
   const projectName = projects.find((p) => p.id === projectId)?.name ?? '';
@@ -587,6 +594,22 @@ export function KanbanContainer() {
     return map;
   }, [pullRequests]);
 
+  // Issues with an agent running in a linked workspace on this machine,
+  // shown on the card whether or not workspaces are displayed.
+  const agentRunningIssueIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const issue of issues) {
+      const running = getWorkspacesForIssue(issue.id).some(
+        (workspace) =>
+          !workspace.archived &&
+          !!workspace.local_workspace_id &&
+          !!localWorkspacesById.get(workspace.local_workspace_id)?.isRunning
+      );
+      if (running) ids.add(issue.id);
+    }
+    return ids;
+  }, [issues, getWorkspacesForIssue, localWorkspacesById]);
+
   const workspacesByIssueId = useMemo(() => {
     if (!showWorkspaces) {
       return new Map<string, WorkspaceWithStats[]>();
@@ -681,6 +704,14 @@ export function KanbanContainer() {
       const sourceId = source.droppableId;
       const destId = destination.droppableId;
       const isCrossColumn = sourceId !== destId;
+      const movedIssueId = result.draggableId;
+
+      // "In progress" needs a linked workspace: leave the card where it was.
+      if (isCrossColumn && !canMoveToStatus(movedIssueId, destId)) {
+        void ensureCanMoveToStatus(movedIssueId, destId);
+        return;
+      }
+      const startsAgent = isCrossColumn && isInProgressStatus(destId);
 
       // Update local state and capture new items for bulk update
       let newItems: Record<string, string[]> = {};
@@ -736,6 +767,11 @@ export function KanbanContainer() {
       // Perform bulk update
       isSyncingRef.current = true;
       bulkUpdateIssues(updates)
+        .then(() => {
+          if (startsAgent) {
+            void runAgentForIssue(movedIssueId);
+          }
+        })
         .catch((err) => {
           console.error('Failed to bulk update sort order:', err);
         })
@@ -746,7 +782,14 @@ export function KanbanContainer() {
           }, 500);
         });
     },
-    [kanbanFilters.sortField, calculateSortOrder]
+    [
+      kanbanFilters.sortField,
+      calculateSortOrder,
+      canMoveToStatus,
+      ensureCanMoveToStatus,
+      isInProgressStatus,
+      runAgentForIssue,
+    ]
   );
 
   // Multi-select support
@@ -1054,6 +1097,9 @@ export function KanbanContainer() {
                                 issuesById
                               )}
                               isSubIssue={!!issue.parent_issue_id}
+                              isAgentRunning={agentRunningIssueIds.has(
+                                issue.id
+                              )}
                               isMobile={isMobile}
                               onPriorityClick={(e) => {
                                 e.stopPropagation();

@@ -356,6 +356,12 @@
     "noCommands": "Aucune commande disponible pour cet agent."
   },
   "kanban": {
+    "inProgressNeedsWorkspaceTitle": "Workspace requis",
+    "inProgressNeedsWorkspace": "Liez un workspace à {{issue}} avant de la passer en cours. En cours signifie qu'un agent travaille sur le ticket dans ce workspace.",
+    "newIssueCannotStartInProgress": "Un nouveau ticket n'a pas encore de workspace. Créez-le dans un autre statut, liez un workspace, puis passez-le en cours.",
+    "runAgentErrorTitle": "Impossible d'exécuter l'agent",
+    "runAgentError": "Échec du démarrage de l'agent dans le workspace lié.",
+    "agentRunning": "IA en cours",
     "noVisibleStatuses": "Tous les statuts sont masqués. Utilisez les paramètres d'affichage ou changez d'onglet pour voir les problèmes.",
     "noProjectFound": "Aucun projet trouvé",
     "unassigned": "Non assigné",

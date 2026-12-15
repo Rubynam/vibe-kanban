@@ -3,6 +3,7 @@ import { create, useModal } from '@ebay/nice-modal-react';
 import { defineModal } from '@/shared/lib/modals';
 import { ProjectProvider } from '@/shared/providers/remote/ProjectProvider';
 import { useProjectContext } from '@/shared/hooks/useProjectContext';
+import { useIssueAgentRun } from '@/features/kanban/model/hooks/useIssueAgentRun';
 import { CommandDialog } from '@vibe/ui/components/Command';
 import {
   CommandBar,
@@ -67,6 +68,8 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
     updateIssue,
     insertIssueRelationship,
   } = useProjectContext();
+  const { isInProgressStatus, ensureCanMoveToStatus, runAgentForIssue } =
+    useIssueAgentRun();
   const initialPageId = useMemo(
     () => getInitialPageId(selection.type),
     [selection.type]
@@ -204,9 +207,32 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
       if (selection.type === 'status') {
         const result = data as StatusSelectionResult;
         if (selection.isCreateMode) return; // Create mode: caller handles URL update
-        for (const issueId of selection.issueIds) {
-          updateIssue(issueId, { status_id: result.statusId });
-        }
+        const entersInProgress = isInProgressStatus(result.statusId);
+        void (async () => {
+          for (const issueId of selection.issueIds) {
+            // "In progress" needs a linked workspace.
+            if (!(await ensureCanMoveToStatus(issueId, result.statusId))) {
+              continue;
+            }
+            // Run the agent only for an issue entering the status.
+            const startsAgent =
+              entersInProgress &&
+              issues.find((issue) => issue.id === issueId)?.status_id !==
+                result.statusId;
+            const { persisted } = updateIssue(issueId, {
+              status_id: result.statusId,
+            });
+            persisted.catch((err) => {
+              console.error('Failed to update issue status:', err);
+            });
+            // Do not wait for `persisted`: it resolves only once Electric has
+            // synced the change back, which can take tens of seconds. The
+            // check above is the one the server applies.
+            if (startsAgent) {
+              void runAgentForIssue(issueId);
+            }
+          }
+        })();
       } else if (selection.type === 'priority') {
         const result = data as PrioritySelectionResult;
         if (selection.isCreateMode) return;
@@ -244,7 +270,15 @@ function ProjectSelectionContent({ selection }: { selection: SelectionMode }) {
         }
       }
     },
-    [selection, updateIssue, insertIssueRelationship]
+    [
+      selection,
+      updateIssue,
+      insertIssueRelationship,
+      issues,
+      isInProgressStatus,
+      ensureCanMoveToStatus,
+      runAgentForIssue,
+    ]
   );
 
   const fallbackPage = pages[initialPageId] ?? Object.values(pages)[0];

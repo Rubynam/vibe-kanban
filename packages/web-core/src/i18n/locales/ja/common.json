@@ -356,7 +356,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "ワークスペースが必要です",
-    "inProgressNeedsWorkspace": "{{issue}} を進行中に移動する前に、ワークスペースをリンクしてください。進行中は、そのワークスペースでエージェントが作業していることを意味します。",
+    "inProgressNeedsWorkspace": "{{issue}} を進行中に移動すると、下書きカードからワークスペースを作成してエージェントを開始します。先にそのカードでリポジトリとブランチを選択するか（最近／参照）、作成をクリックするか、既存のワークスペースをリンクしてください。",
+    "thisIssue": "この課題",
+    "createWorkspaceForIssueErrorTitle": "ワークスペースを作成できませんでした",
+    "createWorkspaceForIssueError": "課題のワークスペースの作成に失敗しました。",
     "newIssueCannotStartInProgress": "新しい課題にはまだワークスペースがありません。別のステータスで作成し、ワークスペースをリンクしてから進行中に移動してください。",
     "runAgentErrorTitle": "エージェントを実行できませんでした",
     "runAgentError": "リンクされたワークスペースでエージェントを開始できませんでした。",

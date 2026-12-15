@@ -485,6 +485,9 @@ export function KanbanContainer() {
 
   // Track items as arrays of IDs grouped by status
   const [items, setItems] = useState<Record<string, string[]>>({});
+  // Latest items, for a drop applied after an await.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const [isFiltersDialogOpen, setIsFiltersDialogOpen] = useState(false);
 
   // Sync items from filtered issues when they change
@@ -706,19 +709,17 @@ export function KanbanContainer() {
       const isCrossColumn = sourceId !== destId;
       const movedIssueId = result.draggableId;
 
-      // "In progress" needs a linked workspace: leave the card where it was.
-      if (isCrossColumn && !canMoveToStatus(movedIssueId, destId)) {
-        void ensureCanMoveToStatus(movedIssueId, destId);
-        return;
-      }
-      const startsAgent = isCrossColumn && isInProgressStatus(destId);
+      const moveIssue = () => {
+        const startsAgent = isCrossColumn && isInProgressStatus(destId);
 
-      // Update local state and capture new items for bulk update
-      let newItems: Record<string, string[]> = {};
-      setItems((prev) => {
+        // Update local state and capture new items for bulk update
+        const prev = itemsRef.current;
         const sourceItems = [...(prev[sourceId] ?? [])];
-        const [moved] = sourceItems.splice(source.index, 1);
-
+        // The card may have moved while a workspace was being made for it.
+        const sourceIndex = sourceItems.indexOf(movedIssueId);
+        if (sourceIndex === -1) return;
+        const [moved] = sourceItems.splice(sourceIndex, 1);
+        let newItems: Record<string, string[]>;
         if (!isCrossColumn) {
           // Within-column reorder
           sourceItems.splice(destination.index, 0, moved);
@@ -733,54 +734,65 @@ export function KanbanContainer() {
             [destId]: destItems,
           };
         }
-        return newItems;
-      });
+        itemsRef.current = newItems;
+        setItems(newItems);
 
-      // Build bulk updates for all issues in affected columns
-      const updates: BulkUpdateIssueItem[] = [];
+        // Build bulk updates for all issues in affected columns
+        const updates: BulkUpdateIssueItem[] = [];
 
-      // Always update destination column
-      const destIssueIds = newItems[destId] ?? [];
-      destIssueIds.forEach((issueId, index) => {
-        updates.push({
-          id: issueId,
-          changes: {
-            status_id: destId,
-            sort_order: calculateSortOrder(destId, index),
-          },
-        });
-      });
-
-      // Update source column if cross-column move
-      if (isCrossColumn) {
-        const sourceIssueIds = newItems[sourceId] ?? [];
-        sourceIssueIds.forEach((issueId, index) => {
+        // Always update destination column
+        const destIssueIds = newItems[destId] ?? [];
+        destIssueIds.forEach((issueId, index) => {
           updates.push({
             id: issueId,
             changes: {
-              sort_order: calculateSortOrder(sourceId, index),
+              status_id: destId,
+              sort_order: calculateSortOrder(destId, index),
             },
           });
         });
-      }
 
-      // Perform bulk update
-      isSyncingRef.current = true;
-      bulkUpdateIssues(updates)
-        .then(() => {
-          if (startsAgent) {
-            void runAgentForIssue(movedIssueId);
-          }
-        })
-        .catch((err) => {
-          console.error('Failed to bulk update sort order:', err);
-        })
-        .finally(() => {
-          // Delay clearing flag to let Electric sync complete
-          setTimeout(() => {
-            isSyncingRef.current = false;
-          }, 500);
+        // Update source column if cross-column move
+        if (isCrossColumn) {
+          const sourceIssueIds = newItems[sourceId] ?? [];
+          sourceIssueIds.forEach((issueId, index) => {
+            updates.push({
+              id: issueId,
+              changes: {
+                sort_order: calculateSortOrder(sourceId, index),
+              },
+            });
+          });
+        }
+
+        // Perform bulk update
+        isSyncingRef.current = true;
+        bulkUpdateIssues(updates)
+          .then(() => {
+            if (startsAgent) {
+              void runAgentForIssue(movedIssueId);
+            }
+          })
+          .catch((err) => {
+            console.error('Failed to bulk update sort order:', err);
+          })
+          .finally(() => {
+            // Delay clearing flag to let Electric sync complete
+            setTimeout(() => {
+              isSyncingRef.current = false;
+            }, 500);
+          });
+      };
+
+      // "In progress" needs a linked workspace. Without one, the card stays
+      // where it was until one is made from the issue's draft card.
+      if (isCrossColumn && !canMoveToStatus(movedIssueId, destId)) {
+        void ensureCanMoveToStatus(movedIssueId, destId).then((canMove) => {
+          if (canMove) moveIssue();
         });
+        return;
+      }
+      moveIssue();
     },
     [
       kanbanFilters.sortField,

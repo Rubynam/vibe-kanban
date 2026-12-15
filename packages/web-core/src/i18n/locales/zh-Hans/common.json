@@ -356,7 +356,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "需要工作区",
-    "inProgressNeedsWorkspace": "将 {{issue}} 移到进行中之前，请先关联一个工作区。进行中表示智能体正在该工作区处理此问题。",
+    "inProgressNeedsWorkspace": "将 {{issue}} 移到进行中会根据其草稿卡片创建工作区并在其中启动智能体。请先在该卡片上选择仓库和分支（最近或浏览），或点击创建，或关联一个现有工作区。",
+    "thisIssue": "此问题",
+    "createWorkspaceForIssueErrorTitle": "无法创建工作区",
+    "createWorkspaceForIssueError": "为该问题创建工作区失败。",
     "newIssueCannotStartInProgress": "新问题还没有工作区。请先以其他状态创建，关联工作区后再移到进行中。",
     "runAgentErrorTitle": "无法运行智能体",
     "runAgentError": "无法在关联的工作区中启动智能体。",

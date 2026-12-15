@@ -357,7 +357,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "Se necesita un workspace",
-    "inProgressNeedsWorkspace": "Vincula un workspace a {{issue}} antes de moverla a En progreso. En progreso significa que un agente trabaja en la incidencia en ese workspace.",
+    "inProgressNeedsWorkspace": "Mover {{issue}} a En progreso crea un workspace a partir de su tarjeta Borrador e inicia el agente allí. Elige primero un repositorio y una rama en esa tarjeta (Recientes o Explorar), o haz clic en Crear o vincula un workspace existente.",
+    "thisIssue": "esta incidencia",
+    "createWorkspaceForIssueErrorTitle": "No se pudo crear el workspace",
+    "createWorkspaceForIssueError": "No se pudo crear un workspace para la incidencia.",
     "newIssueCannotStartInProgress": "Una incidencia nueva aún no tiene workspace. Créala en otro estado, vincula un workspace y luego muévela a En progreso.",
     "runAgentErrorTitle": "No se pudo ejecutar el agente",
     "runAgentError": "No se pudo iniciar el agente en el workspace vinculado.",

@@ -357,7 +357,10 @@
   },
   "kanban": {
     "inProgressNeedsWorkspaceTitle": "Workspace requis",
-    "inProgressNeedsWorkspace": "Liez un workspace à {{issue}} avant de la passer en cours. En cours signifie qu'un agent travaille sur le ticket dans ce workspace.",
+    "inProgressNeedsWorkspace": "Passer {{issue}} en cours crée un workspace à partir de sa carte Brouillon et y lance l'agent. Choisissez d'abord un dépôt et une branche sur cette carte (Récents ou Parcourir), ou cliquez sur Créer ou liez un workspace existant.",
+    "thisIssue": "ce ticket",
+    "createWorkspaceForIssueErrorTitle": "Impossible de créer le workspace",
+    "createWorkspaceForIssueError": "Échec de la création d'un workspace pour le ticket.",
     "newIssueCannotStartInProgress": "Un nouveau ticket n'a pas encore de workspace. Créez-le dans un autre statut, liez un workspace, puis passez-le en cours.",
     "runAgentErrorTitle": "Impossible d'exécuter l'agent",
     "runAgentError": "Échec du démarrage de l'agent dans le workspace lié.",

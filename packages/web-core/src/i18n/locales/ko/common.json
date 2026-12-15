@@ -355,6 +355,12 @@
     "noCommands": "이 에이전트에 사용 가능한 명령어가 없습니다."
   },
   "kanban": {
+    "inProgressNeedsWorkspaceTitle": "워크스페이스 필요",
+    "inProgressNeedsWorkspace": "{{issue}}을(를) 진행 중으로 옮기기 전에 워크스페이스를 연결하세요. 진행 중은 해당 워크스페이스에서 에이전트가 작업 중이라는 뜻입니다.",
+    "newIssueCannotStartInProgress": "새 이슈에는 아직 워크스페이스가 없습니다. 다른 상태로 만든 뒤 워크스페이스를 연결하고 진행 중으로 옮기세요.",
+    "runAgentErrorTitle": "에이전트를 실행할 수 없습니다",
+    "runAgentError": "연결된 워크스페이스에서 에이전트를 시작하지 못했습니다.",
+    "agentRunning": "AI 실행 중",
     "noVisibleStatuses": "모든 상태가 숨겨져 있습니다. 표시 설정을 사용하거나 다른 탭으로 전환하여 이슈를 확인하세요.",
     "noProjectFound": "프로젝트를 찾을 수 없습니다",
     "unassigned": "미할당",

@@ -1,4 +1,6 @@
-use axum::{Extension, Router, extract::State, response::Json as ResponseJson, routing::post};
+use axum::{
+    Extension, Json, Router, extract::State, response::Json as ResponseJson, routing::post,
+};
 use db::models::{
     execution_process::{ExecutionProcess, ExecutionProcessRunReason, ExecutionProcessStatus},
     session::{CreateSession, Session},
@@ -6,9 +8,12 @@ use db::models::{
     workspace_repo::WorkspaceRepo,
 };
 use deployment::Deployment;
-use executors::actions::{
-    ExecutorAction, ExecutorActionType,
-    script::{ScriptContext, ScriptRequest, ScriptRequestLanguage},
+use executors::{
+    actions::{
+        ExecutorAction, ExecutorActionType,
+        script::{ScriptContext, ScriptRequest, ScriptRequestLanguage},
+    },
+    profile::ExecutorConfig,
 };
 use serde::{Deserialize, Serialize};
 use services::services::container::ContainerService;
@@ -16,7 +21,7 @@ use ts_rs::TS;
 use utils::response::ApiResponse;
 use uuid::Uuid;
 
-use crate::{DeploymentImpl, error::ApiError};
+use crate::{DeploymentImpl, error::ApiError, routes::sessions::start_coding_agent_turn};
 
 #[derive(Debug, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -32,6 +37,126 @@ pub fn router() -> Router<DeploymentImpl> {
         .route("/cleanup", post(run_cleanup_script))
         .route("/archive", post(run_archive_script))
         .route("/stop", post(stop_workspace_execution))
+        .route("/run-agent", post(run_agent))
+}
+
+#[derive(Debug, Deserialize, TS)]
+pub struct RunAgentRequest {
+    pub prompt: String,
+}
+
+#[derive(Debug, Serialize, TS)]
+pub struct RunAgentResponse {
+    /// False when an agent (or another non-dev-server process) was already
+    /// running in the workspace, so nothing new was started.
+    pub started: bool,
+    pub execution_process_id: Option<Uuid>,
+}
+
+/// Runs the coding agent in an existing workspace, as when the issue it is
+/// linked to moves to "In progress". Safe to call again: when the workspace
+/// is already busy it starts nothing.
+pub async fn run_agent(
+    Extension(workspace): Extension<Workspace>,
+    State(deployment): State<DeploymentImpl>,
+    Json(payload): Json<RunAgentRequest>,
+) -> Result<ResponseJson<ApiResponse<RunAgentResponse>>, ApiError> {
+    let pool = &deployment.db().pool;
+
+    let prompt = payload.prompt.trim().to_string();
+    if prompt.is_empty() {
+        return Err(ApiError::BadRequest("Prompt must not be empty".to_string()));
+    }
+    if workspace.archived {
+        return Err(ApiError::Conflict(
+            "Workspace is archived; unarchive it to run the agent".to_string(),
+        ));
+    }
+    if WorkspaceRepo::find_repos_for_workspace(pool, workspace.id)
+        .await?
+        .is_empty()
+    {
+        return Err(ApiError::Conflict(
+            "Workspace has no repositories to run the agent in".to_string(),
+        ));
+    }
+
+    if ExecutionProcess::has_running_non_dev_server_processes_for_workspace(pool, workspace.id)
+        .await?
+    {
+        return Ok(ResponseJson(ApiResponse::success(RunAgentResponse {
+            started: false,
+            execution_process_id: None,
+        })));
+    }
+
+    // Reuse the latest session with the executor it already ran; a session
+    // that never ran keeps its executor or takes the default one.
+    let default_profile = deployment.config().read().await.executor_profile.clone();
+    let latest_session = Session::find_latest_by_workspace_id(pool, workspace.id).await?;
+    let (session, executor_config) = match latest_session {
+        Some(session) => {
+            match ExecutionProcess::latest_executor_profile_for_session(pool, session.id).await? {
+                Some(profile) => (session, ExecutorConfig::from(profile)),
+                None if session
+                    .executor
+                    .as_deref()
+                    .is_none_or(|executor| executor == default_profile.executor.to_string()) =>
+                {
+                    (session, ExecutorConfig::from(default_profile.clone()))
+                }
+                None => (
+                    create_session_for(&deployment, workspace.id, &default_profile).await?,
+                    ExecutorConfig::from(default_profile.clone()),
+                ),
+            }
+        }
+        None => (
+            create_session_for(&deployment, workspace.id, &default_profile).await?,
+            ExecutorConfig::from(default_profile.clone()),
+        ),
+    };
+
+    if session.executor.is_none() {
+        Session::update_executor(pool, session.id, &executor_config.executor.to_string()).await?;
+    }
+
+    deployment
+        .container()
+        .ensure_container_exists(&workspace)
+        .await?;
+
+    let execution_process = start_coding_agent_turn(
+        &deployment,
+        &workspace,
+        &session,
+        prompt,
+        executor_config,
+        false,
+    )
+    .await?;
+
+    Ok(ResponseJson(ApiResponse::success(RunAgentResponse {
+        started: true,
+        execution_process_id: Some(execution_process.id),
+    })))
+}
+
+async fn create_session_for(
+    deployment: &DeploymentImpl,
+    workspace_id: Uuid,
+    profile: &executors::profile::ExecutorProfileId,
+) -> Result<Session, ApiError> {
+    Ok(Session::create(
+        &deployment.db().pool,
+        &CreateSession {
+            executor: Some(profile.executor.to_string()),
+            name: None,
+        },
+        Uuid::new_v4(),
+        workspace_id,
+    )
+    .await?)
 }
 
 #[axum::debug_handler]

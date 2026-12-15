@@ -132,6 +132,8 @@ export type KanbanCardContentProps<TTag extends KanbanTag = KanbanTag> = {
   relationships?: KanbanRelationship[];
   isSubIssue?: boolean;
   isLoading?: boolean;
+  /** An agent is running in a workspace linked to this issue. */
+  isAgentRunning?: boolean;
   className?: string;
   onPriorityClick?: (e: MouseEvent) => void;
   onAssigneeClick?: (e: MouseEvent) => void;
@@ -151,6 +153,7 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
   relationships = [],
   isSubIssue,
   isLoading = false,
+  isAgentRunning = false,
   className,
   onPriorityClick,
   onAssigneeClick,
@@ -213,6 +216,15 @@ export function KanbanCardContent<TTag extends KanbanTag = KanbanTag>({
             {displayId}
           </span>
           {isLoading && <RunningDots />}
+          {isAgentRunning && (
+            <span
+              className="flex items-center gap-half shrink-0 px-1.5 py-0.5 rounded text-xs font-medium bg-brand/10 text-brand"
+              title={t('kanban.agentRunning')}
+            >
+              <RunningDots />
+              {t('kanban.agentRunning')}
+            </span>
+          )}
         </div>
         {onMoreActionsClick && (
           <button

@@ -370,6 +370,12 @@
     "noCommands": "No commands available for this agent."
   },
   "kanban": {
+    "inProgressNeedsWorkspaceTitle": "Workspace needed",
+    "inProgressNeedsWorkspace": "Link a workspace to {{issue}} before moving it to In progress. In progress means an agent works on the issue in that workspace.",
+    "newIssueCannotStartInProgress": "A new issue has no workspace yet. Create it in another status, link a workspace, then move it to In progress.",
+    "runAgentErrorTitle": "Could not run the agent",
+    "runAgentError": "Failed to start the agent in the linked workspace.",
+    "agentRunning": "AI running",
     "noVisibleStatuses": "All statuses are hidden. Use display settings or switch to another tab to view issues.",
     "noProjectFound": "No project found",
     "unassigned": "Unassigned",

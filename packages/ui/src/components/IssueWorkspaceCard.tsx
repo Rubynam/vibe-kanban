@@ -240,7 +240,12 @@ export function IssueWorkspaceCard({
                   weight="fill"
                 />
               ) : (
-                <RunningDots />
+                <>
+                  <RunningDots />
+                  <span className="text-brand whitespace-nowrap">
+                    {t('kanban.agentRunning')}
+                  </span>
+                </>
               ))}
 
             {hasUnseenActivity && !isRunning && !isFailed && (

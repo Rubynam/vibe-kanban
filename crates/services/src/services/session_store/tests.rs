@@ -1388,3 +1388,763 @@ async fn starting_without_a_valid_config_turns_the_outbox_off() {
         assert_eq!(local.pending().await, 0);
     }
 }
+
+// ================================================== story 8b-1: sign-in ---
+
+/// The I/O matrix of story 8b-1 against an axum fake of the session-store
+/// user routes. Logs are checked for tokens, app codes and query text.
+mod sign_in_and_proxy {
+    use std::path::PathBuf;
+
+    use axum::http::{Method, Uri};
+    use base64::Engine;
+    use chrono::Utc;
+    use reqwest::Method as ReqMethod;
+
+    use super::*;
+    use crate::services::session_store::auth::{
+        PendingHandoffs, STATUS_PROFILE_TIMEOUT, SessionStoreAuth, SessionStoreAuthError,
+        allowed_route, sha256_hex,
+    };
+
+    const APP_CODE: &str = "APP-CODE-MARKER";
+    const QUERY: &str = "QUERY-MARKER";
+    const INSTANCE: &str = "instance-8b";
+    const REVISION: &str = "42";
+
+    fn org() -> Uuid {
+        Uuid::parse_str("0193a7a4-0000-7000-8000-0000000000aa").unwrap()
+    }
+
+    fn jwt(sub: Uuid, exp: i64, n: u64) -> String {
+        let enc = |v: Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string().as_bytes())
+        };
+        format!(
+            "{}.{}.c2ln",
+            enc(json!({"alg": "HS256", "typ": "JWT"})),
+            enc(json!({"sub": sub, "exp": exp, "n": n}))
+        )
+    }
+
+    #[derive(Clone, Debug)]
+    struct Req {
+        method: String,
+        path: String,
+        query: Option<String>,
+        body: String,
+        auth: Option<String>,
+    }
+
+    struct AuthFake {
+        user: Uuid,
+        member_of: Vec<Uuid>,
+        access_ttl: i64,
+        handoff_ttl: i64,
+        challenges: HashMap<Uuid, String>,
+        redeemed: HashSet<Uuid>,
+        valid_access: HashSet<String>,
+        current_refresh: Option<String>,
+        issued: Vec<String>,
+        reject_refresh: bool,
+        /// Refresh answers this status instead of rotating.
+        refresh_status: Option<StatusCode>,
+        /// Minted access tokens are refused, as by a store that revokes them.
+        mint_invalid: bool,
+        refresh_calls: usize,
+        logouts: usize,
+        counter: u64,
+        requests: Vec<Req>,
+    }
+
+    impl AuthFake {
+        fn mint(&mut self) -> (String, String) {
+            self.counter += 1;
+            let access = jwt(
+                self.user,
+                Utc::now().timestamp() + self.access_ttl,
+                self.counter,
+            );
+            let refresh = format!("refresh-{}-{}", self.counter, Uuid::new_v4().simple());
+            if !self.mint_invalid {
+                self.valid_access.insert(access.clone());
+            }
+            self.current_refresh = Some(refresh.clone());
+            self.issued.push(access.clone());
+            self.issued.push(refresh.clone());
+            (access, refresh)
+        }
+    }
+
+    #[derive(Clone)]
+    struct Fake {
+        state: Arc<Mutex<AuthFake>>,
+        url: String,
+    }
+
+    impl Fake {
+        async fn start() -> Self {
+            let state = Arc::new(Mutex::new(AuthFake {
+                user: Uuid::new_v4(),
+                member_of: vec![org()],
+                access_ttl: 3600,
+                handoff_ttl: 600,
+                challenges: HashMap::new(),
+                redeemed: HashSet::new(),
+                valid_access: HashSet::new(),
+                current_refresh: None,
+                issued: Vec::new(),
+                reject_refresh: false,
+                refresh_status: None,
+                mint_invalid: false,
+                refresh_calls: 0,
+                logouts: 0,
+                counter: 0,
+                requests: Vec::new(),
+            }));
+            let app = Router::new().fallback(handle).with_state(state.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { state, url }
+        }
+
+        fn lock(&self) -> std::sync::MutexGuard<'_, AuthFake> {
+            self.state.lock().unwrap()
+        }
+
+        fn requests(&self) -> Vec<Req> {
+            self.lock().requests.clone()
+        }
+
+        fn sent(&self, path_part: &str) -> Vec<Req> {
+            self.requests()
+                .into_iter()
+                .filter(|r| r.path.contains(path_part))
+                .collect()
+        }
+
+        fn config(&self) -> SessionStoreConfig {
+            config_for(&self.url)
+        }
+    }
+
+    fn config_for(url: &str) -> SessionStoreConfig {
+        SessionStoreConfig {
+            url: Url::parse(url).unwrap(),
+            token: TOKEN.into(),
+            org_id: org(),
+        }
+    }
+
+    fn envelope(status: StatusCode, code: &str) -> Response {
+        (status, axum::Json(error_body(code, None))).into_response()
+    }
+
+    async fn handle(
+        State(state): State<Arc<Mutex<AuthFake>>>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let mut s = state.lock().unwrap();
+        let auth = headers
+            .get("authorization")
+            .map(|v| v.to_str().unwrap().to_string());
+        let bearer = auth
+            .as_deref()
+            .and_then(|a| a.strip_prefix("Bearer "))
+            .map(str::to_string);
+        s.requests.push(Req {
+            method: method.to_string(),
+            path: uri.path().to_string(),
+            query: uri.query().map(str::to_string),
+            body: String::from_utf8_lossy(&body).into_owned(),
+            auth,
+        });
+        let json_body = || serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        let authed = bearer.as_ref().is_some_and(|t| s.valid_access.contains(t));
+        let path = uri.path().to_string();
+        match (method.as_str(), path.as_str()) {
+            ("POST", "/v1/oauth/web/init") => {
+                let req = json_body();
+                let id = Uuid::new_v4();
+                s.challenges
+                    .insert(id, req["app_challenge"].as_str().unwrap().to_string());
+                let expires_at = Utc::now() + chrono::Duration::seconds(s.handoff_ttl);
+                axum::Json(json!({
+                    "handoff_id": id,
+                    "authorize_url": format!("http://store/v1/oauth/github/start?handoff_id={id}"),
+                    "expires_at": expires_at,
+                }))
+                .into_response()
+            }
+            ("POST", "/v1/oauth/web/redeem") => {
+                let req = json_body();
+                let id = Uuid::parse_str(req["handoff_id"].as_str().unwrap()).unwrap();
+                let verifier = req["app_verifier"].as_str().unwrap();
+                let ok = !s.redeemed.contains(&id)
+                    && s.challenges.get(&id) == Some(&sha256_hex(verifier))
+                    && req["app_code"] == APP_CODE;
+                if !ok {
+                    return envelope(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                s.redeemed.insert(id);
+                let (access, refresh) = s.mint();
+                axum::Json(json!({
+                    "access_token": access,
+                    "refresh_token": refresh,
+                    "user_id": s.user,
+                    "email": "user@example.com",
+                }))
+                .into_response()
+            }
+            ("POST", "/v1/tokens/refresh") => {
+                s.refresh_calls += 1;
+                let req = json_body();
+                if let Some(status) = s.refresh_status {
+                    return envelope(status, "unavailable");
+                }
+                let given = req["refresh_token"].as_str().map(str::to_string);
+                if s.reject_refresh || given != s.current_refresh {
+                    return envelope(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                let (access, refresh) = s.mint();
+                axum::Json(json!({"access_token": access, "refresh_token": refresh}))
+                    .into_response()
+            }
+            ("GET", "/v1/me") if authed => {
+                let memberships: Vec<Value> = s
+                    .member_of
+                    .iter()
+                    .map(|o| json!({"org_id": o, "org_name": "o", "role": "member"}))
+                    .collect();
+                (
+                    [("x-store-instance", INSTANCE)],
+                    axum::Json(json!({
+                        "user": {"id": s.user, "email": "user@example.com", "username": "u"},
+                        "memberships": memberships,
+                    })),
+                )
+                    .into_response()
+            }
+            ("POST", "/v1/oauth/logout") if authed => {
+                s.logouts += 1;
+                StatusCode::NO_CONTENT.into_response()
+            }
+            (_, p) if p.starts_with("/v1/orgs/") => {
+                if !authed {
+                    return envelope(StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+                (
+                    [
+                        ("x-store-instance", INSTANCE),
+                        ("x-store-revision", REVISION),
+                        ("cache-control", "no-store"),
+                    ],
+                    axum::Json(json!({"sessions": [], "path": p})),
+                )
+                    .into_response()
+            }
+            (_, "/v1/me") | (_, "/v1/oauth/logout") => {
+                envelope(StatusCode::UNAUTHORIZED, "unauthorized")
+            }
+            _ => envelope(StatusCode::NOT_FOUND, "not_found"),
+        }
+    }
+
+    struct Setup {
+        fake: Fake,
+        dir: tempfile::TempDir,
+        auth: SessionStoreAuth,
+        pending: Arc<PendingHandoffs>,
+    }
+
+    impl Setup {
+        async fn new() -> Self {
+            let fake = Fake::start().await;
+            let dir = tempfile::tempdir().unwrap();
+            let pending = Arc::new(PendingHandoffs::new());
+            let auth = SessionStoreAuth::new(&fake.config(), creds_path(&dir), pending.clone())
+                .await
+                .unwrap();
+            Self {
+                fake,
+                dir,
+                auth,
+                pending,
+            }
+        }
+
+        fn file(&self) -> PathBuf {
+            creds_path(&self.dir)
+        }
+
+        /// A new service on the same file, as after a restart.
+        async fn restart(&self, url: &str) -> SessionStoreAuth {
+            SessionStoreAuth::new(
+                &config_for(url),
+                self.file(),
+                Arc::new(PendingHandoffs::new()),
+            )
+            .await
+            .unwrap()
+        }
+
+        async fn sign_in(&self) -> Result<super::super::auth::Profile, SessionStoreAuthError> {
+            let init = self
+                .auth
+                .init(
+                    "github",
+                    "http://127.0.0.1:1/api/session-store/auth/complete",
+                )
+                .await
+                .unwrap();
+            self.auth.complete(init.handoff_id, APP_CODE).await
+        }
+
+        /// Logs hold no token, app code or query text.
+        fn check_logs(&self, logs: &LogGuard) {
+            let text = logs.text();
+            for secret in self.fake.lock().issued.iter() {
+                assert!(!text.contains(secret.as_str()), "logs hold a token");
+            }
+            for marker in [APP_CODE, QUERY] {
+                assert!(!text.contains(marker), "logs hold {marker}");
+            }
+        }
+
+        fn search_path(&self) -> String {
+            format!("orgs/{}/sessions/search", org())
+        }
+
+        async fn search(&self) -> Result<super::super::client::RawReply, SessionStoreAuthError> {
+            let body = json!({"query": QUERY}).to_string().into_bytes();
+            self.auth
+                .proxy(ReqMethod::POST, &self.search_path(), None, body)
+                .await
+        }
+    }
+
+    fn creds_path(dir: &tempfile::TempDir) -> PathBuf {
+        dir.path().join("session_store_credentials.json")
+    }
+
+    #[tokio::test]
+    async fn sign_in_keeps_only_the_refresh_token_on_disk() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        let profile = s.sign_in().await.unwrap();
+        assert_eq!(profile.email, "user@example.com");
+
+        // Only the challenge goes out at init; the verifier at redeem hashes to it.
+        let init = &s.fake.sent("/oauth/web/init")[0];
+        let init_body: Value = serde_json::from_str(&init.body).unwrap();
+        assert!(init_body.get("app_verifier").is_none());
+        let redeem: Value =
+            serde_json::from_str(&s.fake.sent("/oauth/web/redeem")[0].body).unwrap();
+        assert_eq!(
+            sha256_hex(redeem["app_verifier"].as_str().unwrap()),
+            init_body["app_challenge"].as_str().unwrap()
+        );
+        assert!(s.pending.is_empty());
+
+        let status = s.auth.status().await;
+        assert!(status.configured && status.signed_in);
+        assert_eq!(status.user_id, Some(s.fake.lock().user));
+        assert_eq!(status.email.as_deref(), Some("user@example.com"));
+        assert_eq!(status.org_id, org());
+        let status_json = serde_json::to_string(&status).unwrap();
+        for token in s.fake.lock().issued.iter() {
+            assert!(!status_json.contains(token.as_str()));
+        }
+
+        let file: Value = serde_json::from_slice(&std::fs::read(s.file()).unwrap()).unwrap();
+        let current = s.fake.lock().current_refresh.clone().unwrap();
+        assert_eq!(file, json!({"refresh_token": current}));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(s.file()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // A restart keeps the sign-in; the profile comes back from /v1/me.
+        let restarted = s.restart(&s.fake.url).await;
+        let status = restarted.status().await;
+        assert!(status.signed_in);
+        assert_eq!(status.email.as_deref(), Some("user@example.com"));
+
+        // Logout signs out on the store and deletes the file.
+        restarted.logout().await.unwrap();
+        assert!(!s.file().exists());
+        assert_eq!(s.fake.lock().logouts, 1);
+        assert!(!restarted.status().await.signed_in);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn wrong_org_saves_nothing_and_logs_out() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.fake.lock().member_of = vec![Uuid::new_v4()];
+        let err = s.sign_in().await.unwrap_err();
+        assert!(matches!(err, SessionStoreAuthError::OrgMismatch));
+        assert_eq!(err.status(), 403);
+        assert!(!s.file().exists());
+        assert_eq!(s.fake.lock().logouts, 1);
+        assert!(!s.auth.status().await.signed_in);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn a_handoff_is_used_once_and_expires() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        let init = s
+            .auth
+            .init("github", "http://127.0.0.1:1/cb")
+            .await
+            .unwrap();
+        s.auth.complete(init.handoff_id, APP_CODE).await.unwrap();
+        let again = s.auth.complete(init.handoff_id, APP_CODE).await;
+        assert!(matches!(again, Err(SessionStoreAuthError::HandoffExpired)));
+        assert_eq!(s.fake.sent("/oauth/web/redeem").len(), 1);
+
+        // Past the store's expires_at: refused before any redeem, entry gone.
+        s.fake.lock().handoff_ttl = -1;
+        let init = s
+            .auth
+            .init("github", "http://127.0.0.1:1/cb")
+            .await
+            .unwrap();
+        let late = s.auth.complete(init.handoff_id, APP_CODE).await;
+        assert!(matches!(late, Err(SessionStoreAuthError::HandoffExpired)));
+        assert!(s.pending.is_empty());
+        assert_eq!(s.fake.sent("/oauth/web/redeem").len(), 1);
+
+        // An unknown handoff id.
+        let unknown = s.auth.complete(Uuid::new_v4(), APP_CODE).await;
+        assert!(matches!(
+            unknown,
+            Err(SessionStoreAuthError::HandoffExpired)
+        ));
+
+        // Expired entries are pruned on insert.
+        let pending = PendingHandoffs::new();
+        pending.insert(
+            Uuid::new_v4(),
+            "v".into(),
+            Utc::now() - chrono::Duration::seconds(1),
+        );
+        pending.insert(
+            Uuid::new_v4(),
+            "v".into(),
+            Utc::now() + chrono::Duration::seconds(60),
+        );
+        assert_eq!(pending.len(), 1);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn parallel_reads_at_expiry_refresh_once() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        // Signed in with a token that has less than 20 s left.
+        s.fake.lock().access_ttl = 5;
+        s.sign_in().await.unwrap();
+        s.fake.lock().access_ttl = 3600;
+
+        let replies = futures::future::join_all((0..20).map(|_| s.search())).await;
+        for reply in replies {
+            let reply = reply.unwrap();
+            assert_eq!(reply.status, StatusCode::OK);
+            assert_eq!(reply.instance.as_deref(), Some(INSTANCE));
+            assert_eq!(reply.revision.as_deref(), Some(REVISION));
+        }
+        assert_eq!(s.fake.lock().refresh_calls, 1);
+        // Logs are captured: one line per read, with method, route, status
+        // and duration.
+        let text = logs.text();
+        assert_eq!(
+            text.matches("route=\"sessions.search\"").count()
+                + text.matches("route=sessions.search").count(),
+            20,
+            "{text}"
+        );
+        assert!(text.contains("status=200") && text.contains("duration_ms="));
+
+        // Each search went out with the user's token, never the sst_ one,
+        // and its body unchanged.
+        let searches = s.fake.sent("/sessions/search");
+        assert_eq!(searches.len(), 20);
+        let access = s.fake.lock().issued[2].clone();
+        for req in searches {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.auth, Some(format!("Bearer {access}")));
+            assert!(req.body.contains(QUERY));
+        }
+        // The new refresh token is on disk.
+        let file: Value = serde_json::from_slice(&std::fs::read(s.file()).unwrap()).unwrap();
+        assert_eq!(
+            file["refresh_token"].as_str(),
+            s.fake.lock().current_refresh.as_deref()
+        );
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn an_upstream_401_refreshes_and_retries_once() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        // The store drops the access token; the refresh token still works.
+        s.fake.lock().valid_access.clear();
+        let query = format!("q={QUERY}&limit=5");
+        let reply = s
+            .auth
+            .proxy(
+                ReqMethod::GET,
+                &format!("orgs/{}/sessions", org()),
+                Some(&query),
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(s.fake.lock().refresh_calls, 1);
+        let lists = s.fake.sent("/sessions");
+        assert_eq!(lists.len(), 2);
+        assert_eq!(lists[1].query.as_deref(), Some(query.as_str()));
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_refresh_signs_out() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.fake.lock().access_ttl = 5;
+        s.sign_in().await.unwrap();
+        s.fake.lock().reject_refresh = true;
+        let err = s.search().await.unwrap_err();
+        assert!(matches!(err, SessionStoreAuthError::SignedOut));
+        assert_eq!(
+            (err.status(), err.code()),
+            (401, "session_store_signed_out")
+        );
+        assert!(!s.file().exists());
+        assert!(!s.auth.status().await.signed_in);
+        assert!(s.fake.sent("/sessions/search").is_empty());
+
+        // Revoked on the store: the token is refused, then the refresh.
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        {
+            let mut fake = s.fake.lock();
+            fake.valid_access.clear();
+            fake.reject_refresh = true;
+        }
+        assert!(matches!(
+            s.search().await,
+            Err(SessionStoreAuthError::SignedOut)
+        ));
+        assert!(!s.file().exists());
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn store_down_answers_unavailable_and_keeps_the_file() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        let dead = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let restarted = s.restart(&dead).await;
+        let body = json!({"query": QUERY}).to_string().into_bytes();
+        let err = restarted
+            .proxy(ReqMethod::POST, &s.search_path(), None, body)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionStoreAuthError::Unavailable));
+        assert_eq!((err.status(), err.code()), (503, "unavailable"));
+        assert!(s.file().exists());
+        let status = restarted.status().await;
+        assert!(status.signed_in);
+        assert_eq!(status.user_id, None);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn routes_off_the_allowlist_or_org_send_nothing() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        let before = s.fake.requests().len();
+        let other = Uuid::new_v4();
+        let o = org();
+        for (method, path, code) in [
+            (
+                ReqMethod::POST,
+                format!("orgs/{o}/tokens/agent"),
+                "not_found",
+            ),
+            (ReqMethod::POST, format!("orgs/{o}/events"), "not_found"),
+            (
+                ReqMethod::GET,
+                format!("orgs/{o}/sessions/search"),
+                "not_found",
+            ),
+            (
+                ReqMethod::DELETE,
+                format!("orgs/{o}/sessions/x"),
+                "not_found",
+            ),
+            (
+                ReqMethod::GET,
+                format!("orgs/{o}/sessions/../events"),
+                "not_found",
+            ),
+            (ReqMethod::POST, "tokens/refresh".into(), "not_found"),
+            (ReqMethod::POST, "oauth/logout".into(), "not_found"),
+            (
+                ReqMethod::POST,
+                format!("orgs/{other}/sessions/search"),
+                "forbidden_scope",
+            ),
+            (
+                ReqMethod::GET,
+                format!("orgs/{other}/sessions"),
+                "forbidden_scope",
+            ),
+            (
+                ReqMethod::GET,
+                "orgs/not-a-uuid/sessions/x".into(),
+                "forbidden_scope",
+            ),
+        ] {
+            let err = s
+                .auth
+                .proxy(method.clone(), &path, None, Vec::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), code, "{method} {path}");
+        }
+        assert_eq!(s.fake.requests().len(), before, "nothing sent upstream");
+
+        for (method, path, route) in [
+            (ReqMethod::GET, "me".to_string(), "me"),
+            (
+                ReqMethod::POST,
+                format!("orgs/{o}/sessions/search"),
+                "sessions.search",
+            ),
+            (
+                ReqMethod::GET,
+                format!("orgs/{o}/sessions"),
+                "sessions.list",
+            ),
+            (
+                ReqMethod::GET,
+                format!("orgs/{o}/sessions/abc"),
+                "sessions.get",
+            ),
+            (
+                ReqMethod::GET,
+                format!("orgs/{o}/sessions/abc/related"),
+                "sessions.related",
+            ),
+        ] {
+            assert_eq!(allowed_route(&method, &path, o).unwrap().0, route);
+        }
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn a_401_after_a_successful_refresh_signs_out() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        {
+            let mut fake = s.fake.lock();
+            fake.valid_access.clear();
+            fake.mint_invalid = true;
+        }
+        let err = s.search().await.unwrap_err();
+        assert!(matches!(err, SessionStoreAuthError::SignedOut));
+        assert_eq!(s.fake.lock().refresh_calls, 1);
+        assert!(!s.file().exists());
+        let status = s.auth.status().await;
+        assert!(!status.signed_in);
+        assert_eq!(status.user_id, None);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_revokes_the_previous_one() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        let old_access = s.fake.lock().issued[0].clone();
+        s.sign_in().await.unwrap();
+        let logouts = s.fake.sent("/oauth/logout");
+        assert_eq!(logouts.len(), 1);
+        assert_eq!(logouts[0].auth, Some(format!("Bearer {old_access}")));
+        // No refresh was needed for it; the new sign-in is the one saved.
+        assert_eq!(s.fake.lock().refresh_calls, 0);
+        let file: Value = serde_json::from_slice(&std::fs::read(s.file()).unwrap()).unwrap();
+        assert_eq!(
+            file["refresh_token"].as_str(),
+            s.fake.lock().current_refresh.as_deref()
+        );
+        assert!(s.auth.status().await.signed_in);
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn status_does_not_wait_on_a_store_that_never_answers() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.sign_in().await.unwrap();
+        // Accepts connections and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let restarted = s.restart(&silent).await;
+        let started = std::time::Instant::now();
+        let status = restarted.status().await;
+        let waited = started.elapsed();
+        assert!(waited >= STATUS_PROFILE_TIMEOUT, "{waited:?}");
+        assert!(
+            waited < STATUS_PROFILE_TIMEOUT + Duration::from_secs(2),
+            "{waited:?}"
+        );
+        assert!(status.signed_in);
+        assert_eq!((status.user_id, status.email), (None, None));
+        assert!(s.file().exists());
+        s.check_logs(&logs);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_answering_5xx_keeps_the_sign_in() {
+        let logs = capture_logs();
+        let s = Setup::new().await;
+        s.fake.lock().access_ttl = 5;
+        s.sign_in().await.unwrap();
+        s.fake.lock().refresh_status = Some(StatusCode::SERVICE_UNAVAILABLE);
+        let err = s.search().await.unwrap_err();
+        assert!(matches!(err, SessionStoreAuthError::Unavailable));
+        assert_eq!((err.status(), err.code()), (503, "unavailable"));
+        assert!(s.file().exists());
+        assert!(s.auth.status().await.signed_in);
+        assert!(s.fake.sent("/sessions/search").is_empty());
+        s.check_logs(&logs);
+    }
+}

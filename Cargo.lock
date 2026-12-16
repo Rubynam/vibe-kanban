@@ -8174,6 +8174,7 @@ dependencies = [
  "async-trait",
  "axum",
  "backon",
+ "base64 0.22.1",
  "chrono",
  "dashmap",
  "db",

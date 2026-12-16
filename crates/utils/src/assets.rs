@@ -40,6 +40,12 @@ pub fn credentials_path() -> std::path::PathBuf {
     asset_dir().join("credentials.json")
 }
 
+/// The session-store refresh token of the signed-in user (spec 02, story
+/// 8b-1). Separate from the VK Cloud `credentials.json`.
+pub fn session_store_credentials_path() -> std::path::PathBuf {
+    asset_dir().join("session_store_credentials.json")
+}
+
 #[derive(RustEmbed)]
 #[folder = "../../assets/sounds"]
 pub struct SoundAssets;

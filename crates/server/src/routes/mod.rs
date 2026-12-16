@@ -27,6 +27,7 @@ pub mod remote;
 pub mod repo;
 pub mod scratch;
 pub mod search;
+pub mod session_store;
 pub mod sessions;
 pub mod tags;
 pub mod terminal;
@@ -57,17 +58,33 @@ pub fn router(deployment: DeploymentImpl) -> IntoMakeService<Router> {
         .nest("/attachments", attachments::routes())
         .with_state(deployment.clone());
 
+    let session_store_routes = session_store_routes(deployment.session_store_auth());
+
     let api_routes = Router::new()
         .merge(local_routes)
         .layer(ValidateRequestHeaderLayer::custom(
             middleware::validate_origin,
         ))
         .layer(axum::middleware::from_fn(middleware::log_server_errors))
+        .merge(session_store_routes)
         .with_state(deployment);
 
     mount_api(api_routes)
         .layer(CompressionLayer::new())
         .into_make_service()
+}
+
+/// The session-store routes with the origin check. Merged outside
+/// `log_server_errors`, whose lines hold the full URI: see `session_store`.
+fn session_store_routes<S>(
+    auth: Option<std::sync::Arc<services::services::session_store::SessionStoreAuth>>,
+) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    session_store::router(auth).layer(ValidateRequestHeaderLayer::custom(
+        middleware::validate_origin,
+    ))
 }
 
 /// Mounts the API under `/api` next to the frontend. Unknown `/api/*` paths
@@ -131,5 +148,39 @@ mod tests {
                 "{method} {path}"
             );
         }
+    }
+
+    async fn send(router: Router, request: Request<Body>) -> StatusCode {
+        router.oneshot(request).await.unwrap().status()
+    }
+
+    #[tokio::test]
+    async fn session_store_routes_are_mounted_with_the_origin_check() {
+        let router = mount_api(session_store_routes(None));
+
+        // Not configured: the handler answers, not `api_not_found`.
+        assert_eq!(
+            status(router.clone(), "GET", "/api/session-store/auth/status").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+
+        let logout = |origin: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/session-store/auth/logout")
+                .header("host", "127.0.0.1:3000")
+                .header("origin", origin)
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            send(router.clone(), logout("https://evil.example")).await,
+            StatusCode::FORBIDDEN
+        );
+        // Same origin reaches the handler (503: not configured).
+        assert_eq!(
+            send(router, logout("http://127.0.0.1:3000")).await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

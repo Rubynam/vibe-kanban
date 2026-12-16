@@ -125,3 +125,118 @@ fn classify(status: StatusCode, code: String, index: Option<usize>) -> Reply {
         _ => Reply::Transient { code },
     }
 }
+
+/// `X-Store-Revision`, on the responses of org routes.
+pub const STORE_REVISION_HEADER: &str = "x-store-revision";
+
+/// A session-store answer to a [`ReadClient`] request.
+#[derive(Debug, Clone)]
+pub struct RawReply {
+    pub status: StatusCode,
+    pub instance: Option<String>,
+    pub revision: Option<String>,
+    pub body: Vec<u8>,
+}
+
+impl RawReply {
+    /// The `error.code` of an error envelope, if the body is one.
+    pub fn error_code(&self) -> Option<String> {
+        serde_json::from_slice::<ErrorEnvelope>(&self.body)
+            .ok()
+            .map(|e| e.error.code)
+    }
+}
+
+/// The store could not be reached, or did not answer in time. Holds no
+/// detail: a `reqwest` error names the URL, query included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreachable;
+
+/// Client of the user routes of session-store (story 8b-1): sign-in, token
+/// refresh, `/v1/me` and the proxied reads. It never carries the local
+/// server's `sst_` token; a request sends the user's access token, if any.
+#[derive(Clone)]
+pub struct ReadClient {
+    http: reqwest::Client,
+    base: url::Url,
+}
+
+impl ReadClient {
+    pub const TIMEOUT: Duration = Duration::from_secs(10);
+
+    pub fn new(config: &SessionStoreConfig) -> Result<Self, reqwest::Error> {
+        let http = reqwest::Client::builder()
+            .timeout(Self::TIMEOUT)
+            .connect_timeout(Self::TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            http,
+            base: config.url.clone(),
+        })
+    }
+
+    /// `base` + `/v1/` + `segments`, each segment percent-encoded.
+    fn url(&self, segments: &[&str], query: Option<&str>) -> url::Url {
+        let mut url = self.base.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        {
+            let mut path = url.path_segments_mut().expect("an http(s) URL has a path");
+            path.pop_if_empty().push("v1").extend(segments);
+        }
+        url.set_query(query.filter(|q| !q.is_empty()));
+        url
+    }
+
+    /// Sends one request. `body` goes out as JSON when set.
+    pub async fn send(
+        &self,
+        method: reqwest::Method,
+        segments: &[&str],
+        query: Option<&str>,
+        bearer: Option<&str>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawReply, Unreachable> {
+        let mut req = self
+            .http
+            .request(method, self.url(segments, query))
+            .header(header::ACCEPT, "application/json");
+        if let Some(token) = bearer {
+            req = req.bearer_auth(token);
+        }
+        if let Some(body) = body {
+            req = req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body);
+        }
+        let res = req.send().await.map_err(|_| Unreachable)?;
+        let header = |name: &str| {
+            res.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let (instance, revision) = (header(STORE_INSTANCE_HEADER), header(STORE_REVISION_HEADER));
+        let status = res.status();
+        let body = res.bytes().await.map_err(|_| Unreachable)?.to_vec();
+        Ok(RawReply {
+            status,
+            instance,
+            revision,
+            body,
+        })
+    }
+
+    /// `POST /v1/{segments}` with a JSON body.
+    pub async fn post_json<T: serde::Serialize>(
+        &self,
+        segments: &[&str],
+        bearer: Option<&str>,
+        body: &T,
+    ) -> Result<RawReply, Unreachable> {
+        let body = serde_json::to_vec(body).expect("request bodies serialize");
+        self.send(reqwest::Method::POST, segments, None, bearer, Some(body))
+            .await
+    }
+}

@@ -2,7 +2,11 @@
 //! outbox; a background worker sends it, serially per session, with the
 //! local server's `sst_` token, and re-sends every session to a store
 //! instance that has not had them (CAP-2).
+//!
+//! Story 8b-1 adds [`auth`]: the user's sign-in to session-store and the
+//! read proxy of the Web UI, on with the same three variables.
 
+pub mod auth;
 pub mod client;
 pub mod config;
 pub mod events;
@@ -18,6 +22,7 @@ use sqlx::SqlitePool;
 use tokio::task::JoinHandle;
 
 pub use self::{
+    auth::{AuthStatus, PendingHandoffs, SessionStoreAuth, SessionStoreAuthError},
     config::{ConfigError, SessionStoreConfig},
     worker::{Step, Timing, Worker},
 };

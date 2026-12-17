@@ -23,11 +23,12 @@ use services::services::{
     queued_message::QueuedMessageService,
     remote_client::{RemoteClient, RemoteClientError},
     repo::RepoService,
+    session_store::{PendingHandoffs, SessionStoreAuth, SessionStoreConfig},
 };
 use tokio::sync::{Notify, RwLock};
 use tokio_util::sync::CancellationToken;
 use utils::{
-    assets::{config_path, credentials_path},
+    assets::{config_path, credentials_path, session_store_credentials_path},
     msg_store::MsgStore,
 };
 use uuid::Uuid;
@@ -64,6 +65,8 @@ pub struct LocalDeployment {
     preview_proxy: PreviewProxyService,
     pty: PtyService,
     pr_sync_notify: Arc<Notify>,
+    /// Story 8b-1; `None` unless the three `SESSION_STORE_*` vars are valid.
+    session_store_auth: Option<Arc<SessionStoreAuth>>,
 }
 
 #[derive(Debug, Clone)]
@@ -220,7 +223,24 @@ impl Deployment for LocalDeployment {
             let rc = remote_client.clone().ok();
             PrMonitorService::spawn(db, analytics, container, rc, pr_sync_notify.clone()).await;
         }
-        services::services::session_store::start(db.pool.clone()).await;
+        let session_store_config = SessionStoreConfig::from_env();
+        let session_store_auth = match &session_store_config {
+            Ok(Some(config)) => {
+                // Pending sign-ins, separate from the VK Cloud handoffs.
+                let handoffs = Arc::new(PendingHandoffs::new());
+                match SessionStoreAuth::new(config, session_store_credentials_path(), handoffs)
+                    .await
+                {
+                    Ok(auth) => Some(Arc::new(auth)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to start session-store sign-in");
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        services::services::session_store::start_with(db.pool.clone(), session_store_config).await;
 
         let deployment = Self {
             config,
@@ -245,6 +265,7 @@ impl Deployment for LocalDeployment {
             preview_proxy,
             pty,
             pr_sync_notify,
+            session_store_auth,
         };
 
         Ok(deployment)
@@ -398,6 +419,11 @@ impl LocalDeployment {
             .await
             .remove(handoff_id)
             .map(|state| (state.provider, state.app_verifier))
+    }
+
+    /// Sign-in to session-store and the read proxy (story 8b-1).
+    pub fn session_store_auth(&self) -> Option<Arc<SessionStoreAuth>> {
+        self.session_store_auth.clone()
     }
 
     pub fn pty(&self) -> &PtyService {

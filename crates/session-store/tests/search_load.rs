@@ -280,6 +280,7 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
                             },
                             lists: Lists::ALL,
                             semantic_depth: None,
+                            clarify_round: None,
                         };
                         let start = Instant::now();
                         search.search(&scope, req).await.unwrap();

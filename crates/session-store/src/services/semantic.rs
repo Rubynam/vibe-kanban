@@ -36,6 +36,10 @@ pub struct SemanticSettings {
     pub max_sessions: usize,
     /// For the embedder and the index together.
     pub deadline: Duration,
+    /// Lowest similarity of a near miss, below `min_score` (AD-H8).
+    pub clarify_floor: f64,
+    /// Near-miss candidates a clarification names, at most.
+    pub clarify_candidates: usize,
 }
 
 impl Default for SemanticSettings {
@@ -45,6 +49,8 @@ impl Default for SemanticSettings {
             min_score: 0.5,
             max_sessions: 10,
             deadline: Duration::from_millis(500),
+            clarify_floor: 0.35,
+            clarify_candidates: 3,
         }
     }
 }
@@ -94,8 +100,9 @@ impl SemanticSearch {
         }
     }
 
-    /// The most similar chunks, enough for `max_sessions` sessions. Answers
-    /// within the deadline.
+    /// The most similar chunks, enough for `max_sessions` sessions: those at
+    /// or above `min_score`, or the best whatever their score without one.
+    /// Answers within the deadline.
     pub async fn find(
         &self,
         org_id: Uuid,
@@ -103,12 +110,13 @@ impl SemanticSearch {
         statuses: Option<&[SessionStatus]>,
         query: &str,
         max_sessions: usize,
+        min_score: Option<f64>,
     ) -> Result<Similar, Fallback> {
         let found = match self.known_problem() {
             Some(code) => Err(code),
             None => {
                 let started = Instant::now();
-                let found = self.ask(org_id, projects, statuses, query, max_sessions);
+                let found = self.ask(org_id, projects, statuses, query, max_sessions, min_score);
                 let found = tokio::time::timeout(self.settings.deadline, found).await;
                 self.status.search_time.observe(started.elapsed());
                 found.unwrap_or(Err(DEADLINE))
@@ -139,6 +147,7 @@ impl SemanticSearch {
         statuses: Option<&[SessionStatus]>,
         query: &str,
         max_sessions: usize,
+        min_score: Option<f64>,
     ) -> Result<Similar, Fallback> {
         let mode = EmbedMode::Query {
             instruction: self.embedder.spec().query_instruction.into(),
@@ -161,7 +170,7 @@ impl SemanticSearch {
             statuses,
             vector: vectors.into_iter().next().ok_or(EMBEDDER_UNSUPPORTED)?,
             limit: max_sessions as u64 * CHUNKS_PER_SESSION,
-            min_score: Some(self.settings.min_score as f32),
+            min_score: min_score.map(|s| s as f32),
         };
         let found = self.index.search(org_id, query).await;
         let chunks = found.map_err(|err| match err {

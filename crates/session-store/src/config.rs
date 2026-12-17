@@ -35,6 +35,8 @@ pub const VAR_SEMANTIC_WEIGHT: &str = "SESSION_STORE_SEMANTIC_WEIGHT";
 pub const VAR_SEMANTIC_MIN_SCORE: &str = "SESSION_STORE_SEMANTIC_MIN_SCORE";
 pub const VAR_SEMANTIC_MAX_SESSIONS: &str = "SESSION_STORE_SEMANTIC_MAX_SESSIONS";
 pub const VAR_SEMANTIC_DEADLINE: &str = "SESSION_STORE_SEMANTIC_DEADLINE_MS";
+pub const VAR_CLARIFY_FLOOR: &str = "SESSION_STORE_CLARIFY_FLOOR";
+pub const VAR_CLARIFY_MAX_CANDIDATES: &str = "SESSION_STORE_CLARIFY_MAX_CANDIDATES";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
 pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
@@ -284,9 +286,24 @@ fn semantic_settings(vars: &Vars) -> Result<SemanticSettings, ConfigError> {
     let default = SemanticSettings::default();
     let max_sessions = default.max_sessions as i64;
     let deadline = default.deadline.as_millis() as i64;
+    let candidates = default.clarify_candidates as i64;
+    let min_score = vars.decimal(VAR_SEMANTIC_MIN_SCORE, default.min_score, 0.0..=1.0)?;
+    // A low threshold leaves no room below it: no near misses then, unless set.
+    let floor = default.clarify_floor.min(min_score);
+    let clarify_floor = vars.decimal(VAR_CLARIFY_FLOOR, floor, 0.0..=1.0)?;
+    if vars.get(VAR_CLARIFY_FLOOR).is_some() && clarify_floor >= min_score {
+        return Err(ConfigError::InvalidVar {
+            var: VAR_CLARIFY_FLOOR,
+            reason: format!(
+                "must be below {VAR_SEMANTIC_MIN_SCORE} ({min_score}), got {clarify_floor}"
+            ),
+        });
+    }
     Ok(SemanticSettings {
         weight: vars.decimal(VAR_SEMANTIC_WEIGHT, default.weight, 0.01..=10.0)?,
-        min_score: vars.decimal(VAR_SEMANTIC_MIN_SCORE, default.min_score, 0.0..=1.0)?,
+        min_score,
+        clarify_floor,
+        clarify_candidates: vars.integer(VAR_CLARIFY_MAX_CANDIDATES, candidates, 0..=5)? as usize,
         max_sessions: vars.integer(VAR_SEMANTIC_MAX_SESSIONS, max_sessions, 1..=100)? as usize,
         deadline: Duration::from_millis(vars.integer(
             VAR_SEMANTIC_DEADLINE,
@@ -761,19 +778,28 @@ mod tests {
             min_score: 0.5,
             max_sessions: 10,
             deadline: Duration::from_millis(500),
+            clarify_floor: 0.35,
+            clarify_candidates: 3,
         };
         assert_eq!(settings(&[]), default);
+        // A threshold at or below the default floor lowers the floor with it.
+        let low = settings(&[(VAR_SEMANTIC_MIN_SCORE, "0.2")]);
+        assert_eq!((low.min_score, low.clarify_floor), (0.2, 0.2));
         let other = settings(&[
             (VAR_SEMANTIC_WEIGHT, "0.99"),
             (VAR_SEMANTIC_MIN_SCORE, "0.4"),
             (VAR_SEMANTIC_MAX_SESSIONS, "20"),
             (VAR_SEMANTIC_DEADLINE, "1000"),
+            (VAR_CLARIFY_FLOOR, "0.3"),
+            (VAR_CLARIFY_MAX_CANDIDATES, "0"),
         ]);
         let want = SemanticSettings {
             weight: 0.99,
             min_score: 0.4,
             max_sessions: 20,
             deadline: Duration::from_secs(1),
+            clarify_floor: 0.3,
+            clarify_candidates: 0,
         };
         assert_eq!(other, want);
         for (var, bad) in [
@@ -781,6 +807,8 @@ mod tests {
             (VAR_SEMANTIC_MIN_SCORE, ["-0.1", "1.1", "0,5", "inf"]),
             (VAR_SEMANTIC_MAX_SESSIONS, ["0", "101", "1.5", "x"]),
             (VAR_SEMANTIC_DEADLINE, ["9", "30001", "1s", "-1"]),
+            (VAR_CLARIFY_FLOOR, ["-0.1", "0.5", "x", "NaN"]),
+            (VAR_CLARIFY_MAX_CANDIDATES, ["-1", "6", "1.5", "x"]),
         ] {
             for bad in bad {
                 let err = index_with(&[(var, bad)]).unwrap_err();

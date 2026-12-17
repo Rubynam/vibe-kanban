@@ -11,10 +11,10 @@ use chrono::Utc;
 pub use self::{
     args::{Args, bad_name},
     body::{
-        ClarificationDto, GetSessionOutput, ListSessionsOutput, MatchedBy, RelatedSessionsOutput,
-        SearchMetaDto, SearchSessionsOutput, SearchTicketsOutput, SessionDetailDto, SessionHitDto,
-        SessionListItemDto, TicketContentDto, TicketDto, TicketMatchDto, TicketPageDto,
-        TransitionDto, TurnDto,
+        ClarificationDto, GetSessionOutput, ListSessionsOutput, MatchedBy, NearMissDto,
+        RelatedSessionsOutput, SearchMetaDto, SearchSessionsOutput, SearchTicketsOutput,
+        SessionDetailDto, SessionHitDto, SessionListItemDto, TicketContentDto, TicketDto,
+        TicketMatchDto, TicketPageDto, TransitionDto, TurnDto,
     },
 };
 use self::{
@@ -72,6 +72,7 @@ pub async fn search(
         page: Page { limit, cursor },
         lists: Lists::ALL,
         semantic_depth: None,
+        clarify_round: None,
     };
     let page = query
         .search(&auth.narrow(input.project_id)?, request)
@@ -121,6 +122,7 @@ pub async fn search_tickets(
         lists: Lists::of(input.mode),
         semantic_depth: (input.mode == SearchMode::Paraphrase)
             .then_some(usize::from(SEARCH_DEPTH_CAP)),
+        clarify_round: Some(input.clarify_round),
     };
     let page = query
         .search(&auth.narrow(input.project_id)?, request)
@@ -144,7 +146,9 @@ pub async fn search_tickets(
             degraded_reason: page.degraded_reason.map(str::to_owned),
             paraphrase_threshold: page.threshold,
         },
-        clarification: None,
+        clarification: page
+            .clarification
+            .map(|c| body::clarification(c, page.threshold)),
     };
     Ok((output, page.complete))
 }

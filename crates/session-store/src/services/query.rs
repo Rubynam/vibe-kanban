@@ -1,6 +1,6 @@
 //! `SessionQuery`: the one read path over sessions, shared by `/mcp` and REST.
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -108,6 +108,98 @@ pub struct SearchRequest {
     /// `SESSION_STORE_SEMANTIC_MAX_SESSIONS`. Paraphrase mode passes the depth
     /// cap, or it would stop after one page (AD-H5).
     pub semantic_depth: Option<usize>,
+    /// Clarifying questions already asked for this need (AD-H9). `Some` asks
+    /// for a [`Clarification`] when page 1 finds nothing; MCP passes `None`.
+    pub clarify_round: Option<u8>,
+}
+
+/// Why the caller should ask the user before searching again (AD-H8), in the
+/// order they are checked, after [`GiveUp`](Self::GiveUp).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ClarifyReason {
+    /// Matches exist, but the status filter removed them all.
+    FilteredOut,
+    /// The best similarity is below the threshold, but not below the floor.
+    NearMiss,
+    /// Hybrid fell back to keywords, and they found nothing.
+    SemanticDegraded,
+    /// The query is only stopwords or punctuation.
+    NoKeywords,
+    /// One keyword, and nothing passes.
+    TooShort,
+    NoMatch,
+    /// The questions are used up (AD-H9).
+    GiveUp,
+}
+
+/// What information would help, most useful first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum AskFor {
+    ErrorMessage,
+    FeatureOrScreen,
+    FileOrComponent,
+    TimeRange,
+    Project,
+    Status,
+    ExpectedVsActual,
+    ExactTerms,
+    ConfirmCandidate,
+    WidenStatus,
+}
+
+impl ClarifyReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FilteredOut => "filtered_out",
+            Self::NearMiss => "near_miss",
+            Self::SemanticDegraded => "semantic_degraded",
+            Self::NoKeywords => "no_keywords",
+            Self::TooShort => "too_short",
+            Self::NoMatch => "no_match",
+            Self::GiveUp => "give_up",
+        }
+    }
+
+    /// The slots to ask for, as in API-CONTRACT §2.1.
+    pub fn ask_for(self) -> &'static [AskFor] {
+        use AskFor::*;
+        match self {
+            Self::FilteredOut => &[WidenStatus],
+            Self::NearMiss => &[ConfirmCandidate, FeatureOrScreen, ErrorMessage],
+            Self::SemanticDegraded => &[ExactTerms, ErrorMessage],
+            Self::NoKeywords => &[FeatureOrScreen, ErrorMessage],
+            Self::TooShort => &[FeatureOrScreen, TimeRange, ErrorMessage],
+            Self::NoMatch => &[FeatureOrScreen, FileOrComponent, ExpectedVsActual, Project],
+            Self::GiveUp => &[],
+        }
+    }
+}
+
+/// A session close to the query but below the threshold. Not a result.
+#[derive(Debug, Clone)]
+pub struct NearMiss {
+    pub session_id: Uuid,
+    pub name: Option<String>,
+    pub similarity: f64,
+    /// Its best chunk.
+    pub text: String,
+}
+
+/// Codes only, never prose (AD-H7).
+#[derive(Debug, Clone)]
+pub struct Clarification {
+    pub reason: ClarifyReason,
+    /// The best similarity seen in scope, even below the threshold.
+    pub best_similarity: Option<f64>,
+    /// Best first; only for `near_miss`.
+    pub candidates: Vec<NearMiss>,
+    /// Matches per status that the status filter removed; only for
+    /// `filtered_out`.
+    pub status_counts: Option<BTreeMap<SessionStatus, u32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +284,7 @@ pub struct SearchPage {
     pub degraded_reason: Option<&'static str>,
     /// `SESSION_STORE_SEMANTIC_MIN_SCORE`.
     pub threshold: f64,
+    pub clarification: Option<Clarification>,
 }
 
 #[derive(Debug, Clone)]

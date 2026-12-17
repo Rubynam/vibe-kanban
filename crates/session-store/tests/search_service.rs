@@ -163,6 +163,7 @@ fn request(query: &str, status: Option<Vec<SessionStatus>>) -> SearchRequest {
         page: page(20, None),
         lists: Lists::ALL,
         semantic_depth: None,
+        clarify_round: None,
     }
 }
 

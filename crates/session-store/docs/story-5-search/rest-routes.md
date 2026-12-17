@@ -46,7 +46,24 @@ search_tickets(query_service, auth, args) -> SearchTicketsOutput or QueryError: 
     return items = tickets (title or "_", content {source, text}, status, dates, match)
            page  = {size 10, number offset/10 + 1, has_more, next_cursor}
            meta  = {mode, effective_mode (hybrid -> keyword when degraded), degraded_reason, paraphrase_threshold}
-           clarification = null       # checkpoint 1b
+           clarification = page.clarification (codes only; null unless page 1 is empty)
+
+Search::clarify (request.clarify_round set, page 1, nothing fused):     # AD-H7..H9
+    page 1's semantic branch asks the index without min_score and splits its sessions:
+        >= SEMANTIC_MIN_SCORE: results | [CLARIFY_FLOOR, MIN_SCORE): near misses | below: best_similarity only
+    reason = first that applies:
+        give_up            clarify_round == 2
+        filtered_out       status set, and sessions with a query word (lexical lookup, every status; not paraphrase)
+                           or past the threshold (one more semantic query, no status) have another
+                           status; status_counts per status
+        near_miss          a near miss in scope with text: up to CLARIFY_MAX_CANDIDATES (0: never)
+        semantic_degraded  hybrid, semantic branch fell back (not when turned off)
+        no_match           paraphrase: its keys say nothing
+        no_keywords        no query key
+        too_short          one key
+        no_match
+    CLARIFY_FLOOR unset: min(0.35, SEMANTIC_MIN_SCORE); set at or above the threshold: no start.
+    ask_for = per reason, API-CONTRACT 2.1. Keyword mode never asks the index, so best_similarity is null.
 
 list, get and related follow the same steps with their own arguments.
 ```

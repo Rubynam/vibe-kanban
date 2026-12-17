@@ -69,7 +69,41 @@ degraded_reason: string | null,
  */
 paraphrase_threshold: number, };
 
-export type ClarificationDto = { reason: string, };
+export type ClarifyReason = "filtered_out" | "near_miss" | "semantic_degraded" | "no_keywords" | "too_short" | "no_match" | "give_up";
+
+export type AskFor = "error_message" | "feature_or_screen" | "file_or_component" | "time_range" | "project" | "status" | "expected_vs_actual" | "exact_terms" | "confirm_candidate" | "widen_status";
+
+export type NearMissDto = { ticket_id: string, 
+/**
+ * As `TicketDto.title`.
+ */
+title: string, similarity: number, 
+/**
+ * At most 160 chars.
+ */
+snippet: string, };
+
+export type ClarificationDto = { reason: ClarifyReason, 
+/**
+ * The best similarity seen, even below the threshold.
+ */
+best_similarity: number | null, 
+/**
+ * `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+ */
+threshold: number, 
+/**
+ * Most useful first.
+ */
+ask_for: Array<AskFor>, 
+/**
+ * Near misses, best first; not results.
+ */
+candidates: Array<NearMissDto>, 
+/**
+ * For `filtered_out`: matches per status that the `status` filter removed.
+ */
+status_counts: { [key in SessionStatus]?: number } | null, };
 
 export type SearchTicketsOutput = { items: Array<TicketDto>, page: TicketPageDto, meta: SearchMetaDto, clarification: ClarificationDto | null, };
 

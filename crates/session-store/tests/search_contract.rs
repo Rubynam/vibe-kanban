@@ -864,6 +864,7 @@ impl SessionQuery for Nothing {
             complete: self.complete,
             degraded_reason: None,
             threshold: 0.5,
+            clarification: None,
         })
     }
     async fn related(&self, _: &QueryScope, _: RelatedRequest) -> Result<RelatedPage, QueryError> {
@@ -943,6 +944,11 @@ async fn logs_hold_no_query_text_cursor_or_token() {
     for (args, status) in [
         (json!({"query": "walrus", "cursor": cursor}), 200),
         (json!({"query": "walrus", "mode": "keyword"}), 200),
+        // Nothing found: a clarification, by code only.
+        (
+            json!({"query": "walrus zebra giraffe walrusless", "mode": "keyword", "status": ["done"]}),
+            200,
+        ),
         (json!({"query": "walrus", "mode": "paraphrase"}), 503),
         (json!({"query": "walrus", "walrus": "walrus"}), 400),
         (json!(["walrus"]), 400),
@@ -964,6 +970,10 @@ async fn logs_hold_no_query_text_cursor_or_token() {
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("events ingested"), "{logs}");
+    assert!(
+        logs.contains(r#""output.clarify":"filtered_out""#),
+        "{logs}"
+    );
     let tokens = [&server.personal, &server.local];
     for forbidden in ["walrus", cursor, list_cursor, tokens[0], tokens[1]] {
         assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
@@ -1087,6 +1097,9 @@ async fn each_mode_finds_by_its_lists() {
         .tool("search_sessions", &json!({"query": "walrus"}))
         .await;
     assert!(ids(&mcp).contains(&id(4)), "{mcp}");
+    // MCP asks with the threshold, and never clarifies.
+    assert_eq!(index.asked.lock().unwrap().last().unwrap().1, Some(0.5));
+    assert!(mcp.get("clarification").is_none(), "{mcp}");
 }
 
 /// M4: paraphrase mode pages past SEMANTIC_MAX_SESSIONS, up to the depth cap.
@@ -1312,4 +1325,253 @@ async fn equal_similarities_are_cut_by_id() {
     // Hybrid keeps SEMANTIC_MAX_SESSIONS (10) of the 12.
     let found = server.search(json!({"query": "walrus"})).await.ok();
     assert_eq!(ids(&found), (1..=10).map(id).collect::<Vec<_>>());
+}
+
+/// The clarification of a REST search, or `null`.
+async fn clarify(server: &Server, args: Value) -> Value {
+    server.search(args).await.ok()["clarification"].clone()
+}
+
+/// C1, C4–C8: why a page 1 found nothing, without meaning.
+#[tokio::test]
+async fn an_empty_first_page_says_why() {
+    let records = common::records().await;
+    let server = meaning(records.clone(), None);
+    server.add(1, None, "walrus pelican", "").await;
+    server.add(2, None, "walrus heron", "").await;
+    let failed = json!([{
+        "kind": "status_snapshot", "session_id": id(1), "stream_epoch": id(1), "seq": 1,
+        "status": "failed", "active_subagent": null, "at": at(9),
+    }]);
+    server.ingest(ORG_A, failed).await;
+    let keyword = |query: &str| json!({"query": query, "mode": "keyword"});
+
+    // C8: found.
+    assert_eq!(clarify(&server, keyword("walrus")).await, Value::Null);
+
+    // C1: both matches have another status.
+    let mut done = keyword("walrus");
+    done["status"] = json!(["done"]);
+    let c = clarify(&server, done).await;
+    assert_eq!(c["reason"], "filtered_out");
+    assert_eq!(c["ask_for"], json!(["widen_status"]));
+    assert_eq!(c["status_counts"], json!({"todo": 1, "failed": 1}));
+    assert_eq!(c["candidates"], json!([]));
+
+    // C4, C5, C6, and keyword mode never asks the index (best_similarity null).
+    for (query, reason, ask_for) in [
+        (
+            "và của",
+            "no_keywords",
+            json!(["feature_or_screen", "error_message"]),
+        ),
+        (
+            "zebra",
+            "too_short",
+            json!(["feature_or_screen", "time_range", "error_message"]),
+        ),
+        (
+            "zebra giraffe",
+            "no_match",
+            json!([
+                "feature_or_screen",
+                "file_or_component",
+                "expected_vs_actual",
+                "project"
+            ]),
+        ),
+    ] {
+        let c = clarify(&server, keyword(query)).await;
+        assert_eq!(c["reason"], reason, "{query}");
+        assert_eq!(c["ask_for"], ask_for, "{query}");
+        assert_eq!(c["best_similarity"], Value::Null);
+        assert_eq!(c["threshold"], 0.5);
+        assert_eq!(c["status_counts"], Value::Null);
+    }
+
+    // C7: the questions are used up, whatever else applies.
+    let mut last = keyword("zebra");
+    last["clarify_round"] = json!(2);
+    let c = clarify(&server, last).await;
+    assert_eq!(c["reason"], "give_up");
+    assert_eq!(c["ask_for"], json!([]));
+
+    // Page 2 never asks.
+    for n in 3..=12 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let first = server.search(keyword("walrus")).await.ok();
+    let mut next = keyword("walrus");
+    next["cursor"] = first["page"]["next_cursor"].clone();
+    // Page 2 finds nothing now: every walrus is gone.
+    for n in 1..=12 {
+        let turn = json!([{
+            "kind": "turn_upserted", "session_id": id(n), "turn_id": id(n + 1000),
+            "content_hash": "h2", "prompt": "gone", "summary": "",
+            "created_at": at(n), "updated_at": at(n + 1),
+        }]);
+        server.ingest(ORG_A, turn).await;
+    }
+    let page2 = server.search(next).await.ok();
+    assert_eq!(
+        (&page2["items"], &page2["clarification"]),
+        (&json!([]), &Value::Null)
+    );
+
+    // Without search by meaning, a hybrid search is not degraded, just keyword.
+    let c = clarify(&server, json!({"query": "zebra giraffe"})).await;
+    assert_eq!(c["reason"], "no_match");
+}
+
+/// C2, C3, C9, and C1 by meaning: near misses and a missing semantic branch.
+#[tokio::test]
+async fn near_misses_are_offered_not_returned() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    let ours = plain.project(ORG_A, 1).await;
+    plain
+        .add(1, Some(ours), "a large tusked sea mammal", "")
+        .await;
+    plain.add(2, None, "seals on ice", "").await;
+    plain.add(3, None, "penguins", "").await;
+    plain.add(4, None, "cold water birds", "").await;
+    plain.add(5, None, "otters", "").await;
+    plain.add(6, None, "krill", "").await;
+    let scored = [
+        (chunks(&records, 4).await[0], 0.48),
+        (chunks(&records, 1).await[0], 0.45),
+        (chunks(&records, 2).await[0], 0.40),
+        (chunks(&records, 3).await[0], 0.38),
+        (chunks(&records, 5).await[0], 0.36),
+        // Below the floor: only its similarity could show, and it is not best.
+        (chunks(&records, 6).await[0], 0.20),
+    ];
+    let (semantic, index) =
+        common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+
+    // C2: at most 3, best first; none is a result.
+    let found = server
+        .search(json!({"query": "walrus", "mode": "paraphrase"}))
+        .await
+        .ok();
+    assert_eq!(found["items"], json!([]));
+    // Asked without a minimum, to see below the threshold.
+    assert_eq!(index.asked.lock().unwrap().last().unwrap().1, None);
+    let c = &found["clarification"];
+    assert_eq!(c["reason"], "near_miss");
+    assert_eq!(
+        c["ask_for"],
+        json!(["confirm_candidate", "feature_or_screen", "error_message"])
+    );
+    assert_eq!(c["best_similarity"], 0.48);
+    let candidates = c["candidates"].as_array().unwrap();
+    let got: Vec<_> = candidates.iter().map(|c| c["ticket_id"].clone()).collect();
+    assert_eq!(got, [id(4), id(1), id(2)].map(|i| json!(i)));
+    assert_eq!(
+        candidates[1],
+        json!({"ticket_id": id(1), "title": "session 1", "similarity": 0.45,
+               "snippet": "a large tusked sea mammal"})
+    );
+
+    // C9: outside the asked project, near misses are neither offered nor
+    // counted: 4, the best, is not in `ours`.
+    let theirs = json!({"query": "walrus", "mode": "paraphrase", "project_id": ours});
+    let c = clarify(&server, theirs).await;
+    assert_eq!(c["reason"], "near_miss");
+    assert_eq!(c["best_similarity"], 0.45);
+    assert_eq!(c["candidates"][0]["ticket_id"], json!(id(1)));
+    assert_eq!(c["candidates"].as_array().unwrap().len(), 1);
+
+    // C7 with near misses: no candidates once the questions are used up.
+    let last = json!({"query": "walrus", "mode": "paraphrase", "clarify_round": 2});
+    let c = clarify(&server, last).await;
+    assert_eq!(
+        (&c["reason"], &c["candidates"]),
+        (&json!("give_up"), &json!([]))
+    );
+    assert_eq!(c["ask_for"], json!([]));
+    let args = json!({"query": "seal walrus", "mode": "paraphrase"});
+    let hidden = server.post_to(ORG_A, "sessions/search", &server.limited, args);
+    let c = hidden.await.ok()["clarification"].clone();
+    assert_eq!(c["reason"], "no_match");
+    assert_eq!(c["best_similarity"], Value::Null);
+    assert_eq!(c["candidates"], json!([]));
+
+    // C1 by meaning: a session past the threshold, but with another status.
+    let mut strong = scored;
+    strong[0].1 = 0.9;
+    let (semantic, _) = common::fakes::suggest_scored(strong, SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let done = json!({"query": "walrus", "mode": "paraphrase", "status": ["done"]});
+    let c = clarify(&server, done).await;
+    assert_eq!(c["reason"], "filtered_out");
+    assert_eq!(c["status_counts"], json!({"todo": 1}));
+    // C8 by meaning alone.
+    let found = json!({"query": "walrus", "mode": "paraphrase"});
+    assert_eq!(clarify(&server, found).await, Value::Null);
+
+    // The edges: the threshold is a result, the floor a near miss, below it nothing.
+    let edges = [
+        (chunks(&records, 1).await[0], 0.5),
+        (chunks(&records, 2).await[0], 0.35),
+        (chunks(&records, 3).await[0], 0.34),
+    ];
+    let (semantic, _) = common::fakes::suggest_scored(edges, SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let found = server
+        .search(json!({"query": "walrus", "mode": "paraphrase"}))
+        .await
+        .ok();
+    assert_eq!(ids(&found), [id(1)]);
+    let (semantic, _) =
+        common::fakes::suggest_scored(edges[1..].to_vec(), SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let c = clarify(&server, json!({"query": "walrus", "mode": "paraphrase"})).await;
+    let got: Vec<_> = c["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["ticket_id"].clone())
+        .collect();
+    assert_eq!(got, [json!(id(2))]);
+    let (semantic, _) =
+        common::fakes::suggest_scored(edges[2..].to_vec(), SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let c = clarify(&server, json!({"query": "walrus", "mode": "paraphrase"})).await;
+    assert_eq!(
+        (&c["reason"], &c["best_similarity"]),
+        (&json!("no_match"), &json!(0.34))
+    );
+
+    // Paraphrase embeds the whole query: no keyword reason, even for stopwords.
+    let (nothing, _) = common::fakes::suggest_scored([], SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(nothing));
+    let c = clarify(&server, json!({"query": "và của", "mode": "paraphrase"})).await;
+    assert_eq!(c["reason"], "no_match");
+
+    // No candidates wanted: near misses are no reason either.
+    let none = SemanticSettings {
+        clarify_candidates: 0,
+        ..SemanticSettings::default()
+    };
+    let (semantic, _) = common::fakes::suggest_scored(scored, none).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let c = clarify(
+        &server,
+        json!({"query": "seal walrus", "mode": "paraphrase"}),
+    )
+    .await;
+    assert_eq!(
+        (&c["reason"], &c["candidates"]),
+        (&json!("no_match"), &json!([]))
+    );
+    assert_eq!(c["best_similarity"], 0.48);
+
+    // C3: hybrid without its semantic branch, and no keyword hit.
+    let down = common::fakes::index_down(SemanticSettings::default()).await;
+    let server = meaning(records, Some(down));
+    let c = clarify(&server, json!({"query": "zebra giraffe"})).await;
+    assert_eq!(c["reason"], "semantic_degraded");
+    assert_eq!(c["ask_for"], json!(["exact_terms", "error_message"]));
 }

@@ -315,6 +315,7 @@ impl SessionQuery for FakeQuery {
             complete: true,
             degraded_reason: None,
             threshold: 0.5,
+            clarification: None,
             next: (usize::from(end) < hits.len() && end < SEARCH_DEPTH_CAP)
                 .then_some(Position::Offset(end)),
             hits: hits

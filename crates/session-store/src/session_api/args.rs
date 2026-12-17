@@ -6,7 +6,10 @@ use uuid::Uuid;
 
 use crate::{
     domain::SessionStatus,
-    services::query::{QueryError, SearchMode},
+    services::{
+        query::{QueryError, SearchMode},
+        search::CLARIFY_ROUND_MAX,
+    },
 };
 
 const A_UUID: &str = "must be a UUID string";
@@ -18,8 +21,6 @@ const STATUSES: &str =
     "must be an array of 1 to 6 distinct values from todo, pending, running, idle, failed, done";
 
 const LIMIT_MAX: u8 = 20;
-/// At most two clarifying questions per need (AD-H9).
-pub const CLARIFY_ROUND_MAX: u8 = 2;
 const QUERY_MAX: usize = 500;
 
 /// Longest caller-chosen argument name repeated in an error.
@@ -114,10 +115,6 @@ pub struct SearchTicketsArgs {
     pub project_id: Option<Uuid>,
     pub cursor: Option<String>,
     /// Clarifying questions already asked for this need, 0..=2.
-    #[allow(
-        dead_code,
-        reason = "checked now, read by the clarification of checkpoint 1b"
-    )]
     pub clarify_round: u8,
 }
 

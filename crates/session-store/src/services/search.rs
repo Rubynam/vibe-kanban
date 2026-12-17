@@ -12,7 +12,7 @@
 
 use std::{
     cmp::{Ordering, Reverse, min_by_key},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -31,9 +31,10 @@ use crate::{
     services::{
         metrics::LatencyHistogram,
         query::{
-            ContentSource, GetRequest, HitContent, ListPage, ListRequest, Position, QueryError,
-            QueryScope, RelatedPage, RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage,
-            SearchRequest, SessionDetail, SessionQuery, SessionSummary, TurnView,
+            Clarification, ClarifyReason, ContentSource, GetRequest, HitContent, ListPage,
+            ListRequest, NearMiss, Position, QueryError, QueryScope, RelatedPage, RelatedRequest,
+            SEARCH_DEPTH_CAP, SearchHit, SearchPage, SearchRequest, SessionDetail, SessionQuery,
+            SessionSummary, TurnView,
         },
         semantic::{self, Fallback, SemanticSearch},
     },
@@ -59,6 +60,8 @@ const CONTENT_MAX_CHARS: usize = 2000;
 const _: () = assert!(crate::domain::CHUNK_CHAR_BUDGET <= CONTENT_MAX_CHARS);
 /// `degraded_reason` of a search by words only, for a query without any.
 pub const NO_KEYWORDS: &str = "no_keywords";
+/// At most two clarifying questions per need (AD-H9).
+pub const CLARIFY_ROUND_MAX: u8 = 2;
 
 pub struct Search {
     store: Arc<dyn RecordStore>,
@@ -234,13 +237,17 @@ impl Search {
         Ok((lexical, graph))
     }
 
-    /// The sessions about the same thing as the query. The vector index names
-    /// chunks; the store decides which of them count, and where they are.
+    /// The sessions about the same thing as the query, with `status` in place
+    /// of the request's. The vector index names chunks; the store decides
+    /// which of them count, and where they are. A request that may need a
+    /// clarification also gets the near misses, so it asks the index for the
+    /// best chunks whatever their score.
     async fn by_meaning(
         &self,
         org_id: Uuid,
         filter: &SessionFilter,
         req: &SearchRequest,
+        status: Option<&[SessionStatus]>,
     ) -> Result<Meaning> {
         let Some(semantic) = &self.semantic else {
             // Nothing is missing that could come later.
@@ -249,34 +256,40 @@ impl Search {
                 ..Meaning::fallback(semantic::OFF)
             });
         };
-        let status = req.status.as_deref();
-        let depth = req.semantic_depth.unwrap_or(semantic.settings.max_sessions);
-        let found = semantic.find(org_id, &filter.projects, status, &req.query, depth);
+        let settings = &semantic.settings;
+        let depth = req.semantic_depth.unwrap_or(settings.max_sessions);
+        // Only page 1 may need a clarification.
+        let near_misses = req.clarify_round.is_some() && req.page.cursor.is_none();
+        let min_score = (!near_misses).then_some(settings.min_score);
+        let found = semantic.find(
+            org_id,
+            &filter.projects,
+            status,
+            &req.query,
+            depth,
+            min_score,
+        );
         let found = match found.await {
             Ok(found) => found,
             Err(code) => return Ok(Meaning::fallback(code)),
         };
         let complete = found.current;
-        let min_score = semantic.settings.min_score as f32;
-        // The index applies the threshold too, but results must not depend on it.
-        let found: Vec<_> = found
-            .chunks
-            .into_iter()
-            .filter(|hit| hit.score >= min_score)
-            .collect();
+        let mut found = found.chunks;
         if found.is_empty() {
             return Ok(Meaning {
                 complete,
                 ..Meaning::default()
             });
         }
+        // Best first, whatever order the index gave them in.
+        found.sort_by(|a, b| by_score((a.score.into(), a.chunk_id), (b.score.into(), b.chunk_id)));
         let ids: Vec<Uuid> = found.iter().map(|hit| hit.chunk_id).collect();
         let places = self.store.locate_chunks(org_id, &ids, filter, status);
         let places: HashMap<Uuid, ChunkLocation> =
             places.await?.into_iter().map(|p| (p.chunk_id, p)).collect();
         let mut seen = HashSet::new();
-        // The chunks come best first, so the first of a session is its best.
-        let mut sessions: Vec<Ranked> = found
+        // The first chunk of a session is its best.
+        let mut ranked: Vec<Ranked> = found
             .iter()
             .filter_map(|hit| Some((places.get(&hit.chunk_id)?, hit.score)))
             .filter(|(place, _)| seen.insert(place.session_id))
@@ -287,17 +300,149 @@ impl Search {
                 keys: 0,
             })
             .collect();
-        // Equal similarities by id, whatever order the index gave them in, also
-        // at the cut.
-        sessions.sort_by(|a, b| by_score((a.score, a.session_id), (b.score, b.session_id)));
+        // Equal similarities by session id, also at the cut.
+        ranked.sort_by(|a, b| by_score((a.score, a.session_id), (b.score, b.session_id)));
+        let best = ranked.first().map(|s| s.score);
+        // In f32, as the index compares: 0.7 as an f32 is below 0.7 as an f64.
+        let passes = |s: &Ranked| s.score as f32 >= settings.min_score as f32;
+        let (mut sessions, below): (Vec<Ranked>, Vec<Ranked>) =
+            ranked.into_iter().partition(passes);
         sessions.truncate(depth);
+        let mut near = Vec::new();
+        if near_misses {
+            let floor = settings.clarify_floor as f32;
+            near = below
+                .into_iter()
+                .filter(|s| s.score as f32 >= floor)
+                .collect();
+        }
         Ok(Meaning {
             sessions,
+            near,
+            best,
             candidates: found.len(),
             dropped: found.len() - places.len(),
             fallback: None,
             complete,
         })
+    }
+
+    /// Why page 1 found nothing, and what to ask (AD-H7, AD-H8, AD-H9).
+    #[allow(clippy::too_many_arguments)]
+    async fn clarify(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        req: &SearchRequest,
+        keys: &[String],
+        lexical: &Ranking,
+        meaning: &Meaning,
+        views: &mut Views,
+    ) -> Result<Clarification> {
+        let lists = req.lists;
+        let mut found = Clarification {
+            reason: ClarifyReason::NoMatch,
+            best_similarity: meaning.best,
+            candidates: Vec::new(),
+            status_counts: None,
+        };
+        if req.clarify_round.unwrap_or(0) >= CLARIFY_ROUND_MAX {
+            found.reason = ClarifyReason::GiveUp;
+            return Ok(found);
+        }
+        if let Some(wanted) = &req.status {
+            let removed = self
+                .removed_by_status(org_id, filter, req, wanted, lexical, meaning)
+                .await?;
+            if !removed.is_empty() {
+                found.reason = ClarifyReason::FilteredOut;
+                found.status_counts = Some(removed);
+                return Ok(found);
+            }
+        }
+        let max = self
+            .semantic
+            .as_ref()
+            .map_or(0, |s| s.settings.clarify_candidates);
+        if max > 0 && !meaning.near.is_empty() {
+            let ids = meaning.near.iter().map(|s| s.session_id);
+            self.load(org_id, filter, ids, views).await?;
+            found.candidates = meaning
+                .near
+                .iter()
+                .filter_map(|s| {
+                    let view = views.get(&s.session_id)?;
+                    Some(NearMiss {
+                        session_id: s.session_id,
+                        name: view.record.name.clone(),
+                        similarity: s.score,
+                        text: text(view, s.best)?.to_owned(),
+                    })
+                })
+                // Cut here: some may have had no text left.
+                .take(max)
+                .collect();
+        }
+        found.reason = if !found.candidates.is_empty() {
+            ClarifyReason::NearMiss
+        } else if lists.lexical
+            && lists.semantic
+            // Turned off is no outage.
+            && meaning.fallback.is_some_and(|code| code != semantic::OFF)
+        {
+            ClarifyReason::SemanticDegraded
+        } else if !lists.lexical {
+            // Paraphrase embeds the whole query: its keys say nothing.
+            ClarifyReason::NoMatch
+        } else if keys.is_empty() {
+            ClarifyReason::NoKeywords
+        } else if keys.len() == 1 {
+            ClarifyReason::TooShort
+        } else {
+            ClarifyReason::NoMatch
+        };
+        Ok(found)
+    }
+
+    /// Sessions that match but have another status than `wanted`, per status:
+    /// those with a query word, and those passing the threshold.
+    async fn removed_by_status(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        req: &SearchRequest,
+        wanted: &[SessionStatus],
+        lexical: &Ranking,
+        meaning: &Meaning,
+    ) -> Result<BTreeMap<SessionStatus, u32>> {
+        // The lookup holds every status in scope; the filter only applies after it.
+        let mut statuses = match req.lists.lexical {
+            true => lexical.lookup.sessions.clone(),
+            false => HashMap::new(),
+        };
+        if req.lists.semantic && meaning.fallback.is_none() {
+            let any = SearchRequest {
+                clarify_round: None,
+                ..req.clone()
+            };
+            let similar = self.by_meaning(org_id, filter, &any, None).await?;
+            let ids: Vec<Uuid> = similar.sessions.iter().map(|s| s.session_id).collect();
+            if !ids.is_empty() {
+                for view in self
+                    .store
+                    .sessions(org_id, &ids, filter)
+                    .await?
+                    .into_values()
+                {
+                    statuses.insert(view.record.id(), view.record.payload.status);
+                }
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for status in statuses.into_values().filter(|s| !wanted.contains(s)) {
+            *counts.entry(status).or_default() += 1;
+        }
+        Ok(counts)
     }
 
     async fn search_now(
@@ -332,7 +477,7 @@ impl Search {
                     ..Meaning::default()
                 });
             }
-            self.by_meaning(scope.org_id, &filter, req).await
+            self.by_meaning(scope.org_id, &filter, req, status).await
         };
         let ((lexical, graph), meaning) = tokio::try_join!(words, meaning)?;
         if !lists.lexical
@@ -361,6 +506,22 @@ impl Search {
         let page = fused.get(offset..end.min(fused.len())).unwrap_or_default();
         let ids = page.iter().map(|(id, _)| *id);
         self.load(scope.org_id, &filter, ids, &mut views).await?;
+        let clarification = match req.clarify_round {
+            // Graph links are no answer either, but REST runs no graph.
+            Some(_) if offset == 0 && fused.is_empty() => Some(
+                self.clarify(
+                    scope.org_id,
+                    &filter,
+                    req,
+                    keys,
+                    &lexical,
+                    &meaning,
+                    &mut views,
+                )
+                .await?,
+            ),
+            _ => None,
+        };
         keep_status(&mut views, status);
         Ok(Found {
             page: SearchPage {
@@ -373,6 +534,7 @@ impl Search {
                     keys.is_empty().then_some(NO_KEYWORDS)
                 },
                 threshold: self.threshold(),
+                clarification,
             },
             lexical: lexical.sessions.len(),
             graph: graph.sessions.len(),
@@ -384,8 +546,13 @@ impl Search {
 /// What the semantic branch found.
 #[derive(Default)]
 struct Meaning {
-    /// Best first.
+    /// Best first, each at or above the threshold.
     sessions: Vec<Ranked>,
+    /// Best first, below the threshold but not the floor. Only when a
+    /// clarification may be needed.
+    near: Vec<Ranked>,
+    /// The best similarity of an admitted chunk, whatever its score.
+    best: Option<f64>,
     /// Chunks the index named.
     candidates: usize,
     /// How many of them the store did not admit.
@@ -458,6 +625,7 @@ fn log(
                 output.more = found.page.next.is_some(),
                 output.complete = found.page.complete,
                 output.mode = if fallback.is_none() { "hybrid" } else { "keywords" },
+                output.clarify = found.page.clarification.as_ref().map(|c| c.reason.as_str()),
                 code = fallback,
                 took_ms,
                 "search answered"

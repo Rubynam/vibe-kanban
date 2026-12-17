@@ -252,6 +252,7 @@ fn request(query: &str, limit: u8, cursor: Option<Position>) -> SearchRequest {
         page: Page { limit, cursor },
         lists: Lists::ALL,
         semantic_depth: None,
+        clarify_round: None,
     }
 }
 

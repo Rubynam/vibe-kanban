@@ -1,5 +1,7 @@
 //! Response bodies. Names and nullability follow `mcp/tools.schema.json`.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
@@ -10,12 +12,55 @@ use crate::{
         TransitionKind, snippet,
     },
     services::query::{
-        ContentSource, SearchHit, SearchMode, SessionDetail, SessionSummary, TurnView,
+        AskFor, Clarification, ClarifyReason, ContentSource, SearchHit, SearchMode, SessionDetail,
+        SessionSummary, TurnView,
     },
 };
 
 const KEYWORDS_MAX: usize = 10;
 const KEYWORD_LEN_MAX: usize = 64;
+const NEAR_MISS_SNIPPET_MAX: usize = 160;
+
+/// Scores in f32 read as 0.800000011920929 without rounding.
+fn similarity(score: f64) -> f64 {
+    (score * 1e6).round() / 1e6
+}
+
+/// Rounded, but down if rounding would reach `threshold`: a near miss never
+/// reads as the threshold itself.
+fn below(score: f64, threshold: f64) -> f64 {
+    match similarity(score) {
+        s if s >= threshold => (score * 1e6).floor() / 1e6,
+        s => s,
+    }
+}
+
+fn title(name: Option<&str>) -> String {
+    nullable(name).unwrap_or_else(|| "_".to_owned())
+}
+
+pub fn clarification(c: Clarification, threshold: f64) -> ClarificationDto {
+    ClarificationDto {
+        reason: c.reason,
+        best_similarity: c.best_similarity.map(similarity),
+        threshold,
+        ask_for: c.reason.ask_for().to_vec(),
+        candidates: c
+            .candidates
+            .into_iter()
+            .map(|n| NearMissDto {
+                ticket_id: n.session_id,
+                title: title(n.name.as_deref()),
+                similarity: below(n.similarity, threshold),
+                snippet: snippet(&n.text, SnippetPolicy::Prefix)
+                    .chars()
+                    .take(NEAR_MISS_SNIPPET_MAX)
+                    .collect(),
+            })
+            .collect(),
+        status_counts: c.status_counts,
+    }
+}
 
 #[derive(Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -108,11 +153,33 @@ pub struct SearchMetaDto {
     pub paraphrase_threshold: f64,
 }
 
-/// Set when the caller should ask the user before searching again (AD-H7).
+/// Set when the caller should ask the user one question before searching
+/// again (AD-H7). Codes only: the caller words the question.
 #[derive(Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ClarificationDto {
-    pub reason: String,
+    pub reason: ClarifyReason,
+    /// The best similarity seen, even below the threshold.
+    pub best_similarity: Option<f64>,
+    /// `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+    pub threshold: f64,
+    /// Most useful first.
+    pub ask_for: Vec<AskFor>,
+    /// Near misses, best first; not results.
+    pub candidates: Vec<NearMissDto>,
+    /// For `filtered_out`: matches per status that the `status` filter removed.
+    pub status_counts: Option<BTreeMap<SessionStatus, u32>>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct NearMissDto {
+    pub ticket_id: Uuid,
+    /// As `TicketDto.title`.
+    pub title: String,
+    pub similarity: f64,
+    /// At most 160 chars.
+    pub snippet: String,
 }
 
 #[derive(Serialize)]
@@ -255,7 +322,7 @@ pub fn ticket(hit: SearchHit) -> Option<TicketDto> {
     }
     Some(TicketDto {
         ticket_id: s.session_id,
-        title: nullable(s.name.as_deref()).unwrap_or_else(|| "_".to_owned()),
+        title: title(s.name.as_deref()),
         content: TicketContentDto {
             source: content.source,
             text: content.text,
@@ -267,7 +334,7 @@ pub fn ticket(hit: SearchHit) -> Option<TicketDto> {
             by,
             matched_keywords: keywords(hit.matched_keywords),
             // The index scores in f32: without rounding, 0.8 would read 0.800000011920929.
-            similarity: hit.similarity.map(|s| (s * 1e6).round() / 1e6),
+            similarity: hit.similarity.map(similarity),
         },
     })
 }

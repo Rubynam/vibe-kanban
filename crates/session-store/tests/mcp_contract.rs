@@ -183,6 +183,8 @@ fn row(org: Uuid, project: Uuid, id: Uuid, status: SessionStatus, text: &str) ->
             active_subagent: None,
             status_since: t0() - Duration::minutes((id.as_u128() % 7) as i64),
             last_summary: Some(text.into()),
+            created_at: t0(),
+            updated_at: t0(),
         },
         text: text.into(),
     }
@@ -267,6 +269,9 @@ fn hit(row: &Row, query: &str) -> Option<SearchHit> {
             .collect(),
         best_chunk_text: row.text.clone(),
         match_offsets: std::iter::once(start..start + word.len()).collect(),
+        by_keyword: true,
+        similarity: None,
+        content: None,
     })
 }
 
@@ -308,6 +313,8 @@ impl SessionQuery for FakeQuery {
         let end = offset + u16::from(req.page.limit);
         Ok(SearchPage {
             complete: true,
+            degraded_reason: None,
+            threshold: 0.5,
             next: (usize::from(end) < hits.len() && end < SEARCH_DEPTH_CAP)
                 .then_some(Position::Offset(end)),
             hits: hits

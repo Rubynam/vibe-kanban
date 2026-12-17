@@ -28,7 +28,9 @@ use session_store::{
         indexer::{Indexer, Timing},
         ingest::{Event, Ingest},
         metrics::Metrics,
-        query::{Page, Position, QueryError, QueryScope, SearchPage, SearchRequest, SessionQuery},
+        query::{
+            Lists, Page, Position, QueryError, QueryScope, SearchPage, SearchRequest, SessionQuery,
+        },
         search::Search,
         semantic::{SemanticSearch, SemanticSettings},
     },
@@ -248,6 +250,8 @@ fn request(query: &str, limit: u8, cursor: Option<Position>) -> SearchRequest {
         query: query.into(),
         status: None,
         page: Page { limit, cursor },
+        lists: Lists::ALL,
+        semantic_depth: None,
     }
 }
 

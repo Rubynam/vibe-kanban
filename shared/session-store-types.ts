@@ -13,6 +13,66 @@ score: number, matched_keywords: Array<string>, snippet: string, };
 
 export type SearchSessionsOutput = { items: Array<SessionHitDto>, next_cursor: string | null, };
 
+export type SearchMode = "hybrid" | "keyword" | "paraphrase";
+
+export type ContentSource = "prompt" | "answer";
+
+export type MatchedBy = "keyword" | "paraphrase";
+
+export type TicketContentDto = { source: ContentSource, 
+/**
+ * 1–2000 chars, never blank.
+ */
+text: string, };
+
+export type TicketMatchDto = { by: Array<MatchedBy>, 
+/**
+ * Query words as the ticket writes them; empty when found by meaning only.
+ */
+matched_keywords: Array<string>, 
+/**
+ * Cosine similarity, when found by meaning.
+ */
+similarity: number | null, };
+
+export type TicketDto = { ticket_id: string, 
+/**
+ * The session name; `"_"` when it has none or it is blank.
+ */
+title: string, content: TicketContentDto, status: SessionStatus, created_at: string, updated_at: string, match: TicketMatchDto, };
+
+export type TicketPageDto = { 
+/**
+ * Always 10.
+ */
+size: number, 
+/**
+ * 1–10.
+ */
+number: number, has_more: boolean, next_cursor: string | null, };
+
+export type SearchMetaDto = { 
+/**
+ * The mode asked for.
+ */
+mode: SearchMode, 
+/**
+ * The mode that ran: `hybrid` becomes `keyword` without the semantic branch.
+ */
+effective_mode: SearchMode, 
+/**
+ * Why the semantic branch did not run, or `no_keywords`.
+ */
+degraded_reason: string | null, 
+/**
+ * `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+ */
+paraphrase_threshold: number, };
+
+export type ClarificationDto = { reason: string, };
+
+export type SearchTicketsOutput = { items: Array<TicketDto>, page: TicketPageDto, meta: SearchMetaDto, clarification: ClarificationDto | null, };
+
 export type RelatedSessionsOutput = { source_session_id: string, items: Array<SessionHitDto>, };
 
 export type SessionDetailDto = { session_id: string, project_id: string, project_name: string, name: string | null, status: SessionStatus, executor: string, active_subagent: string | null, status_since: string, duration_bucket: DurationBucket, created_at: string, updated_at: string, last_summary: string | null, };

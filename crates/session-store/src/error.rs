@@ -39,6 +39,13 @@ pub enum ApiError {
     Unauthorized(String),
     #[error("a required backend is unavailable, retry later")]
     Unavailable,
+    /// Only search by meaning was asked for and it cannot run; `reason` is
+    /// a code such as `embedder_unavailable`.
+    #[error("{message}")]
+    SemanticUnavailable {
+        reason: &'static str,
+        message: String,
+    },
     /// `error`, about one item of a batch. `index` counts from 0.
     #[error("{error}")]
     InBatch { index: usize, error: Box<ApiError> },
@@ -59,7 +66,7 @@ impl ApiError {
             Self::InvalidArgument { .. } => StatusCode::BAD_REQUEST,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::SemanticUnavailable { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::InBatch { error, .. } => error.status(),
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -77,6 +84,7 @@ impl ApiError {
             Self::NotFound(_) => "not_found",
             Self::Unauthorized(_) => "unauthorized",
             Self::Unavailable => "unavailable",
+            Self::SemanticUnavailable { .. } => "semantic_unavailable",
             Self::InBatch { error, .. } => error.code(),
             Self::Internal(_) => "internal",
         }
@@ -112,6 +120,8 @@ struct EnvelopeBody<'a> {
     field: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 impl IntoResponse for ApiError {
@@ -126,6 +136,10 @@ impl IntoResponse for ApiError {
                 field: self.field(),
                 index: match &self {
                     Self::InBatch { index, .. } => Some(*index),
+                    _ => None,
+                },
+                reason: match &self {
+                    Self::SemanticUnavailable { reason, .. } => Some(reason),
                     _ => None,
                 },
             },

@@ -4,6 +4,7 @@ use std::{borrow::Cow, ops::Range};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -42,11 +43,71 @@ pub enum Position {
     Keyset { at: DateTime<Utc>, id: Uuid },
 }
 
+/// The ranked lists a search fuses (AD-H1). The caller chooses them: REST
+/// from `mode`, MCP always all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lists {
+    /// Sessions with the query's words.
+    pub lexical: bool,
+    /// Sessions that share words with the best lexical ones. Needs `lexical`.
+    pub graph: bool,
+    /// Sessions about the same thing, from the vector index.
+    pub semantic: bool,
+}
+
+impl Lists {
+    /// MCP `search_sessions`.
+    pub const ALL: Self = Self {
+        lexical: true,
+        graph: true,
+        semantic: true,
+    };
+
+    pub fn of(mode: SearchMode) -> Self {
+        Self {
+            lexical: mode != SearchMode::Paraphrase,
+            graph: false,
+            semantic: mode != SearchMode::Keyword,
+        }
+    }
+
+    /// The name logged for these lists.
+    pub fn name(self) -> &'static str {
+        match (self.lexical, self.graph, self.semantic) {
+            (true, true, true) => "lexical,graph,semantic",
+            (true, true, false) => "lexical,graph",
+            (true, false, true) => "lexical,semantic",
+            (true, false, false) => "lexical",
+            (false, _, true) => "semantic",
+            (false, _, false) => "none",
+        }
+    }
+}
+
+/// How a REST search finds tickets (AD-H1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    /// By words and by meaning.
+    #[default]
+    Hybrid,
+    /// By words only.
+    Keyword,
+    /// By meaning only.
+    Paraphrase,
+}
+
 #[derive(Debug, Clone)]
 pub struct SearchRequest {
     pub query: String,
     pub status: Option<Vec<SessionStatus>>,
     pub page: Page,
+    pub lists: Lists,
+    /// Sessions the semantic list may hold; `None` for
+    /// `SESSION_STORE_SEMANTIC_MAX_SESSIONS`. Paraphrase mode passes the depth
+    /// cap, or it would stop after one page (AD-H5).
+    pub semantic_depth: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +140,8 @@ pub struct SessionSummary {
     pub active_subagent: Option<String>,
     pub status_since: DateTime<Utc>,
     pub last_summary: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +153,30 @@ pub struct SearchHit {
     pub best_chunk_text: String,
     /// Byte ranges of the lexical matches in `best_chunk_text`.
     pub match_offsets: Vec<Range<usize>>,
+    /// Whether a list of words ranked it.
+    pub by_keyword: bool,
+    /// The cosine of its best chunk, if the semantic list ranked it.
+    pub similarity: Option<f64>,
+    /// The prompt or answer that holds the match (AD-H6).
+    pub content: Option<HitContent>,
+}
+
+/// Which part of a turn some text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ContentSource {
+    Prompt,
+    /// The turn summary.
+    Answer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitContent {
+    pub source: ContentSource,
+    /// The whole part when it is at most 2000 chars, else the chunk's slice of
+    /// it. Never blank.
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -100,6 +187,11 @@ pub struct SearchPage {
     /// Whether every part of the search was there and had all changes. If not,
     /// the same search may find more soon, although nothing is ingested.
     pub complete: bool,
+    /// Why the semantic list was asked for but did not run, or `no_keywords`
+    /// when only words were asked for and the query has none.
+    pub degraded_reason: Option<&'static str>,
+    /// `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+    pub threshold: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +244,10 @@ pub enum QueryError {
     /// The source is logged, so it must not carry query or session text.
     #[error("backend unavailable")]
     Unavailable(#[source] anyhow::Error),
+    /// Only meaning was asked for, and the semantic branch cannot run; the
+    /// code says why (AD-H4).
+    #[error("semantic search unavailable ({0})")]
+    SemanticUnavailable(&'static str),
     /// The source is logged, so it must not carry query or session text.
     #[error("internal")]
     Internal(#[source] anyhow::Error),

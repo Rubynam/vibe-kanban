@@ -21,7 +21,7 @@ use crate::{
     services::query::QueryError,
     session_api::{
         self, Args, GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput,
-        SearchSessionsOutput,
+        SearchTicketsOutput,
     },
     state::AppState,
 };
@@ -46,8 +46,8 @@ async fn search(
     State(state): State<AppState>,
     Authed(ctx, _): Authed<SessionsRead>,
     ApiJson(args): ApiJson<Args>,
-) -> Result<(Option<Extension<Incomplete>>, Json<SearchSessionsOutput>), ApiError> {
-    let (found, complete) = session_api::search(state.query.as_ref(), &ctx, args).await?;
+) -> Result<(Option<Extension<Incomplete>>, Json<SearchTicketsOutput>), ApiError> {
+    let (found, complete) = session_api::search_tickets(state.query.as_ref(), &ctx, args).await?;
     Ok(((!complete).then_some(Extension(Incomplete)), Json(found)))
 }
 
@@ -130,6 +130,9 @@ impl From<QueryError> for ApiError {
             QueryError::ForbiddenScope => Self::ForbiddenScope(message),
             QueryError::NotFound => Self::NotFound(message),
             QueryError::Unavailable(source) => RecordStoreError::Unavailable(source).into(),
+            QueryError::SemanticUnavailable(reason) => {
+                Self::SemanticUnavailable { reason, message }
+            }
             QueryError::Internal(source) => RecordStoreError::Other(source).into(),
         }
     }
@@ -168,6 +171,7 @@ mod tests {
             (QueryError::ForbiddenScope, 403),
             (QueryError::NotFound, 404),
             (QueryError::Unavailable(source()), 503),
+            (QueryError::SemanticUnavailable("deadline"), 503),
             (QueryError::Internal(source()), 500),
         ];
         for (err, status) in cases {

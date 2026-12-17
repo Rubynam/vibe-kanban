@@ -94,19 +94,21 @@ impl SemanticSearch {
         }
     }
 
-    /// The most similar chunks. Answers within the deadline.
+    /// The most similar chunks, enough for `max_sessions` sessions. Answers
+    /// within the deadline.
     pub async fn find(
         &self,
         org_id: Uuid,
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
+        max_sessions: usize,
     ) -> Result<Similar, Fallback> {
         let found = match self.known_problem() {
             Some(code) => Err(code),
             None => {
                 let started = Instant::now();
-                let found = self.ask(org_id, projects, statuses, query);
+                let found = self.ask(org_id, projects, statuses, query, max_sessions);
                 let found = tokio::time::timeout(self.settings.deadline, found).await;
                 self.status.search_time.observe(started.elapsed());
                 found.unwrap_or(Err(DEADLINE))
@@ -136,6 +138,7 @@ impl SemanticSearch {
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
+        max_sessions: usize,
     ) -> Result<Similar, Fallback> {
         let mode = EmbedMode::Query {
             instruction: self.embedder.spec().query_instruction.into(),
@@ -157,7 +160,7 @@ impl SemanticSearch {
             projects,
             statuses,
             vector: vectors.into_iter().next().ok_or(EMBEDDER_UNSUPPORTED)?,
-            limit: self.settings.max_sessions as u64 * CHUNKS_PER_SESSION,
+            limit: max_sessions as u64 * CHUNKS_PER_SESSION,
             min_score: Some(self.settings.min_score as f32),
         };
         let found = self.index.search(org_id, query).await;

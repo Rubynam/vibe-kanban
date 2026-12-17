@@ -37,7 +37,7 @@ use session_store::{
             SearchPage, SearchRequest, SessionDetail, SessionQuery,
         },
         search::Search,
-        semantic::SemanticSettings,
+        semantic::{SemanticSearch, SemanticSettings},
     },
     state::AppState,
 };
@@ -56,9 +56,9 @@ const fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
 }
 
-/// Minute `m` of a fixed hour in the past.
+/// Minute `m` after a fixed time in the past.
 fn at(m: u128) -> String {
-    format!("2026-01-05T10:{m:02}:00Z")
+    format!("2026-01-05T{:02}:{:02}:00Z", 10 + m / 60, m % 60)
 }
 
 // ---------------------------------------------------------------- store
@@ -375,9 +375,11 @@ impl Server {
     }
 }
 
+/// The sessions of a body: `ticket_id` in a REST search, `session_id` elsewhere.
 fn ids(body: &Value) -> Vec<Uuid> {
     let items = body["items"].as_array().unwrap().iter();
-    let ids = items.map(|i| serde_json::from_value(i["session_id"].clone()).unwrap());
+    let id = |i: &Value| i.get("ticket_id").unwrap_or(&i["session_id"]).clone();
+    let ids = items.map(|i| serde_json::from_value(id(i)).unwrap());
     ids.collect()
 }
 
@@ -399,15 +401,16 @@ async fn ingested_sessions_are_read_back() {
         .add(2, None, "Refresh token cho OAuth callback", "Xong")
         .await;
 
+    // REST search runs no graph, so session 2 is not linked in.
     let found = server.search(json!({"query": "loi dang nhap"})).await.ok();
-    assert_eq!(ids(&found), [id(1), id(2)]);
-    assert_eq!(found["next_cursor"], Value::Null);
+    assert_eq!(ids(&found), [id(1)]);
+    assert_eq!(found["page"]["next_cursor"], Value::Null);
     let hit = &found["items"][0];
-    assert_eq!(hit["matched_keywords"], json!(["lỗi", "nhập"]));
-    assert_eq!(hit["project_id"], json!(web));
+    assert_eq!(hit["match"]["matched_keywords"], json!(["lỗi", "nhập"]));
+    assert_eq!(hit["title"], "session 1");
     assert_eq!(hit["status"], "todo");
-    let snippet = hit["snippet"].as_str().unwrap();
-    assert!(snippet.contains("Lỗi đăng nhập") && snippet.chars().count() <= 300);
+    let content = json!({"source": "prompt", "text": "Lỗi đăng nhập OAuth callback"});
+    assert_eq!(hit["content"], content);
 
     let listed = server.get("sessions").await.ok();
     assert_eq!(ids(&listed), [id(2), id(1)]);
@@ -457,13 +460,17 @@ async fn cursors_continue_the_same_call() {
     server.ingest(ORG_A, json!(turns)).await;
     let web = server.project(ORG_A, 1).await;
 
-    let first = server.search(json!({"query": "walrus", "limit": 2})).await;
+    for n in 6..=12 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let first = server.search(json!({"query": "walrus"})).await;
     let first = first.ok();
-    let cursor = &first["next_cursor"];
-    let args = json!({"query": "walrus", "limit": 20, "cursor": cursor});
+    let cursor = &first["page"]["next_cursor"];
+    let args = json!({"query": "walrus", "cursor": cursor});
     let rest = server.search(args).await.ok();
-    assert_eq!([ids(&first), ids(&rest)].concat(), [1, 2, 3, 4, 5].map(id));
-    assert_eq!(rest["next_cursor"], Value::Null);
+    let all: Vec<Uuid> = (1..=12).map(id).collect();
+    assert_eq!([ids(&first), ids(&rest)].concat(), all);
+    assert_eq!(rest["page"]["next_cursor"], Value::Null);
     let other = json!({"query": "penguin", "cursor": cursor});
     let reply = server.search(other).await;
     reply.assert_error(400, "invalid_argument", Some("cursor"));
@@ -471,7 +478,8 @@ async fn cursors_continue_the_same_call() {
     let first = server.get("sessions?limit=2").await.ok();
     let cursor = first["next_cursor"].as_str().unwrap();
     let rest = server.get(&format!("sessions?cursor={cursor}")).await.ok();
-    assert_eq!([ids(&first), ids(&rest)].concat(), [5, 4, 3, 2, 1].map(id));
+    let newest_first: Vec<Uuid> = (1..=12).rev().map(id).collect();
+    assert_eq!([ids(&first), ids(&rest)].concat(), newest_first);
     for query in [
         format!("cursor={cursor}&status=todo"),
         format!("cursor={cursor}&project_id={web}"),
@@ -502,8 +510,13 @@ async fn bad_arguments_name_their_field() {
         (json!({"query": " \n"}), "query"),
         (json!({"query": "ỗ".repeat(501)}), "query"),
         (json!({"query": 5}), "query"),
-        (json!({"query": "a", "limit": 0}), "limit"),
-        (json!({"query": "a", "limit": 21}), "limit"),
+        (json!({"query": "a", "limit": 10}), "limit"),
+        (json!({"query": "a", "threshold": 0.2}), "threshold"),
+        (json!({"query": "a", "mode": "fuzzy"}), "mode"),
+        (json!({"query": "a", "mode": 1}), "mode"),
+        (json!({"query": "a", "clarify_round": 3}), "clarify_round"),
+        (json!({"query": "a", "clarify_round": -1}), "clarify_round"),
+        (json!({"query": "a", "clarify_round": "1"}), "clarify_round"),
         (json!({"query": "a", "status": []}), "status"),
         (json!({"query": "a", "status": "idle"}), "status"),
         (json!({"query": "a", "project_id": "p"}), "project_id"),
@@ -519,7 +532,7 @@ async fn bad_arguments_name_their_field() {
         let reply = server.search(body).await;
         reply.assert_error(400, "invalid_argument", None);
     }
-    let longest = json!({"query": "ỗ".repeat(500), "limit": 20});
+    let longest = json!({"query": "ỗ".repeat(500), "clarify_round": 2, "mode": "keyword"});
     server.search(longest).await.ok();
 
     let one = path(1);
@@ -752,15 +765,19 @@ async fn rest_and_mcp_give_the_same_answers() {
             .add(n, project, "Lỗi đăng nhập OAuth callback", "Đã sửa")
             .await;
     }
+    // Search answers in two shapes, but finds the same sessions by words.
     for args in [
-        json!({"query": "lỗi đăng nhập", "limit": 3, "status": ["todo", "idle"]}),
+        json!({"query": "lỗi đăng nhập", "status": ["todo", "idle"]}),
         json!({"query": "oauth", "project_id": web}),
-        json!({"query": "oauth", "limit": 21}),
-        json!({"query": "oauth", "project_id": X}),
     ] {
-        let rest = server.search(args.clone()).await.body;
-        assert_eq!(rest, server.tool("search_sessions", &args).await);
+        let rest = server.search(args.clone()).await.ok();
+        let mcp = server.tool("search_sessions", &args).await;
+        assert_eq!(ids(&rest), ids(&mcp));
+        assert!(mcp["items"][0]["snippet"].is_string(), "{mcp}");
     }
+    let foreign = json!({"query": "oauth", "project_id": X});
+    let rest = server.search(foreign.clone()).await.body;
+    assert_eq!(rest, server.tool("search_sessions", &foreign).await);
     let one = path(1);
     for (path, tool, args) in [
         (
@@ -813,15 +830,22 @@ async fn rest_and_mcp_find_the_same_by_meaning() {
     let search = Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic));
     let server = Server::asking(records, Arc::new(search));
 
-    let mut args = json!({"query": "vì sao đăng nhập lặp lại", "limit": 1});
+    let query = "vì sao đăng nhập lặp lại";
+    let rest = server.search(json!({"query": query})).await.ok();
+    assert_eq!(ids(&rest), [id(2), id(1)]);
+    let item = &rest["items"][0];
+    assert_eq!(item["match"]["by"], json!(["paraphrase"]));
+    assert_eq!(item["match"]["matched_keywords"], json!([]));
+    assert!(item["match"]["similarity"].as_f64().unwrap() > 0.89);
+    assert_eq!(item["content"], json!({"source": "prompt", "text": text}));
+
+    let mut args = json!({"query": query, "limit": 1});
     for n in [2, 1] {
-        let rest = server.search(args.clone()).await.ok();
-        assert_eq!(ids(&rest), [id(n)]);
-        assert_eq!(rest["items"][0]["matched_keywords"], json!([]));
-        let snippet = rest["items"][0]["snippet"].as_str().unwrap();
+        let mcp = server.tool("search_sessions", &args).await;
+        assert_eq!(ids(&mcp), [id(n)]);
+        let snippet = mcp["items"][0]["snippet"].as_str().unwrap();
         assert!(snippet.starts_with(text), "{snippet}");
-        assert_eq!(rest, server.tool("search_sessions", &args).await);
-        args["cursor"] = rest["next_cursor"].clone();
+        args["cursor"] = mcp["next_cursor"].clone();
     }
     assert_eq!(args["cursor"], Value::Null);
 }
@@ -838,6 +862,8 @@ impl SessionQuery for Nothing {
             hits: Vec::new(),
             next: None,
             complete: self.complete,
+            degraded_reason: None,
+            threshold: 0.5,
         })
     }
     async fn related(&self, _: &QueryScope, _: RelatedRequest) -> Result<RelatedPage, QueryError> {
@@ -862,7 +888,9 @@ async fn only_a_complete_search_has_a_revision() {
         assert_eq!(reply.status, 200);
         assert_eq!(reply.headers.contains_key("x-store-revision"), complete);
         assert!(reply.headers.contains_key("x-store-instance"));
-        assert_eq!(reply.body, json!({"items": [], "next_cursor": null}));
+        let page = json!({"size": 10, "number": 1, "has_more": false, "next_cursor": null});
+        assert_eq!(reply.body["items"], json!([]));
+        assert_eq!(reply.body["page"], page);
     }
 }
 
@@ -906,14 +934,16 @@ async fn logs_hold_no_query_text_cursor_or_token() {
     tracing::subscriber::set_global_default(subscriber).unwrap();
 
     let server = Server::new().await;
-    for n in [1, 2] {
+    for n in 1..=11 {
         server.add(n, None, "walrus-text", "walrus-summary").await;
     }
-    let args = json!({"query": "walrus", "limit": 1});
-    let cursor = server.search(args).await.ok()["next_cursor"].clone();
+    let args = json!({"query": "walrus"});
+    let cursor = server.search(args).await.ok()["page"]["next_cursor"].clone();
     let cursor = cursor.as_str().unwrap();
     for (args, status) in [
         (json!({"query": "walrus", "cursor": cursor}), 200),
+        (json!({"query": "walrus", "mode": "keyword"}), 200),
+        (json!({"query": "walrus", "mode": "paraphrase"}), 503),
         (json!({"query": "walrus", "walrus": "walrus"}), 400),
         (json!(["walrus"]), 400),
     ] {
@@ -938,4 +968,348 @@ async fn logs_hold_no_query_text_cursor_or_token() {
     for forbidden in ["walrus", cursor, list_cursor, tokens[0], tokens[1]] {
         assert!(!logs.contains(forbidden), "{forbidden} in {logs}");
     }
+}
+
+// ------------------------------------------------------------- modes
+
+/// A server over `records` that also searches by meaning with `semantic`.
+fn meaning(records: Arc<dyn Records>, semantic: Option<SemanticSearch>) -> Server {
+    let search = Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(semantic);
+    Server::asking(records, Arc::new(search))
+}
+
+/// The chunks of session `n`, in order.
+async fn chunks(records: &Arc<dyn Records>, n: u128) -> Vec<Uuid> {
+    let session = records.session(ORG_A, id(n)).await.unwrap().unwrap();
+    let turns = session.turns.values();
+    turns
+        .flat_map(|t| t.chunks().iter().map(|c| c.id))
+        .collect()
+}
+
+/// Session `n` with one turn and the given name.
+async fn named(server: &Server, n: u128, name: Value, prompt: Value, summary: Value) {
+    let events = json!([
+        {
+            "kind": "session_upserted", "session_id": id(n), "project_id": null,
+            "name": name, "executor": "CLAUDE_CODE",
+            "created_at": at(n), "updated_at": at(n + 1),
+        },
+        {
+            "kind": "turn_upserted", "session_id": id(n), "turn_id": id(n + 1000),
+            "content_hash": "h", "prompt": prompt, "summary": summary,
+            "created_at": at(n), "updated_at": at(n),
+        },
+    ]);
+    server.ingest(ORG_A, events).await;
+}
+
+/// Every page of a REST search, in order.
+async fn pages(server: &Server, mut args: Value) -> Vec<Value> {
+    let mut pages = Vec::new();
+    loop {
+        let page = server.search(args.clone()).await.ok();
+        let next = page["page"]["next_cursor"].clone();
+        assert_eq!(page["page"]["has_more"], json!(!next.is_null()), "{page}");
+        pages.push(page);
+        if next.is_null() {
+            return pages;
+        }
+        args["cursor"] = next;
+    }
+}
+
+/// M1, M2, M3: each mode runs its lists, in its order, and never the graph.
+#[tokio::test]
+async fn each_mode_finds_by_its_lists() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    // 1 has the query word twice, 2 once; 3 only means the same; 4 shares two
+    // words with 1 and 2 but has no query word, so only the graph would link it.
+    plain.add(1, None, "walrus walrus pelican heron", "").await;
+    plain.add(2, None, "walrus pelican heron", "").await;
+    plain.add(3, None, "a large tusked sea mammal", "").await;
+    plain.add(4, None, "pelican heron", "").await;
+    let scored = [
+        (chunks(&records, 3).await[0], 0.8),
+        (chunks(&records, 2).await[0], 0.7),
+        // Below the threshold: never a result.
+        (chunks(&records, 4).await[0], 0.4),
+    ];
+    let (semantic, index) =
+        common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records, Some(semantic));
+
+    let keyword = server
+        .search(json!({"query": "walrus", "mode": "keyword"}))
+        .await
+        .ok();
+    assert_eq!(ids(&keyword), [id(1), id(2)]);
+    let item = &keyword["items"][0];
+    assert_eq!(
+        item["match"],
+        json!({"by": ["keyword"], "matched_keywords": ["walrus"], "similarity": null})
+    );
+    assert_eq!(item["content"]["source"], "prompt");
+    let meta = json!({"mode": "keyword", "effective_mode": "keyword", "degraded_reason": null, "paraphrase_threshold": 0.5});
+    assert_eq!(keyword["meta"], meta);
+    assert!(
+        index.asked.lock().unwrap().is_empty(),
+        "keyword mode asked the index"
+    );
+
+    let paraphrase = server
+        .search(json!({"query": "walrus", "mode": "paraphrase"}))
+        .await
+        .ok();
+    assert_eq!(ids(&paraphrase), [id(3), id(2)]);
+    let item = &paraphrase["items"][0];
+    assert_eq!(item["match"]["by"], json!(["paraphrase"]));
+    assert_eq!(item["match"]["matched_keywords"], json!([]));
+    assert_eq!(item["match"]["similarity"], 0.8);
+    assert_eq!(paraphrase["meta"]["effective_mode"], "paraphrase");
+    // AD-H5: enough chunks for 100 sessions, not for SEMANTIC_MAX_SESSIONS.
+    assert_eq!(index.asked.lock().unwrap().last().unwrap().0, 1000);
+
+    let hybrid = server.search(json!({"query": "walrus"})).await.ok();
+    // 2 is in both lists, so above 1 and 3, which are in one each.
+    assert_eq!(ids(&hybrid), [id(2), id(1), id(3)]);
+    assert_eq!(
+        hybrid["items"][0]["match"]["by"],
+        json!(["keyword", "paraphrase"])
+    );
+    assert_eq!(hybrid["meta"]["mode"], "hybrid");
+    assert_eq!(hybrid["meta"]["effective_mode"], "hybrid");
+    assert_eq!(index.asked.lock().unwrap().last().unwrap().0, 100);
+
+    // MCP keeps the graph: 4 shares two words with the best hits.
+    let mcp = server
+        .tool("search_sessions", &json!({"query": "walrus"}))
+        .await;
+    assert!(ids(&mcp).contains(&id(4)), "{mcp}");
+}
+
+/// M4: paraphrase mode pages past SEMANTIC_MAX_SESSIONS, up to the depth cap.
+#[tokio::test]
+async fn paraphrase_pages_go_past_the_hybrid_quota() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    let mut scored = Vec::new();
+    for n in 1..=105 {
+        plain.add(n, None, &format!("text {n}"), "").await;
+        let score = if n <= 35 { 0.9 - n as f32 / 100.0 } else { 0.5 };
+        scored.push((chunks(&records, n).await[0], score));
+    }
+    let (semantic, _) = common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records, Some(semantic));
+
+    let pages = pages(&server, json!({"query": "walrus", "mode": "paraphrase"})).await;
+    let numbers: Vec<_> = pages.iter().map(|p| p["page"]["number"].clone()).collect();
+    assert_eq!(numbers, (1..=10).map(|n| json!(n)).collect::<Vec<_>>());
+    let found: Vec<Uuid> = pages.iter().flat_map(ids).collect();
+    assert_eq!(found, (1..=100).map(id).collect::<Vec<_>>());
+    assert!(pages.iter().all(|p| p["page"]["size"] == 10));
+
+    let in_status = json!({"query": "walrus", "mode": "paraphrase", "status": ["done"]});
+    assert!(ids(&server.search(in_status).await.ok()).is_empty());
+}
+
+/// M5: pages of 10, at most 10 of them.
+#[tokio::test]
+async fn pages_hold_ten_up_to_the_depth_cap() {
+    let server = Server::new().await;
+    for n in 1..=25 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let pages = pages(&server, json!({"query": "walrus", "mode": "keyword"})).await;
+    let sizes: Vec<usize> = pages.iter().map(|p| ids(p).len()).collect();
+    assert_eq!(sizes, [10, 10, 5]);
+    assert_eq!(pages[2]["page"]["number"], 3);
+
+    for n in 26..=105 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let pages = self::pages(&server, json!({"query": "walrus"})).await;
+    assert_eq!(pages.len(), 10);
+    assert_eq!(pages[9]["page"]["number"], 10);
+    let found: Vec<Uuid> = pages.iter().flat_map(ids).collect();
+    assert_eq!(found.len(), 100);
+}
+
+/// M6: a cursor is bound to the query, mode, status and project, and REST and
+/// MCP cursors do not mix.
+#[tokio::test]
+async fn a_cursor_fits_only_its_own_search() {
+    let server = Server::new().await;
+    let web = server.project(ORG_A, 1).await;
+    for n in 1..=11 {
+        server.add(n, None, "walrus", "").await;
+    }
+    let first = server.search(json!({"query": "walrus"})).await.ok();
+    let cursor = first["page"]["next_cursor"].clone();
+    for other in [
+        json!({"query": "walrus", "mode": "keyword"}),
+        json!({"query": "walrus", "status": ["todo"]}),
+        json!({"query": "walrus", "project_id": web}),
+        json!({"query": "walruses"}),
+    ] {
+        let mut args = other;
+        args["cursor"] = cursor.clone();
+        let reply = server.search(args).await;
+        reply.assert_error(400, "invalid_argument", Some("cursor"));
+    }
+    // Hybrid is the default, so naming it changes nothing.
+    let same = json!({"query": "walrus", "mode": "hybrid", "cursor": cursor});
+    assert_eq!(ids(&server.search(same).await.ok()), [id(11)]);
+
+    let mcp_args = json!({"query": "walrus", "limit": 5});
+    let mcp = server.tool("search_sessions", &mcp_args).await;
+    let into_rest = json!({"query": "walrus", "cursor": mcp["next_cursor"]});
+    let reply = server.search(into_rest).await;
+    reply.assert_error(400, "invalid_argument", Some("cursor"));
+    let into_mcp = json!({"query": "walrus", "cursor": cursor});
+    let refused = server.tool("search_sessions", &into_mcp).await;
+    assert_eq!(refused["error"]["field"], "cursor", "{refused}");
+}
+
+/// M8, M9: paraphrase never falls back to words; hybrid does, and says so.
+#[tokio::test]
+async fn without_meaning_paraphrase_fails_and_hybrid_degrades() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain.add(1, None, "walrus", "").await;
+    let down = common::fakes::index_down(SemanticSettings::default()).await;
+    for (semantic, reason) in [(None, "off"), (Some(down), "vector_index_unavailable")] {
+        let server = meaning(records.clone(), semantic);
+        let reply = server
+            .search(json!({"query": "walrus", "mode": "paraphrase"}))
+            .await;
+        assert_eq!(reply.status, 503, "{reply:?}");
+        assert_eq!(reply.body["error"]["code"], "semantic_unavailable");
+        assert_eq!(reply.body["error"]["reason"], reason);
+        assert!(!reply.body.to_string().contains("walrus"));
+
+        let hybrid = server.search(json!({"query": "walrus"})).await;
+        assert_eq!(
+            hybrid.headers.contains_key("x-store-revision"),
+            reason == "off"
+        );
+        let hybrid = hybrid.ok();
+        assert_eq!(ids(&hybrid), [id(1)]);
+        let meta = json!({"mode": "hybrid", "effective_mode": "keyword", "degraded_reason": reason, "paraphrase_threshold": 0.5});
+        assert_eq!(hybrid["meta"], meta);
+    }
+
+    // A query without words in keyword mode says why nothing was found.
+    let server = meaning(records, None);
+    let empty = server
+        .search(json!({"query": "và của", "mode": "keyword"}))
+        .await
+        .ok();
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["meta"]["degraded_reason"], "no_keywords");
+}
+
+/// M10, M11, M12: the ticket item.
+#[tokio::test]
+async fn a_ticket_shows_its_title_text_and_dates() {
+    let records = common::records().await;
+    let server = Server::reading(records.clone(), records.clone());
+    let long = format!("{} walrus", "filler ".repeat(400));
+    named(
+        &server,
+        1,
+        Value::Null,
+        json!("walrus in the prompt"),
+        json!("done"),
+    )
+    .await;
+    named(
+        &server,
+        2,
+        json!("  "),
+        json!("asked"),
+        json!("walrus in the answer"),
+    )
+    .await;
+    named(&server, 3, json!("Long one"), json!("asked"), json!(long)).await;
+    // No prompt: a meaning hit can only show the answer.
+    named(
+        &server,
+        4,
+        json!("Answer only"),
+        json!(" "),
+        json!("about sea mammals"),
+    )
+    .await;
+
+    let found = server
+        .search(json!({"query": "walrus", "mode": "keyword"}))
+        .await
+        .ok();
+    let by_id = |n: u128| {
+        let items = found["items"].as_array().unwrap();
+        items
+            .iter()
+            .find(|i| i["ticket_id"] == json!(id(n)))
+            .unwrap()
+            .clone()
+    };
+    let one = by_id(1);
+    assert_eq!(one["title"], "_");
+    assert_eq!(
+        one["content"],
+        json!({"source": "prompt", "text": "walrus in the prompt"})
+    );
+    assert_eq!(one["created_at"], at(1));
+    assert_eq!(one["updated_at"], at(2));
+    let two = by_id(2);
+    assert_eq!(two["title"], "_");
+    assert_eq!(
+        two["content"],
+        json!({"source": "answer", "text": "walrus in the answer"})
+    );
+    let three = by_id(3);
+    assert_eq!(three["title"], "Long one");
+    assert_eq!(three["content"]["source"], "answer");
+    let text = three["content"]["text"].as_str().unwrap();
+    assert!(
+        text.ends_with("walrus") && text.chars().count() <= 2000,
+        "{text}"
+    );
+    assert!(long.ends_with(text));
+
+    let meant = [(chunks(&records, 4).await[0], 0.8)];
+    let (semantic, _) = common::fakes::suggest_scored(meant, SemanticSettings::default()).await;
+    let server = meaning(records, Some(semantic));
+    let found = server
+        .search(json!({"query": "walrus", "mode": "paraphrase"}))
+        .await
+        .ok();
+    let four = &found["items"][0];
+    assert_eq!(four["title"], "Answer only");
+    assert_eq!(
+        four["content"],
+        json!({"source": "answer", "text": "about sea mammals"})
+    );
+}
+
+/// Sessions as similar as each other are cut by id, whatever order the index
+/// gives them in.
+#[tokio::test]
+async fn equal_similarities_are_cut_by_id() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    let mut scored = Vec::new();
+    for n in 1..=12 {
+        plain.add(n, None, &format!("text {n}"), "").await;
+    }
+    for n in (1..=12).rev() {
+        scored.push((chunks(&records, n).await[0], 0.8));
+    }
+    let (semantic, _) = common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records, Some(semantic));
+    // Hybrid keeps SEMANTIC_MAX_SESSIONS (10) of the 12.
+    let found = server.search(json!({"query": "walrus"})).await.ok();
+    assert_eq!(ids(&found), (1..=10).map(id).collect::<Vec<_>>());
 }

@@ -11,18 +11,24 @@ use chrono::Utc;
 pub use self::{
     args::{Args, bad_name},
     body::{
-        GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput, SearchSessionsOutput,
-        SessionDetailDto, SessionHitDto, SessionListItemDto, TransitionDto, TurnDto,
+        ClarificationDto, GetSessionOutput, ListSessionsOutput, MatchedBy, RelatedSessionsOutput,
+        SearchMetaDto, SearchSessionsOutput, SearchTicketsOutput, SessionDetailDto, SessionHitDto,
+        SessionListItemDto, TicketContentDto, TicketDto, TicketMatchDto, TicketPageDto,
+        TransitionDto, TurnDto,
     },
 };
 use self::{
-    args::{GetSessionArgs, ListSessionsArgs, RelatedSessionsArgs, SearchSessionsArgs},
+    args::{
+        GetSessionArgs, ListSessionsArgs, RelatedSessionsArgs, SearchSessionsArgs,
+        SearchTicketsArgs,
+    },
     cursor::CursorKey,
 };
 use crate::{
     auth::AuthContext,
     services::query::{
-        GetRequest, ListRequest, Page, QueryError, RelatedRequest, SearchRequest, SessionQuery,
+        GetRequest, ListRequest, Lists, Page, Position, QueryError, RelatedRequest,
+        SEARCH_DEPTH_CAP, SearchMode, SearchRequest, SessionQuery,
     },
 };
 
@@ -31,6 +37,11 @@ pub const SEARCH: &str = "search_sessions";
 pub const RELATED: &str = "related_sessions";
 pub const GET: &str = "get_session";
 pub const LIST: &str = "list_sessions";
+/// The REST ticket search. Its cursors are not valid in MCP, nor the other way.
+pub const SEARCH_TICKETS: &str = "sessions_search";
+
+/// REST search pages (AD-H3).
+pub const TICKET_PAGE_SIZE: u8 = 10;
 
 const DEFAULT_LIMIT: u8 = 10;
 const DEFAULT_TURNS_LIMIT: u8 = 5;
@@ -59,6 +70,8 @@ pub async fn search(
         query: input.query,
         status: input.status,
         page: Page { limit, cursor },
+        lists: Lists::ALL,
+        semantic_depth: None,
     };
     let page = query
         .search(&auth.narrow(input.project_id)?, request)
@@ -71,6 +84,67 @@ pub async fn search(
             .map(|hit| body::search_hit(hit, now))
             .collect(),
         next_cursor: page.next.map(|pos| cursor::encode(&key, &pos)),
+    };
+    Ok((output, page.complete))
+}
+
+/// The REST search: tickets in fixed pages of 10, by `mode`. Also returns
+/// [`SearchPage::complete`](crate::services::query::SearchPage).
+pub async fn search_tickets(
+    query: &dyn SessionQuery,
+    auth: &AuthContext,
+    args: Args,
+) -> Result<(SearchTicketsOutput, bool), QueryError> {
+    let input = SearchTicketsArgs::parse(args)?;
+    args::validate_query(&input.query)?;
+    let key = CursorKey::new(
+        SEARCH_TICKETS,
+        "cursor",
+        &(&input.query, input.mode, &input.status, input.project_id),
+    );
+    let cursor = input
+        .cursor
+        .map(|raw| cursor::decode_offset(&key, &raw))
+        .transpose()?;
+    let offset = match cursor {
+        Some(Position::Offset(n)) => n,
+        _ => 0,
+    };
+
+    let request = SearchRequest {
+        query: input.query,
+        status: input.status,
+        page: Page {
+            limit: TICKET_PAGE_SIZE,
+            cursor,
+        },
+        lists: Lists::of(input.mode),
+        semantic_depth: (input.mode == SearchMode::Paraphrase)
+            .then_some(usize::from(SEARCH_DEPTH_CAP)),
+    };
+    let page = query
+        .search(&auth.narrow(input.project_id)?, request)
+        .await?;
+    let effective_mode = match (input.mode, page.degraded_reason) {
+        (SearchMode::Hybrid, Some(_)) => SearchMode::Keyword,
+        (mode, _) => mode,
+    };
+    let next_cursor = page.next.map(|pos| cursor::encode(&key, &pos));
+    let output = SearchTicketsOutput {
+        items: page.hits.into_iter().filter_map(body::ticket).collect(),
+        page: TicketPageDto {
+            size: TICKET_PAGE_SIZE,
+            number: (offset / u16::from(TICKET_PAGE_SIZE) + 1) as u8,
+            has_more: next_cursor.is_some(),
+            next_cursor,
+        },
+        meta: SearchMetaDto {
+            mode: input.mode,
+            effective_mode,
+            degraded_reason: page.degraded_reason.map(str::to_owned),
+            paraphrase_threshold: page.threshold,
+        },
+        clarification: None,
     };
     Ok((output, page.complete))
 }
@@ -167,6 +241,7 @@ pub fn error_code(err: &QueryError) -> &'static str {
         QueryError::ForbiddenScope => "forbidden_scope",
         QueryError::NotFound => "not_found",
         QueryError::Unavailable(_) => "unavailable",
+        QueryError::SemanticUnavailable(_) => "semantic_unavailable",
         QueryError::Internal(_) => "internal",
     }
 }
@@ -180,6 +255,7 @@ pub fn error_message(err: &QueryError) -> String {
         QueryError::Unavailable(_) => {
             "session search is temporarily unavailable, retry later".to_owned()
         }
+        QueryError::SemanticUnavailable(_) => "search by meaning is not available now".to_owned(),
         QueryError::Internal(_) => "internal server error".to_owned(),
     }
 }

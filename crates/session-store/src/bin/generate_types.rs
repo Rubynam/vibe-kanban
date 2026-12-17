@@ -7,9 +7,12 @@ use std::{env, fs, path::Path};
 
 use session_store::{
     domain::{DurationBucket, SessionStatus},
+    services::query::{ContentSource, SearchMode},
     session_api::{
-        GetSessionOutput, ListSessionsOutput, RelatedSessionsOutput, SearchSessionsOutput,
-        SessionDetailDto, SessionHitDto, SessionListItemDto, TransitionDto, TurnDto,
+        ClarificationDto, GetSessionOutput, ListSessionsOutput, MatchedBy, RelatedSessionsOutput,
+        SearchMetaDto, SearchSessionsOutput, SearchTicketsOutput, SessionDetailDto, SessionHitDto,
+        SessionListItemDto, TicketContentDto, TicketDto, TicketMatchDto, TicketPageDto,
+        TransitionDto, TurnDto,
     },
 };
 use ts_rs::TS;
@@ -57,6 +60,16 @@ fn generate() -> String {
         DurationBucket::decl(),
         SessionHitDto::decl(),
         SearchSessionsOutput::decl(),
+        SearchMode::decl(),
+        ContentSource::decl(),
+        MatchedBy::decl(),
+        TicketContentDto::decl(),
+        TicketMatchDto::decl(),
+        TicketDto::decl(),
+        TicketPageDto::decl(),
+        SearchMetaDto::decl(),
+        ClarificationDto::decl(),
+        SearchTicketsOutput::decl(),
         RelatedSessionsOutput::decl(),
         SessionDetailDto::decl(),
         TransitionDto::decl(),

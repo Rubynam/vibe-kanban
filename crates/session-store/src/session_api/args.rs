@@ -4,15 +4,22 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::{domain::SessionStatus, services::query::QueryError};
+use crate::{
+    domain::SessionStatus,
+    services::query::{QueryError, SearchMode},
+};
 
 const A_UUID: &str = "must be a UUID string";
 const A_STRING: &str = "must be a string";
 const A_LIMIT: &str = "must be an integer between 1 and 20";
+const A_MODE: &str = "must be one of hybrid, keyword, paraphrase";
+const A_ROUND: &str = "must be an integer between 0 and 2";
 const STATUSES: &str =
     "must be an array of 1 to 6 distinct values from todo, pending, running, idle, failed, done";
 
 const LIMIT_MAX: u8 = 20;
+/// At most two clarifying questions per need (AD-H9).
+pub const CLARIFY_ROUND_MAX: u8 = 2;
 const QUERY_MAX: usize = 500;
 
 /// Longest caller-chosen argument name repeated in an error.
@@ -95,6 +102,51 @@ impl SearchSessionsArgs {
             project_id: args.optional("project_id", A_UUID)?,
             limit: args.optional("limit", A_LIMIT)?,
             cursor: args.optional("cursor", A_STRING)?,
+        })
+    }
+}
+
+/// The REST search body. Page size is fixed, so there is no `limit`.
+pub struct SearchTicketsArgs {
+    pub query: String,
+    pub mode: SearchMode,
+    pub status: Option<Vec<SessionStatus>>,
+    pub project_id: Option<Uuid>,
+    pub cursor: Option<String>,
+    /// Clarifying questions already asked for this need, 0..=2.
+    #[allow(
+        dead_code,
+        reason = "checked now, read by the clarification of checkpoint 1b"
+    )]
+    pub clarify_round: u8,
+}
+
+impl SearchTicketsArgs {
+    pub fn parse(args: Args) -> Result<Self, QueryError> {
+        let known = [
+            "query",
+            "mode",
+            "status",
+            "project_id",
+            "cursor",
+            "clarify_round",
+        ];
+        let mut args = ArgReader::new(args, &known)?;
+        Ok(Self {
+            query: args.required("query", A_STRING)?,
+            mode: args.optional("mode", A_MODE)?.unwrap_or_default(),
+            status: args.status()?,
+            project_id: args.optional("project_id", A_UUID)?,
+            cursor: args.optional("cursor", A_STRING)?,
+            clarify_round: args
+                .optional::<u8>("clarify_round", A_ROUND)?
+                .map(|round| {
+                    (round <= CLARIFY_ROUND_MAX)
+                        .then_some(round)
+                        .ok_or_else(|| QueryError::invalid("clarify_round", A_ROUND))
+                })
+                .transpose()?
+                .unwrap_or(0),
         })
     }
 }

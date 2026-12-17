@@ -31,7 +31,7 @@ use session_store::{
     },
     services::{
         ingest::{Ingest, Ingested},
-        query::{ListRequest, Page, QueryScope, SearchRequest, SessionQuery},
+        query::{ListRequest, Lists, Page, QueryScope, SearchRequest, SessionQuery},
         search::Search,
     },
 };
@@ -278,6 +278,8 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
                                 limit: 20,
                                 cursor: None,
                             },
+                            lists: Lists::ALL,
+                            semantic_depth: None,
                         };
                         let start = Instant::now();
                         search.search(&scope, req).await.unwrap();

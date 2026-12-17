@@ -25,10 +25,12 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, VectorIndexError>;
 
-/// Answers every query with `hits`, whatever the query allows.
+/// Answers every query with `hits`, whatever the query allows, or fails.
 #[derive(Default)]
 pub struct Suggests {
     hits: Vec<VectorHit>,
+    /// Every search fails as if Qdrant were down.
+    down: bool,
     /// The limit and the minimum score of each query.
     pub asked: Mutex<Vec<(u64, Option<f32>)>>,
 }
@@ -40,15 +42,41 @@ pub async fn suggest(
     settings: SemanticSettings,
 ) -> (SemanticSearch, Arc<Suggests>) {
     let chunks = chunks.into_iter().enumerate();
-    let index = Arc::new(Suggests {
-        hits: chunks
-            .map(|(i, chunk_id)| VectorHit {
-                chunk_id,
-                score: 0.9 - i as f32 / 1000.0,
-            })
-            .collect(),
-        asked: Mutex::default(),
-    });
+    let hits = chunks.map(|(i, chunk_id)| (chunk_id, 0.9 - i as f32 / 1000.0));
+    suggest_scored(hits, settings).await
+}
+
+/// Names `chunks` with their scores, in the order given.
+pub async fn suggest_scored(
+    chunks: impl IntoIterator<Item = (Uuid, f32)>,
+    settings: SemanticSettings,
+) -> (SemanticSearch, Arc<Suggests>) {
+    let hits = chunks.into_iter();
+    let hits = hits.map(|(chunk_id, score)| VectorHit { chunk_id, score });
+    with_index(
+        Suggests {
+            hits: hits.collect(),
+            ..Suggests::default()
+        },
+        settings,
+    )
+    .await
+}
+
+/// Answers every search with `vector_index_unavailable`.
+pub async fn index_down(settings: SemanticSettings) -> SemanticSearch {
+    let down = Suggests {
+        down: true,
+        ..Suggests::default()
+    };
+    with_index(down, settings).await.0
+}
+
+async fn with_index(
+    index: Suggests,
+    settings: SemanticSettings,
+) -> (SemanticSearch, Arc<Suggests>) {
+    let index = Arc::new(index);
     let shutdown = CancellationToken::new();
     let health = IndexHealth::watch(index.clone(), None, Duration::from_secs(60), shutdown).await;
     let status = Arc::new(IndexStatus::new(Arc::new(NoChanges), health));
@@ -100,6 +128,9 @@ impl VectorIndex for Suggests {
     async fn search(&self, _: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>> {
         let asked = (query.limit, query.min_score);
         self.asked.lock().unwrap().push(asked);
+        if self.down {
+            return Err(VectorIndexError::Unavailable("down".into()));
+        }
         Ok(self.hits.clone())
     }
 

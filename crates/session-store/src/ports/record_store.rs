@@ -151,10 +151,15 @@ impl TurnRecord {
         Some(text)
     }
 
+    /// Where the summary starts in the joined chunks, if there is one.
+    pub fn summary_start(&self) -> usize {
+        self.prompt_len.map_or(0, |len| len + SEPARATOR_LEN)
+    }
+
     /// `None` if it was absent or blank.
     pub fn summary(&self) -> Option<String> {
         let text = self.text();
-        let start = self.prompt_len.map_or(0, |len| len + SEPARATOR_LEN);
+        let start = self.summary_start();
         text.get(start..).filter(|s| !s.is_empty()).map(Into::into)
     }
 

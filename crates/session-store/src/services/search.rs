@@ -31,9 +31,9 @@ use crate::{
     services::{
         metrics::LatencyHistogram,
         query::{
-            GetRequest, ListPage, ListRequest, Position, QueryError, QueryScope, RelatedPage,
-            RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage, SearchRequest, SessionDetail,
-            SessionQuery, SessionSummary, TurnView,
+            ContentSource, GetRequest, HitContent, ListPage, ListRequest, Position, QueryError,
+            QueryScope, RelatedPage, RelatedRequest, SEARCH_DEPTH_CAP, SearchHit, SearchPage,
+            SearchRequest, SessionDetail, SessionQuery, SessionSummary, TurnView,
         },
         semantic::{self, Fallback, SemanticSearch},
     },
@@ -53,6 +53,12 @@ const GRAPH_MAX_HITS: usize = 20;
 /// How fast repeating a word stops adding to the score (BM25's k1).
 const SATURATION: f64 = 1.2;
 const MAX_TRANSITIONS: usize = 10;
+/// Longest prompt or answer a hit carries whole, in chars (AD-H6). A longer
+/// one is cut to the chunk, which must fit too.
+const CONTENT_MAX_CHARS: usize = 2000;
+const _: () = assert!(crate::domain::CHUNK_CHAR_BUDGET <= CONTENT_MAX_CHARS);
+/// `degraded_reason` of a search by words only, for a query without any.
+pub const NO_KEYWORDS: &str = "no_keywords";
 
 pub struct Search {
     store: Arc<dyn RecordStore>,
@@ -90,6 +96,13 @@ impl Search {
     pub fn with_semantic(mut self, semantic: Option<SemanticSearch>) -> Self {
         self.semantic = semantic;
         self
+    }
+
+    /// `SESSION_STORE_SEMANTIC_MIN_SCORE`, or its default with search by
+    /// meaning off.
+    fn threshold(&self) -> f64 {
+        let settings = self.semantic.as_ref().map(|s| s.settings);
+        settings.unwrap_or_default().min_score
     }
 
     fn filter(&self, projects: &ProjectScope) -> SessionFilter {
@@ -176,14 +189,15 @@ impl Search {
         Ok(ranking)
     }
 
-    /// The sessions with one of `keys`, and those that share words with the best
-    /// of them. Puts the latter's sessions in `views`.
+    /// The sessions with one of `keys`, and, if `graph`, those that share words
+    /// with the best of them. Puts the latter's sessions in `views`.
     async fn by_words(
         &self,
         org_id: Uuid,
         filter: &SessionFilter,
         keys: &[String],
         status: Option<&[SessionStatus]>,
+        graph: bool,
         views: &mut Views,
     ) -> Result<(Ranking, Ranking)> {
         if keys.is_empty() {
@@ -194,6 +208,10 @@ impl Search {
             .lookup_keywords(org_id, keys, filter, None)
             .await?;
         let mut lexical = Ranking::new(found);
+        if !graph {
+            lexical.keep_status(status);
+            return Ok((lexical, Ranking::default()));
+        }
         let best = &lexical.sessions[..lexical.sessions.len().min(SEED_CHUNKS)];
         let ids = best.iter().map(|s| s.session_id);
         self.load(org_id, filter, ids, views).await?;
@@ -232,13 +250,20 @@ impl Search {
             });
         };
         let status = req.status.as_deref();
-        let found = semantic.find(org_id, &filter.projects, status, &req.query);
+        let depth = req.semantic_depth.unwrap_or(semantic.settings.max_sessions);
+        let found = semantic.find(org_id, &filter.projects, status, &req.query, depth);
         let found = match found.await {
             Ok(found) => found,
             Err(code) => return Ok(Meaning::fallback(code)),
         };
         let complete = found.current;
-        let found = found.chunks;
+        let min_score = semantic.settings.min_score as f32;
+        // The index applies the threshold too, but results must not depend on it.
+        let found: Vec<_> = found
+            .chunks
+            .into_iter()
+            .filter(|hit| hit.score >= min_score)
+            .collect();
         if found.is_empty() {
             return Ok(Meaning {
                 complete,
@@ -251,7 +276,7 @@ impl Search {
             places.await?.into_iter().map(|p| (p.chunk_id, p)).collect();
         let mut seen = HashSet::new();
         // The chunks come best first, so the first of a session is its best.
-        let sessions = found
+        let mut sessions: Vec<Ranked> = found
             .iter()
             .filter_map(|hit| Some((places.get(&hit.chunk_id)?, hit.score)))
             .filter(|(place, _)| seen.insert(place.session_id))
@@ -261,8 +286,11 @@ impl Search {
                 score: score.into(),
                 keys: 0,
             })
-            .take(semantic.settings.max_sessions)
             .collect();
+        // Equal similarities by id, whatever order the index gave them in, also
+        // at the cut.
+        sessions.sort_by(|a, b| by_score((a.score, a.session_id), (b.score, b.session_id)));
+        sessions.truncate(depth);
         Ok(Meaning {
             sessions,
             candidates: found.len(),
@@ -286,13 +314,40 @@ impl Search {
         };
         let filter = self.filter(&scope.projects);
         let status = req.status.as_deref();
+        let lists = req.lists;
         let mut views = Views::new();
-        let ((lexical, graph), meaning) = tokio::try_join!(
-            self.by_words(scope.org_id, &filter, keys, status, &mut views),
-            self.by_meaning(scope.org_id, &filter, req),
-        )?;
+        let words = async {
+            if !lists.lexical {
+                return Ok(Default::default());
+            }
+            let views = &mut views;
+            self.by_words(scope.org_id, &filter, keys, status, lists.graph, views)
+                .await
+        };
+        let meaning = async {
+            if !lists.semantic {
+                // Not asked for, so nothing is missing.
+                return Ok(Meaning {
+                    complete: true,
+                    ..Meaning::default()
+                });
+            }
+            self.by_meaning(scope.org_id, &filter, req).await
+        };
+        let ((lexical, graph), meaning) = tokio::try_join!(words, meaning)?;
+        if !lists.lexical
+            && let Some(code) = meaning.fallback
+        {
+            // Words would answer something else than was asked for (AD-H4).
+            return Err(QueryError::SemanticUnavailable(code));
+        }
 
-        let weight = self.semantic.as_ref().map_or(0.0, |s| s.settings.weight);
+        let weight = match &self.semantic {
+            // Alone, the list keeps its order whatever its weight.
+            Some(_) if !lists.lexical => LEXICAL_WEIGHT,
+            Some(semantic) => semantic.settings.weight,
+            None => 0.0,
+        };
         let mut fused = fuse(
             self.rrf_k,
             &[
@@ -312,6 +367,12 @@ impl Search {
                 hits: hits(page, &[&lexical, &graph], &meaning.sessions, &views),
                 next: (end < fused.len()).then_some(Position::Offset(end as u16)),
                 complete: meaning.complete,
+                degraded_reason: if lists.semantic {
+                    meaning.fallback
+                } else {
+                    keys.is_empty().then_some(NO_KEYWORDS)
+                },
+                threshold: self.threshold(),
             },
             lexical: lexical.sessions.len(),
             graph: graph.sessions.len(),
@@ -387,6 +448,7 @@ fn log(
                 input.query_keys = keys,
                 input.limit = req.page.limit,
                 input.offset = offset,
+                input.lists = req.lists.name(),
                 output.lexical = found.lexical,
                 output.graph = found.graph,
                 output.semantic = found.meaning.sessions.len(),
@@ -407,6 +469,7 @@ fn log(
                 QueryError::ForbiddenScope => "forbidden_scope",
                 QueryError::NotFound => "not_found",
                 QueryError::Unavailable(_) => "unavailable",
+                QueryError::SemanticUnavailable(_) => "semantic_unavailable",
                 QueryError::Internal(_) => "internal",
             };
             tracing::warn!(
@@ -418,6 +481,7 @@ fn log(
                 input.query_keys = keys,
                 input.limit = req.page.limit,
                 input.offset = offset,
+                input.lists = req.lists.name(),
                 code,
                 took_ms,
                 "search gave no answer"
@@ -706,7 +770,11 @@ fn hits(
             (ranking.keys_of(&best), best)
         })
         .collect();
-    let similar: HashMap<Uuid, ChunkRef> = similar.iter().map(|s| (s.session_id, s.best)).collect();
+    let similar: HashMap<Uuid, (ChunkRef, f64)> = similar
+        .iter()
+        .map(|s| (s.session_id, (s.best, s.score)))
+        .collect();
+    let similarity = |id: &Uuid| similar.get(id).map(|(_, score)| *score);
 
     let by_words = |id: Uuid, score: f64, session: &SessionView| {
         let (keys, best) = found
@@ -718,21 +786,30 @@ fn hits(
             return None;
         }
         let keys = keys.iter().map(|(key, _)| *key).collect();
+        let match_offsets = key_ranges(&best_chunk_text, &keys);
+        let first = match_offsets.iter().map(|r| r.start).min();
         Some(SearchHit {
             session: summary(session),
             score: score as f32,
             matched_keywords,
-            match_offsets: key_ranges(&best_chunk_text, &keys),
+            match_offsets,
             best_chunk_text,
+            by_keyword: true,
+            similarity: similarity(&id),
+            content: content(session, best, first),
         })
     };
     let by_meaning = |id: Uuid, score: f64, session: &SessionView| {
+        let (best, similarity) = *similar.get(&id)?;
         Some(SearchHit {
             session: summary(session),
             score: score as f32,
             matched_keywords: Vec::new(),
             match_offsets: Vec::new(),
-            best_chunk_text: text(session, *similar.get(&id)?)?.to_owned(),
+            best_chunk_text: text(session, best)?.to_owned(),
+            by_keyword: false,
+            similarity: Some(similarity),
+            content: content(session, best, None),
         })
     };
     let hit = |&(id, score): &(Uuid, f64)| {
@@ -759,6 +836,49 @@ fn written_forms(session: &SessionView, keys: &[(&str, ChunkRef)]) -> Vec<String
         .collect()
 }
 
+/// The prompt or the answer of a chunk's turn (AD-H6): the one holding byte
+/// `at` of the chunk if given, else the one with more of the chunk. The whole
+/// part if it is short enough, else the chunk's slice of it; the other part if
+/// that is blank.
+fn content(session: &SessionView, (turn, part): ChunkRef, at: Option<usize>) -> Option<HitContent> {
+    let turn = session.turns.get(&turn)?;
+    let chunks = turn.chunks();
+    let chunk = chunks.get(part as usize)?;
+    // Byte ranges in the joined chunks: of this chunk, the prompt, the answer.
+    let start: usize = chunks[..part as usize].iter().map(|c| c.text.len()).sum();
+    let end = start + chunk.text.len();
+    let total: usize = chunks.iter().map(|c| c.text.len()).sum();
+    let prompt = (0, turn.prompt_len().unwrap_or(0));
+    let answer = (turn.summary_start().min(total), total);
+    let overlap = |(from, to): (usize, usize)| to.min(end).saturating_sub(from.max(start));
+    let in_prompt = match at {
+        Some(at) => start + at < prompt.1,
+        None => overlap(prompt) >= overlap(answer),
+    };
+    let pick = |source: ContentSource| {
+        let (whole, (from, to)) = match source {
+            ContentSource::Prompt => (turn.prompt()?, prompt),
+            ContentSource::Answer => (turn.summary()?, answer),
+        };
+        let text = if whole.chars().count() <= CONTENT_MAX_CHARS {
+            whole
+        } else if overlap((from, to)) > 0 {
+            // `None` only if a stored turn disagrees with its prompt length.
+            let slice = from.max(start) - start..to.min(end) - start;
+            chunk.text.get(slice)?.to_owned()
+        } else {
+            return None;
+        };
+        (!text.trim().is_empty()).then_some(HitContent { source, text })
+    };
+    let (first, second) = if in_prompt {
+        (ContentSource::Prompt, ContentSource::Answer)
+    } else {
+        (ContentSource::Answer, ContentSource::Prompt)
+    };
+    pick(first).or_else(|| pick(second))
+}
+
 fn newest_first(session: &SessionView) -> Vec<&TurnRecord> {
     let mut turns: Vec<&TurnRecord> = session.turns.values().map(AsRef::as_ref).collect();
     turns.sort_unstable_by_key(|t| (Reverse(t.created_at), t.id));
@@ -777,6 +897,8 @@ fn summary(session: &SessionView) -> SessionSummary {
         active_subagent: payload.active_subagent.clone(),
         status_since: payload.status_since,
         last_summary: newest_first(session).iter().find_map(|t| t.summary()),
+        created_at: record.created_at,
+        updated_at: record.updated_at,
     }
 }
 

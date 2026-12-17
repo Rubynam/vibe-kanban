@@ -28,7 +28,9 @@
         "organizations": "Organization Settings",
         "organizationsDesc": "Manage organization members and permissions",
         "remote-projects": "Projects",
-        "remote-projectsDesc": "Manage projects"
+        "remote-projectsDesc": "Manage projects",
+        "session-store": "Session-store",
+        "session-storeDesc": "Sign in to the session store"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "Sign in to session-store to search and read your coding sessions.",
+      "loading": "Checking sign-in…",
+      "statusError": "Could not check the session-store sign-in.",
+      "retry": "Retry",
+      "off": {
+        "title": "Session-store is not configured.",
+        "description": "Set these variables for the local server, then restart it:"
+      },
+      "signedOut": {
+        "description": "You are not signed in to session-store."
+      },
+      "signedIn": {
+        "email": "Email",
+        "orgId": "Organization ID"
+      },
+      "signIn": "Sign in",
+      "signOut": "Sign out",
+      "dialog": {
+        "title": "Sign in to session-store",
+        "description": "Sign in with an account that belongs to the configured organization.",
+        "waitingTitle": "Complete sign-in",
+        "waitingDescription": "A popup window has been opened to sign in.",
+        "waiting": "Waiting for sign-in…",
+        "popupInstructions": "If the popup window didn't open, check your popup blocker settings.",
+        "back": "Back",
+        "successTitle": "Signed in",
+        "signedInAs": "Signed in as {{email}}",
+        "errorTitle": "Sign-in failed",
+        "tryAgain": "Try again",
+        "closedEarly": "The sign-in window closed before you were signed in. If it said your account is not in the organization, sign in with an account that is.",
+        "initFailed": "Could not start the sign-in.",
+        "statusFailed": "Could not check the sign-in status.",
+        "popupBlocked": "The sign-in popup was blocked. Allow popups for this site and try again."
       }
     }
   },

@@ -28,7 +28,9 @@
         "remote-projects": "プロジェクト",
         "remote-projectsDesc": "プロジェクトを管理",
         "machineSettings": "Machine Settings",
-        "accountSettings": "Account Settings"
+        "accountSettings": "Account Settings",
+        "session-store": "Session-store",
+        "session-storeDesc": "セッションストアにサインイン"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "session-store にサインインして、コーディングセッションを検索・閲覧します。",
+      "loading": "サインイン状態を確認中…",
+      "statusError": "session-store のサインイン状態を確認できませんでした。",
+      "retry": "再試行",
+      "off": {
+        "title": "session-store は設定されていません。",
+        "description": "ローカルサーバーにこれらの変数を設定して再起動してください:"
+      },
+      "signedOut": {
+        "description": "session-store にサインインしていません。"
+      },
+      "signedIn": {
+        "email": "メールアドレス",
+        "orgId": "組織 ID"
+      },
+      "signIn": "サインイン",
+      "signOut": "サインアウト",
+      "dialog": {
+        "title": "session-store にサインイン",
+        "description": "設定された組織に所属するアカウントでサインインしてください。",
+        "waitingTitle": "サインインを完了",
+        "waitingDescription": "サインイン用のポップアップウィンドウを開きました。",
+        "waiting": "サインインを待っています…",
+        "popupInstructions": "ポップアップが開かない場合は、ポップアップブロッカーの設定を確認してください。",
+        "back": "戻る",
+        "successTitle": "サインインしました",
+        "signedInAs": "{{email}} としてサインインしました",
+        "errorTitle": "サインインに失敗しました",
+        "tryAgain": "もう一度試す",
+        "closedEarly": "サインインが完了する前にウィンドウが閉じられました。アカウントが組織に所属していないと表示された場合は、所属しているアカウントでサインインしてください。",
+        "initFailed": "サインインを開始できませんでした。",
+        "statusFailed": "サインイン状態を確認できませんでした。",
+        "popupBlocked": "サインイン用のポップアップがブロックされました。このサイトのポップアップを許可して、もう一度お試しください。"
       }
     }
   },

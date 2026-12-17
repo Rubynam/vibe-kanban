@@ -515,6 +515,10 @@ queued_at: string, };
 
 export type QueueStatus = { "status": "empty" } | { "status": "queued", message: QueuedMessage, };
 
+export type SessionStoreAuthStatus = { configured: boolean, signed_in: boolean, user_id: string | null, email: string | null, org_id: string, };
+
+export type SessionStoreInitResponse = { handoff_id: string, authorize_url: string, expires_at: string, };
+
 export type ConflictOp = "rebase" | "merge" | "cherry_pick" | "revert";
 
 export type ExecutorAction = { typ: ExecutorActionType, next_action: ExecutorAction | null, };

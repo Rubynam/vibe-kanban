@@ -97,6 +97,7 @@ import { createWorkspaceWithSession } from '@/shared/types/attempt';
 import { resolveHostRequestScope } from '@/shared/lib/hostRequestScope';
 import { makeRequest as makeRemoteRequest } from '@/shared/lib/remoteApi';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
+import { createSessionStoreAuthApi } from '@/shared/lib/sessionStoreSession';
 
 export class ApiError<E = unknown> extends Error {
   public status?: number;
@@ -1299,6 +1300,10 @@ export const oauthApi = {
     return handleApiResponse<CurrentUserResponse>(response);
   },
 };
+
+// Session-store sign-in (8b-1 routes): plain JSON, errors as
+// `{"error":{"code","message"}}`, not `ApiResponse`.
+export const sessionStoreAuthApi = createSessionStoreAuthApi(makeRequest);
 
 /**
  * @deprecated Use `tokenManager.getToken()` from

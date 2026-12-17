@@ -1989,26 +1989,34 @@ mod sign_in_and_proxy {
             (
                 ReqMethod::POST,
                 format!("orgs/{o}/tokens/agent"),
-                "not_found",
+                "route_not_proxied",
             ),
-            (ReqMethod::POST, format!("orgs/{o}/events"), "not_found"),
+            (
+                ReqMethod::POST,
+                format!("orgs/{o}/events"),
+                "route_not_proxied",
+            ),
             (
                 ReqMethod::GET,
                 format!("orgs/{o}/sessions/search"),
-                "not_found",
+                "route_not_proxied",
             ),
             (
                 ReqMethod::DELETE,
                 format!("orgs/{o}/sessions/x"),
-                "not_found",
+                "route_not_proxied",
             ),
             (
                 ReqMethod::GET,
                 format!("orgs/{o}/sessions/../events"),
-                "not_found",
+                "route_not_proxied",
             ),
-            (ReqMethod::POST, "tokens/refresh".into(), "not_found"),
-            (ReqMethod::POST, "oauth/logout".into(), "not_found"),
+            (
+                ReqMethod::POST,
+                "tokens/refresh".into(),
+                "route_not_proxied",
+            ),
+            (ReqMethod::POST, "oauth/logout".into(), "route_not_proxied"),
             (
                 ReqMethod::POST,
                 format!("orgs/{other}/sessions/search"),

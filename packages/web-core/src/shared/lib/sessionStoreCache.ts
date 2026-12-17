@@ -197,6 +197,16 @@ export class SessionStoreCache {
     return this.context?.orgId === orgId && this.context.userId === userId;
   }
 
+  /**
+   * Forgets the org and user (sign-out): `isContext` is then `false` for
+   * every reader, so no answer still in flight is stored.
+   */
+  releaseContext(): void {
+    this.context = null;
+    this.latest = 0;
+    this.refetched.clear();
+  }
+
   /** Purges everything when the org or user differs from `meta`. */
   useContext(orgId: string, userId: string): void {
     const prev = this.context;

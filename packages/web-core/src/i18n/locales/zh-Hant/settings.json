@@ -28,7 +28,9 @@
         "remote-projects": "專案",
         "remote-projectsDesc": "管理專案",
         "machineSettings": "Machine Settings",
-        "accountSettings": "Account Settings"
+        "accountSettings": "Account Settings",
+        "session-store": "Session-store",
+        "session-storeDesc": "登入工作階段儲存"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "登入 session-store 以搜尋和閱讀你的程式設計工作階段。",
+      "loading": "正在檢查登入狀態…",
+      "statusError": "無法檢查 session-store 登入狀態。",
+      "retry": "重試",
+      "off": {
+        "title": "session-store 尚未設定。",
+        "description": "請為本機伺服器設定以下變數，然後重新啟動："
+      },
+      "signedOut": {
+        "description": "你尚未登入 session-store。"
+      },
+      "signedIn": {
+        "email": "電子郵件",
+        "orgId": "組織 ID"
+      },
+      "signIn": "登入",
+      "signOut": "登出",
+      "dialog": {
+        "title": "登入 session-store",
+        "description": "請使用屬於已設定組織的帳號登入。",
+        "waitingTitle": "完成登入",
+        "waitingDescription": "已開啟一個彈出視窗用於登入。",
+        "waiting": "正在等待登入…",
+        "popupInstructions": "如果彈出視窗沒有開啟，請檢查彈出視窗封鎖設定。",
+        "back": "返回",
+        "successTitle": "已登入",
+        "signedInAs": "已以 {{email}} 登入",
+        "errorTitle": "登入失敗",
+        "tryAgain": "重試",
+        "closedEarly": "登入視窗在完成前已關閉。如果它提示你的帳號不屬於該組織，請使用屬於該組織的帳號登入。",
+        "initFailed": "無法開始登入。",
+        "statusFailed": "無法檢查登入狀態。",
+        "popupBlocked": "登入彈出視窗被封鎖。請允許此網站的彈出視窗後再試一次。"
       }
     }
   },

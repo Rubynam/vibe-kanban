@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SearchSessionsOutput } from 'shared/session-store-types';
 import { setLocalApiTransport } from './localApiTransport';
 import {
   SessionStoreCache,
@@ -13,7 +12,13 @@ import {
   searchPageHash,
   type RequestFn,
 } from './sessionStoreReader';
-import { FakeStorage, ORG, USER, detail, hit } from './sessionStoreTestUtils';
+import {
+  FakeStorage,
+  ORG,
+  USER,
+  detail,
+  tickets,
+} from './sessionStoreTestUtils';
 
 const INSTANCE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER_INSTANCE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -56,10 +61,8 @@ function fakeProxy() {
   return { calls, request, on };
 }
 
-const searchBody = (ids: string[]): SearchSessionsOutput => ({
-  items: ids.map((id) => hit(id)),
-  next_cursor: ids.length ? 'next-1' : null,
-});
+const searchBody = (ids: string[]) =>
+  tickets(ids, { next: ids.length ? 'next-1' : null });
 
 const notFound = {
   status: 404,
@@ -99,12 +102,49 @@ describe('SessionStoreReader', () => {
     const stored = JSON.parse(
       storage.dump()[searchPageKey(ORG, searchPageHash({ query: 'cache' }))]
     );
-    expect(stored).toMatchObject({
-      revision: 4,
-      hits: searchBody(['s1']).items,
-      next_cursor: 'next-1',
-    });
+    expect(stored).toMatchObject({ revision: 4, output: searchBody(['s1']) });
     expect(typeof stored.fetched_at).toBe('number');
+  });
+
+  it('search sends mode and clarify_round, never limit, and keys pages by both', async () => {
+    const args = {
+      query: 'login',
+      mode: 'paraphrase' as const,
+      clarify_round: 1,
+      cursor: 'c1',
+    };
+    proxy.on(`${BASE}/sessions/search`, { body: searchBody(['s1']) });
+    await reader().search(args);
+    const sent = JSON.parse(String(proxy.calls[0].init.body));
+    expect(sent).toEqual(args);
+    expect(sent).not.toHaveProperty('limit');
+    const hash = searchPageHash(args);
+    expect(hash).not.toBe(searchPageHash({ ...args, mode: 'keyword' }));
+    expect(hash).not.toBe(searchPageHash({ ...args, clarify_round: 2 }));
+    // Defaults hash as if sent.
+    expect(searchPageHash({ query: 'q' })).toBe(
+      searchPageHash({ query: 'q', mode: 'hybrid', clarify_round: 0 })
+    );
+  });
+
+  it('the search state keeps its mode; a bad mode is not loaded', async () => {
+    proxy.on(`${BASE}/sessions/search`, { body: searchBody([]) });
+    const r1 = reader();
+    await r1.search({ query: 'q' });
+    const state = {
+      query: 'q',
+      mode: 'keyword' as const,
+      filters: {},
+      cursor: null,
+      scroll: 0,
+    };
+    r1.saveSearchState(state);
+    expect(r1.loadSearchState()).toEqual(state);
+    const key = Object.keys(storage.dump()).find((k) =>
+      k.endsWith(':search:state')
+    )!;
+    storage.setItem(key, JSON.stringify({ ...state, mode: 'bogus' }));
+    expect(reader().loadSearchState()).toBeNull();
   });
 
   it('a reload with the same arguments answers from cache with no request', async () => {
@@ -144,7 +184,7 @@ describe('SessionStoreReader', () => {
     await reader(cache).list();
     expect(storage.dump()[sessionKey(ORG, 's1')]).toBeUndefined();
     await reader(cache).search({ query: 'x' });
-    expect(JSON.parse(storage.dump()['ss:v1:meta']).store_instance_id).toBe(
+    expect(JSON.parse(storage.dump()['ss:v2:meta']).store_instance_id).toBe(
       OTHER_INSTANCE
     );
     expect(
@@ -214,7 +254,7 @@ describe('SessionStoreReader', () => {
     expect(err).toBeInstanceOf(SessionStoreRequestError);
     expect(err).toMatchObject({ status: 404, code: 'not_found' });
     const a = await r1.search({ query: 'a' });
-    expect(a.data.items.map((h) => h.session_id)).toEqual(['s1']);
+    expect(a.data.items.map((t) => t.ticket_id)).toEqual(['s1']);
     const b = await r1.search({ query: 'b' });
     expect(b.data.items).toEqual([]);
   });
@@ -357,7 +397,7 @@ describe('SessionStoreReader', () => {
       query: 'q',
     });
     expect(r2.fromCache).toBe(false);
-    expect(JSON.parse(storage.dump()['ss:v1:meta']).user_id).toBe('user-2');
+    expect(JSON.parse(storage.dump()['ss:v2:meta']).user_id).toBe('user-2');
   });
 
   it('saves and restores the search state across a reload', async () => {
@@ -472,7 +512,7 @@ describe('SessionStoreReader', () => {
     expect(err).toMatchObject({ status: 404, code: 'not_found' });
     expect(storage.dump()[sessionKey(ORG, 's1')]).toBeUndefined();
     const page = await r1.search({ query: 'q' });
-    expect(page.data.items.map((h) => h.session_id)).toEqual(['s2']);
+    expect(page.data.items.map((t) => t.ticket_id)).toEqual(['s2']);
   });
 
   it('sends only the hashed search fields, and never an empty status', async () => {
@@ -484,9 +524,9 @@ describe('SessionStoreReader', () => {
     const r1 = reader();
     const args = { query: 'q', status: [], limit: 5, extra: 'x' };
     await r1.search(args);
+    // `limit` is not a search field any more: the session store rejects it.
     expect(JSON.parse(String(proxy.calls[0].init.body))).toEqual({
       query: 'q',
-      limit: 5,
     });
     expect(searchPageHash({ query: 'q', status: [] })).toBe(
       searchPageHash({ query: 'q' })

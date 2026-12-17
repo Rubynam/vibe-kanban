@@ -9,17 +9,18 @@ import {
   sessionKey,
   type CachedSearchPage,
 } from './sessionStoreCache';
-import { FakeStorage, ORG, USER, detail, hit } from './sessionStoreTestUtils';
+import {
+  FakeStorage,
+  ORG,
+  USER,
+  detail,
+  tickets,
+} from './sessionStoreTestUtils';
 
 const INSTANCE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
-function page(ids: string[], revision = 1, snippet?: string): CachedSearchPage {
-  return {
-    revision,
-    fetched_at: 1,
-    hits: ids.map((id) => hit(id, snippet)),
-    next_cursor: null,
-  };
+function page(ids: string[], revision = 1, text?: string): CachedSearchPage {
+  return { revision, fetched_at: 1, output: tickets(ids, { text }) };
 }
 
 function ready(storage: FakeStorage, cap?: number): SessionStoreCache {
@@ -38,6 +39,44 @@ const meta = (storage: FakeStorage) => JSON.parse(storage.dump()[META_KEY]);
 const lru = (storage: FakeStorage) => JSON.parse(storage.dump()[LRU_KEY]);
 
 describe('SessionStoreCache', () => {
+  it('a v2 page short of what the dialog reads is broken: purged, cache off', () => {
+    const storage = new FakeStorage();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const good = page(['s1']);
+    const broken = [
+      { ...good.output, items: [{ ticket_id: 's1' }] },
+      { ...good.output, clarification: {} },
+      { ...good.output, page: { next_cursor: null } },
+    ];
+    for (const output of broken) {
+      const cache = ready(storage);
+      storage.setItem(
+        searchPageKey(ORG, 'h'),
+        JSON.stringify({ ...good, output })
+      );
+      expect(cache.getSearchPage(ORG, 'h')).toBeNull();
+      expect(cache.enabled).toBe(false);
+    }
+    warn.mockRestore();
+  });
+
+  it('W4: keys of the v1 cache are ignored and removed', () => {
+    const storage = new FakeStorage();
+    const v1 = 'ss:v1:' + ORG + ':search:page:h';
+    storage.setItem('ss:v1:meta', '{"old":true}');
+    storage.setItem(v1, '{"hits":[]}');
+    storage.setItem('other', 'kept');
+    const cache = ready(storage);
+    expect(cache.enabled).toBe(true);
+    expect(cache.getSearchPage(ORG, 'h')).toBeNull();
+    const keys = Object.keys(storage.dump());
+    expect(keys.filter((k) => k.startsWith('ss:v1:'))).toEqual([]);
+    expect(keys).toContain('other');
+    storage.setItem(v1, '{}');
+    purge(storage.asStorage());
+    expect(Object.keys(storage.dump())).toEqual(['other']);
+  });
+
   let warn: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -153,10 +192,10 @@ describe('SessionStoreCache', () => {
     ]);
     expect(cache.getSession(ORG, 's2')).toBeNull();
     expect(
-      cache.getSearchPage(ORG, 'a')?.hits.map((h) => h.session_id)
+      cache.getSearchPage(ORG, 'a')?.output.items.map((t) => t.ticket_id)
     ).toEqual(['s1']);
-    expect(cache.getSearchPage(ORG, 'b')?.hits).toEqual([]);
-    expect(cache.getSearchPage(ORG, 'c')?.hits).toHaveLength(1);
+    expect(cache.getSearchPage(ORG, 'b')?.output.items).toEqual([]);
+    expect(cache.getSearchPage(ORG, 'c')?.output.items).toHaveLength(1);
     expect(meta(storage).bytes).toBe(bytesOf(storage));
   });
 

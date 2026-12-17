@@ -44,6 +44,7 @@ import {
   LinkIcon,
   ArrowBendUpRightIcon,
   ProhibitIcon,
+  MagnifyingGlassIcon,
 } from '@phosphor-icons/react';
 import { useDiffViewStore } from '@/shared/stores/useDiffViewStore';
 import { useWorkspaceDiffStore } from '@/shared/stores/useWorkspaceDiffStore';
@@ -422,6 +423,24 @@ export const Actions = {
       await SettingsDialog.show();
     },
   },
+
+  SearchPastSessions: {
+    id: 'search-past-sessions',
+    label: 'Search Past Sessions',
+    icon: MagnifyingGlassIcon,
+    keywords: ['session store', 'ticket', 'history', 'find'],
+    requiresTarget: ActionTargetType.NONE,
+    execute: async (ctx) => {
+      // Dynamic import: the feature is only loaded when asked for.
+      const { SessionSearchDialog } =
+        await import('@/features/session-search/ui/SessionSearchDialog');
+      await SessionSearchDialog.show({
+        goToWorkspace: (id) => ctx.appNavigation.goToWorkspace(id),
+        openSettings: () =>
+          void SettingsDialog.show({ initialSection: 'session-store' }),
+      });
+    },
+  } satisfies GlobalActionDefinition,
 
   ProjectSettings: {
     id: 'project-settings',

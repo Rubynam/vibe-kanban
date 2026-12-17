@@ -575,5 +575,75 @@
     "submitting": "답변 제출 중...",
     "answeredCount": "{{count}}개의 질문에 답변함",
     "answeredCount_other": "{{count}}개의 질문에 답변함"
+  },
+  "sessionSearch": {
+    "title": "지난 세션 검색",
+    "description": "키워드, 의미 또는 둘 다로 지난 코딩 세션의 티켓을 찾습니다.",
+    "placeholder": "찾고 있는 내용을 설명하세요",
+    "search": "검색",
+    "modeLabel": "검색 모드",
+    "modes": {
+      "hybrid": "둘 다",
+      "keyword": "키워드",
+      "paraphrase": "의미"
+    },
+    "loading": "검색 중…",
+    "loadMore": "더 불러오기",
+    "empty": "티켓을 찾지 못했습니다.",
+    "failed": "검색에 실패했습니다. 다시 시도하세요.",
+    "semanticUnavailable": "지금은 의미 검색을 사용할 수 없습니다. 둘 다 또는 키워드를 사용해 보세요.",
+    "keywordOnly": "지금은 의미 검색을 사용할 수 없습니다. 이 결과는 키워드로만 일치합니다.",
+    "untitled": "제목 없음",
+    "similarity": "{{value}}% 유사",
+    "matchedBy": {
+      "keyword": "키워드",
+      "paraphrase": "의미"
+    },
+    "signIn": {
+      "description": "지난 세션을 검색하려면 설정에서 session-store에 로그인하세요.",
+      "openSettings": "설정 열기"
+    },
+    "detail": {
+      "back": "결과로 돌아가기",
+      "readOnly": "이 세션은 이 컴퓨터에 없습니다. 읽기 전용입니다.",
+      "loadFailed": "이 세션을 불러올 수 없습니다.",
+      "openFailed": "이 세션을 열 수 없습니다."
+    },
+    "clarify": {
+      "answerPlaceholder": "세부 정보 추가",
+      "answer": "다시 검색",
+      "candidates": "가까운 결과",
+      "reason": {
+        "filtered_out": "일치하는 결과가 있지만 상태 필터 때문에 숨겨져 있습니다. 상태 필터를 넓힐까요?",
+        "near_miss": "가깝게 일치하는 결과가 없습니다. 이 중 하나인가요, 아니면 세부 정보를 추가할 수 있나요?",
+        "semantic_degraded": "의미 검색을 사용할 수 없고 일치하는 키워드도 없습니다. 정확한 단어를 추가할 수 있나요?",
+        "no_keywords": "검색할 수 있는 단어가 없습니다. 추가할 수 있나요?",
+        "too_short": "검색어가 너무 짧습니다. 더 자세히 적어 주시겠어요?",
+        "no_match": "일치하는 결과가 없습니다. 세부 정보를 추가할 수 있나요?",
+        "give_up": "여전히 결과가 없습니다. 다른 단어나 다른 검색 모드를 사용해 보세요."
+      },
+      "askFor": {
+        "error_message": "오류 메시지",
+        "feature_or_screen": "기능 또는 화면",
+        "file_or_component": "파일 또는 컴포넌트",
+        "time_range": "발생 시점",
+        "project": "프로젝트",
+        "status": "세션 상태",
+        "expected_vs_actual": "기대한 결과와 실제 결과",
+        "exact_terms": "사용된 정확한 단어",
+        "confirm_candidate": "가까운 결과 중 하나인지 여부",
+        "widen_status": "더 많은 상태"
+      }
+    },
+    "unavailable": "지금은 session-store에 연결할 수 없습니다. 나중에 다시 시도하세요.",
+    "statusCount": "{{status}}: {{count}}",
+    "status": {
+      "todo": "할 일",
+      "pending": "대기 중",
+      "running": "실행 중",
+      "idle": "유휴",
+      "failed": "실패",
+      "done": "완료"
+    }
   }
 }

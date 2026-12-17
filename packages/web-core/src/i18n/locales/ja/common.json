@@ -575,5 +575,75 @@
     "submitting": "回答を送信中...",
     "answeredCount": "{{count}}件の質問に回答済み",
     "answeredCount_other": "{{count}}件の質問に回答済み"
+  },
+  "sessionSearch": {
+    "title": "過去のセッションを検索",
+    "description": "キーワード、意味、またはその両方で過去のコーディングセッションのチケットを探します。",
+    "placeholder": "探している内容を入力",
+    "search": "検索",
+    "modeLabel": "検索モード",
+    "modes": {
+      "hybrid": "両方",
+      "keyword": "キーワード",
+      "paraphrase": "意味"
+    },
+    "loading": "検索中…",
+    "loadMore": "さらに読み込む",
+    "empty": "チケットが見つかりません。",
+    "failed": "検索に失敗しました。もう一度お試しください。",
+    "semanticUnavailable": "現在、意味による検索は利用できません。「両方」または「キーワード」をお試しください。",
+    "keywordOnly": "現在、意味による検索は利用できません。これらの結果はキーワードのみで一致しています。",
+    "untitled": "無題",
+    "similarity": "{{value}}% 類似",
+    "matchedBy": {
+      "keyword": "キーワード",
+      "paraphrase": "意味"
+    },
+    "signIn": {
+      "description": "過去のセッションを検索するには、設定から session-store にサインインしてください。",
+      "openSettings": "設定を開く"
+    },
+    "detail": {
+      "back": "結果に戻る",
+      "readOnly": "このセッションはこのマシンにありません。読み取り専用です。",
+      "loadFailed": "このセッションを読み込めませんでした。",
+      "openFailed": "このセッションを開けませんでした。"
+    },
+    "clarify": {
+      "answerPlaceholder": "詳細を追加",
+      "answer": "再検索",
+      "candidates": "近い候補",
+      "reason": {
+        "filtered_out": "一致するものはありますが、ステータスフィルターで非表示になっています。フィルターを広げますか？",
+        "near_miss": "近いものが見つかりませんでした。これらのどれかですか？それとも詳細を追加できますか？",
+        "semantic_degraded": "意味による検索は利用できず、一致するキーワードもありません。正確な語句を追加できますか？",
+        "no_keywords": "検索できる語句がありません。追加できますか？",
+        "too_short": "検索するには短すぎます。もう少し詳しく書けますか？",
+        "no_match": "一致するものがありません。詳細を追加できますか？",
+        "give_up": "まだ見つかりません。別の語句か別の検索モードをお試しください。"
+      },
+      "askFor": {
+        "error_message": "エラーメッセージ",
+        "feature_or_screen": "機能または画面",
+        "file_or_component": "ファイルまたはコンポーネント",
+        "time_range": "いつ起きたか",
+        "project": "プロジェクト",
+        "status": "セッションのステータス",
+        "expected_vs_actual": "期待した結果と実際の結果",
+        "exact_terms": "使われた正確な語句",
+        "confirm_candidate": "近い候補のどれかが該当するか",
+        "widen_status": "ほかのステータス"
+      }
+    },
+    "unavailable": "現在 session-store に接続できません。しばらくしてからお試しください。",
+    "statusCount": "{{status}}: {{count}}",
+    "status": {
+      "todo": "未着手",
+      "pending": "保留中",
+      "running": "実行中",
+      "idle": "待機中",
+      "failed": "失敗",
+      "done": "完了"
+    }
   }
 }

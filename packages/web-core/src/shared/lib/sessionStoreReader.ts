@@ -7,7 +7,8 @@ import type {
   GetSessionOutput,
   ListSessionsOutput,
   RelatedSessionsOutput,
-  SearchSessionsOutput,
+  SearchMode,
+  SearchTicketsOutput,
   SessionStatus,
 } from 'shared/session-store-types';
 import { makeLocalApiRequest } from '@/shared/lib/localApiTransport';
@@ -24,12 +25,16 @@ export const STORE_REVISION_HEADER = 'X-Store-Revision';
 
 export type RequestFn = (path: string, init?: RequestInit) => Promise<Response>;
 
+/** `POST /sessions/search`: pages are always 10 tickets, so no `limit`. */
 export interface SearchArgs {
   query: string;
+  /** Default `hybrid`. */
+  mode?: SearchMode;
   status?: SessionStatus[];
   project_id?: string;
-  limit?: number;
   cursor?: string;
+  /** 0–2: how many clarifying questions were answered. */
+  clarify_round?: number;
 }
 
 export interface ListArgs {
@@ -96,10 +101,11 @@ const statusFilter = (status?: SessionStatus[]) =>
 function searchBody(args: SearchArgs): SearchArgs {
   return {
     query: args.query,
+    mode: args.mode,
     status: statusFilter(args.status),
     project_id: args.project_id,
-    limit: args.limit,
     cursor: args.cursor,
+    clarify_round: args.clarify_round,
   };
 }
 
@@ -108,10 +114,11 @@ export function searchPageHash(args: SearchArgs): string {
   const status = statusFilter(args.status);
   const canonical = JSON.stringify([
     args.query,
+    args.mode ?? 'hybrid',
     status ? [...status].sort() : null,
     args.project_id ?? null,
-    args.limit ?? null,
     args.cursor ?? null,
+    args.clarify_round ?? 0,
   ]);
   return cyrb53(canonical).toString(36);
 }
@@ -167,12 +174,12 @@ export class SessionStoreReader {
     this.request = options.request ?? makeLocalApiRequest;
   }
 
-  async search(args: SearchArgs): Promise<ReadResult<SearchSessionsOutput>> {
+  async search(args: SearchArgs): Promise<ReadResult<SearchTicketsOutput>> {
     this.cache.useContext(this.orgId, this.userId);
     const hash = searchPageHash(args);
     const key = searchPageKey(this.orgId, hash);
     const fetchPage = async () => {
-      const got = await this.send<SearchSessionsOutput>('/sessions/search', {
+      const got = await this.send<SearchTicketsOutput>('/sessions/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(searchBody(args)),
@@ -181,8 +188,7 @@ export class SessionStoreReader {
         this.cache.putSearchPage(this.orgId, hash, {
           revision: got.sync.revision,
           fetched_at: Date.now(),
-          hits: got.data.items,
-          next_cursor: got.data.next_cursor,
+          output: got.data,
         });
       }
       return got.data;
@@ -190,8 +196,7 @@ export class SessionStoreReader {
 
     const cached = this.cache.getSearchPage(this.orgId, hash);
     if (cached) {
-      const data = { items: cached.hits, next_cursor: cached.next_cursor };
-      return this.fromCache(data, cached, key, fetchPage);
+      return this.fromCache(cached.output, cached, key, fetchPage);
     }
     return { data: await fetchPage(), fromCache: false };
   }

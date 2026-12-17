@@ -120,6 +120,9 @@ impl RecordStore for Timed {
         self.lookups.lock().unwrap().push(start.elapsed());
         found
     }
+    async fn visible_chunks(&self, org: Uuid, filter: &SessionFilter) -> Result<u64> {
+        self.inner.visible_chunks(org, filter).await
+    }
     async fn revision(&self, org: Uuid) -> Result<u64> {
         self.inner.revision(org).await
     }

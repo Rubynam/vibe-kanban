@@ -344,6 +344,7 @@ impl SessionQuery for FakeQuery {
         }
         Ok(RelatedPage {
             source_session_id: req.session_id,
+            complete: true,
             hits: hits
                 .into_iter()
                 .flatten()

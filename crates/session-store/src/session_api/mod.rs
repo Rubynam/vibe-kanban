@@ -157,7 +157,7 @@ pub async fn related(
     query: &dyn SessionQuery,
     auth: &AuthContext,
     args: Args,
-) -> Result<RelatedSessionsOutput, QueryError> {
+) -> Result<(RelatedSessionsOutput, bool), QueryError> {
     let input = RelatedSessionsArgs::parse(args)?;
     let limit = args::validate_limit("limit", input.limit, DEFAULT_LIMIT)?;
     let session_id = input
@@ -174,14 +174,15 @@ pub async fn related(
         .related(&auth.narrow(input.project_id)?, request)
         .await?;
     let now = Utc::now();
-    Ok(RelatedSessionsOutput {
+    let output = RelatedSessionsOutput {
         source_session_id: page.source_session_id,
         items: page
             .hits
             .into_iter()
             .map(|hit| body::related_hit(hit, now))
             .collect(),
-    })
+    };
+    Ok((output, page.complete))
 }
 
 pub async fn get(

@@ -260,6 +260,18 @@ async fn deletes_keep_to_the_org() {
 }
 
 #[tokio::test]
+async fn vectors_are_read_back_for_their_org_only() {
+    let Some(t) = Index::new().await else { return };
+    let ours = point(0, payload(ORG_A, S1, P1));
+    let theirs = point(1, payload(ORG_B, S1, P1));
+    t.add(&[ours.clone(), theirs.clone()]).await;
+    let asked = [ours.id, theirs.id, Uuid::now_v7()];
+    let found = t.index.vectors(ORG_A, &asked).await.unwrap();
+    assert_eq!(found, [(ours.id, ours.vector)]);
+    assert_eq!(t.index.vectors(ORG_A, &[]).await, Ok(Vec::new()));
+}
+
+#[tokio::test]
 async fn a_build_can_go_on_with_what_is_there() {
     let Some(t) = Index::new().await else { return };
     let name = t.index.collection_name(1);

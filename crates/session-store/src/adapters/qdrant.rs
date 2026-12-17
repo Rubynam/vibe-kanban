@@ -14,7 +14,7 @@ use qdrant_client::{
         CreateFieldIndexCollectionBuilder, DeletePointsBuilder, Distance, FieldType, Filter,
         GetPointsBuilder, PointId, PointStruct, QueryPointsBuilder, SetPayloadPointsBuilder,
         UpsertPointsBuilder, UuidIndexParamsBuilder, Value, VectorParamsBuilder,
-        point_id::PointIdOptions, value,
+        point_id::PointIdOptions, value, vector_output,
     },
 };
 use url::Url;
@@ -270,6 +270,37 @@ impl VectorIndex for QdrantIndex {
             })
         });
         hits.collect()
+    }
+
+    async fn vectors(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>> {
+        self.vectors_of(org_id, ids).await
+    }
+}
+
+impl QdrantIndex {
+    async fn vectors_of(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<PointId> = ids.iter().map(|id| id.to_string().into()).collect();
+        let request = GetPointsBuilder::new(self.alias(), ids)
+            .with_payload(true)
+            .with_vectors(true);
+        let found = self.client.get_points(request).await.map_err(index_error)?;
+        let org = org_id.to_string();
+        let mut vectors = Vec::new();
+        for point in found.result {
+            // Point ids are unique, but the org is checked like everywhere else.
+            let of_org = point.payload.get("org_id").and_then(|v| v.as_str());
+            if of_org.map(|s| s.as_str()) != Some(org.as_str()) {
+                continue;
+            }
+            let vector = point.vectors.and_then(|v| v.get_vector());
+            if let Some(vector_output::Vector::Dense(dense)) = vector {
+                vectors.push((uuid(point.id)?, dense.data));
+            }
+        }
+        Ok(vectors)
     }
 }
 

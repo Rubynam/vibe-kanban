@@ -13,12 +13,15 @@
 use std::{
     cmp::{Ordering, Reverse, min_by_key},
     collections::{BTreeMap, HashMap, HashSet},
-    sync::Arc,
+    hash::Hash,
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use lru::LruCache;
 use uuid::Uuid;
 
 use crate::{
@@ -46,11 +49,14 @@ pub const DEFAULT_RRF_K: u16 = 60;
 const LEXICAL_WEIGHT: f64 = 1.0;
 /// How many chunks the graph branch takes its words from.
 const SEED_CHUNKS: usize = 5;
-/// A word in more visible chunks than this is too common to follow.
-const GRAPH_MAX_CHUNKS: usize = 200;
+/// A word in more visible chunks than the cap is too common to follow. The
+/// cap grows with the org, from this (AD-H16).
+const GRAPH_MIN_CAP: usize = 200;
 /// One shared word is often chance.
 const GRAPH_MIN_KEYS: usize = 2;
 const GRAPH_MAX_HITS: usize = 20;
+/// Graph sessions kept before direct ones and other statuses are dropped.
+const GRAPH_KEPT: usize = 500;
 /// How fast repeating a word stops adding to the score (BM25's k1).
 const SATURATION: f64 = 1.2;
 const MAX_TRANSITIONS: usize = 10;
@@ -63,6 +69,98 @@ pub const NO_KEYWORDS: &str = "no_keywords";
 /// At most two clarifying questions per need (AD-H9).
 pub const CLARIFY_ROUND_MAX: u8 = 2;
 
+/// How the graph branch of MCP search and `related` works (AD-H14–AD-H17).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphSettings {
+    /// Best semantic sessions whose words the graph follows too.
+    pub semantic_seeds: usize,
+    /// A word is followed while at most this share of the visible chunks has it.
+    pub max_share: f64,
+    /// ... but never when more than this many have it.
+    pub max_chunks_ceil: usize,
+    /// How long a graph list is kept. Zero keeps none.
+    pub cache_ttl: Duration,
+    /// Graph lists kept, at most. Zero keeps none.
+    pub cache_entries: usize,
+}
+
+impl Default for GraphSettings {
+    fn default() -> Self {
+        Self {
+            semantic_seeds: 3,
+            max_share: 0.01,
+            max_chunks_ceil: 2000,
+            cache_ttl: Duration::from_secs(300),
+            cache_entries: 10_000,
+        }
+    }
+}
+
+/// The projects of a scope, for a cache key.
+type ProjectsKey = Option<Vec<Uuid>>;
+
+fn projects_key(projects: &ProjectScope) -> ProjectsKey {
+    match projects {
+        ProjectScope::All => None,
+        ProjectScope::Only(ids) => {
+            let mut ids: Vec<Uuid> = ids.iter().copied().collect();
+            ids.sort_unstable();
+            Some(ids)
+        }
+    }
+}
+
+/// What a graph list follows from: the same key, the same list (AD-H17).
+/// Status is applied after the cache, so it is not part of it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GraphKey {
+    org_id: Uuid,
+    projects: ProjectsKey,
+    keys: Vec<String>,
+    /// The semantic seeds and their best chunks, which come from the query's
+    /// vector.
+    semantic: Vec<(Uuid, ChunkRef)>,
+    revision: u64,
+}
+
+/// An LRU whose entries also expire. Each replica has its own: a miss only
+/// recomputes the same value.
+struct Expiring<K: Hash + Eq, V> {
+    ttl: Duration,
+    entries: Option<Mutex<LruCache<K, (Instant, V)>>>,
+}
+
+impl<K: Hash + Eq, V: Clone> Expiring<K, V> {
+    fn new(ttl: Duration, entries: usize) -> Self {
+        let entries = NonZeroUsize::new(entries)
+            .filter(|_| !ttl.is_zero())
+            .map(|n| Mutex::new(LruCache::new(n)));
+        Self { ttl, entries }
+    }
+
+    fn get(&self, key: &K) -> Option<V> {
+        let mut entries = self.entries.as_ref()?.lock().unwrap();
+        match entries.get(key) {
+            Some((at, value)) if at.elapsed() < self.ttl => Some(value.clone()),
+            Some(_) => {
+                entries.pop(key);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn put(&self, key: K, value: V) {
+        if let Some(entries) = &self.entries {
+            entries.lock().unwrap().put(key, (Instant::now(), value));
+        }
+    }
+
+    fn is_on(&self) -> bool {
+        self.entries.is_some()
+    }
+}
+
 pub struct Search {
     store: Arc<dyn RecordStore>,
     retention: Arc<dyn Retention>,
@@ -70,6 +168,10 @@ pub struct Search {
     rrf_k: f64,
     /// `None` to search by keyword only.
     semantic: Option<SemanticSearch>,
+    graph: GraphSettings,
+    graph_lists: Expiring<GraphKey, Arc<Ranking>>,
+    /// Visible chunks per org and projects, for a minute (AD-H16).
+    chunk_counts: Expiring<(Uuid, ProjectsKey), u64>,
 }
 
 impl Search {
@@ -80,7 +182,16 @@ impl Search {
             latency: Arc::default(),
             rrf_k: DEFAULT_RRF_K.into(),
             semantic: None,
+            graph: GraphSettings::default(),
+            graph_lists: graph_lists(GraphSettings::default()),
+            chunk_counts: chunk_counts(),
         }
+    }
+
+    pub fn with_graph(mut self, graph: GraphSettings) -> Self {
+        self.graph = graph;
+        self.graph_lists = graph_lists(graph);
+        self
     }
 
     /// Records in `latency` how long each search takes, over REST and MCP.
@@ -169,6 +280,7 @@ impl Search {
         skip: &[String],
         source: Option<Uuid>,
     ) -> Result<Ranking> {
+        let cap = self.graph_cap(org_id, filter).await?;
         let mut seen: HashSet<String> = skip.iter().cloned().collect();
         let keys: Vec<String> = seeds
             .iter()
@@ -180,7 +292,7 @@ impl Search {
             .collect();
         let mut lookup = self
             .store
-            .lookup_keywords(org_id, &keys, filter, Some(GRAPH_MAX_CHUNKS))
+            .lookup_keywords(org_id, &keys, filter, Some(cap))
             .await?;
         // A word of one session links it to nothing.
         lookup.keywords.retain(|k| {
@@ -192,49 +304,111 @@ impl Search {
         Ok(ranking)
     }
 
-    /// The sessions with one of `keys`, and, if `graph`, those that share words
-    /// with the best of them. Puts the latter's sessions in `views`.
+    /// How many visible chunks a key may be in to be followed (AD-H16).
+    async fn graph_cap(&self, org_id: Uuid, filter: &SessionFilter) -> Result<usize> {
+        // Only roughly right is needed: keyed by revision, a busy org would
+        // count on every search.
+        let key = (org_id, projects_key(&filter.projects));
+        let visible = match self.chunk_counts.get(&key) {
+            Some(n) => n,
+            None => {
+                let n = self.store.visible_chunks(org_id, filter).await?;
+                self.chunk_counts.put(key, n);
+                n
+            }
+        };
+        let share = (self.graph.max_share * visible as f64).ceil() as usize;
+        let ceil = self.graph.max_chunks_ceil.max(GRAPH_MIN_CAP);
+        Ok(share.clamp(GRAPH_MIN_CAP, ceil))
+    }
+
+    /// The sessions with one of `keys`, whatever their status.
     async fn by_words(
         &self,
         org_id: Uuid,
         filter: &SessionFilter,
         keys: &[String],
-        status: Option<&[SessionStatus]>,
-        graph: bool,
-        views: &mut Views,
-    ) -> Result<(Ranking, Ranking)> {
+    ) -> Result<Ranking> {
         if keys.is_empty() {
-            return Ok(Default::default());
+            return Ok(Ranking::default());
         }
-        let found = self
-            .store
-            .lookup_keywords(org_id, keys, filter, None)
-            .await?;
-        let mut lexical = Ranking::new(found);
-        if !graph {
-            lexical.keep_status(status);
-            return Ok((lexical, Ranking::default()));
-        }
-        let best = &lexical.sessions[..lexical.sessions.len().min(SEED_CHUNKS)];
-        let ids = best.iter().map(|s| s.session_id);
-        self.load(org_id, filter, ids, views).await?;
-        let seeds: Vec<&str> = best
-            .iter()
-            .filter_map(|s| text(views.get(&s.session_id)?, s.best))
-            .collect();
-        let mut graph = self.follow(org_id, filter, &seeds, keys, None).await?;
+        let found = self.store.lookup_keywords(org_id, keys, filter, None);
+        Ok(Ranking::new(found.await?))
+    }
 
+    /// The graph list (AD-H14): sessions that share words with the best of
+    /// both direct lists, but are in neither. `lexical` has every status: a
+    /// session with another status is still a good seed. Puts the seeds'
+    /// sessions in `views`.
+    #[allow(clippy::too_many_arguments)]
+    async fn graph(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        keys: &[String],
+        lexical: &Ranking,
+        meaning: &Meaning,
+        status: Option<&[SessionStatus]>,
+        revision: u64,
+        views: &mut Views,
+    ) -> Result<(Ranking, &'static str)> {
+        let semantic = meaning.sessions.iter().take(self.graph.semantic_seeds);
+        let seeds: Vec<&Ranked> = lexical
+            .sessions
+            .iter()
+            .take(SEED_CHUNKS)
+            .chain(semantic)
+            .collect();
+        if seeds.is_empty() {
+            return Ok((Ranking::default(), "none"));
+        }
+        let key = GraphKey {
+            org_id,
+            projects: projects_key(&filter.projects),
+            keys: keys.to_vec(),
+            semantic: meaning
+                .sessions
+                .iter()
+                .take(self.graph.semantic_seeds)
+                .map(|s| (s.session_id, s.best))
+                .collect(),
+            revision,
+        };
+        let (mut graph, cache) = match self.graph_lists.get(&key) {
+            Some(graph) => (Ranking::clone(&graph), "hit"),
+            None => {
+                let ids = seeds.iter().map(|s| s.session_id);
+                self.load(org_id, filter, ids, views).await?;
+                let mut texts: Vec<&str> = Vec::new();
+                for seed in &seeds {
+                    let text = views.get(&seed.session_id).and_then(|v| text(v, seed.best));
+                    // A session found both ways seeds once.
+                    if let Some(text) = text.filter(|t| !texts.contains(t)) {
+                        texts.push(text);
+                    }
+                }
+                let mut graph = self.follow(org_id, filter, &texts, keys, None).await?;
+                // Bounds what an entry holds; a miss keeps the same, so a hit
+                // gives the same list.
+                graph.sessions.truncate(GRAPH_KEPT);
+                graph.prune();
+                let cache = match self.graph_lists.is_on() {
+                    true => "miss",
+                    false => "off",
+                };
+                self.graph_lists.put(key, Arc::new(graph.clone()));
+                (graph, cache)
+            }
+        };
         // Direct matches keep their order: graph points would lift those that
         // share words with others above better ones that do not.
-        let direct = &lexical.lookup.sessions;
-        graph
-            .sessions
-            .retain(|s| !direct.contains_key(&s.session_id));
-        // Not earlier: a session with another status is still a good seed.
-        lexical.keep_status(status);
+        let similar: HashSet<Uuid> = meaning.sessions.iter().map(|s| s.session_id).collect();
+        graph.sessions.retain(|s| {
+            !lexical.lookup.sessions.contains_key(&s.session_id) && !similar.contains(&s.session_id)
+        });
         graph.keep_status(status);
         graph.sessions.truncate(GRAPH_MAX_HITS);
-        Ok((lexical, graph))
+        Ok((graph, cache))
     }
 
     /// The sessions about the same thing as the query, with `status` in place
@@ -324,6 +498,62 @@ impl Search {
             dropped: found.len() - places.len(),
             fallback: None,
             complete,
+        })
+    }
+
+    /// The sessions about the same thing as `chunk_ids`, those of `source`,
+    /// best first (AD-H15). Without the index, none, and not complete.
+    async fn near(
+        &self,
+        org_id: Uuid,
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+        chunk_ids: &[Uuid],
+        source: Uuid,
+        (limit, room): (usize, usize),
+    ) -> Result<Meaning> {
+        let Some(semantic) = &self.semantic else {
+            return Ok(Meaning {
+                complete: true,
+                ..Meaning::fallback(semantic::OFF)
+            });
+        };
+        if chunk_ids.is_empty() {
+            return Ok(Meaning {
+                complete: true,
+                ..Meaning::default()
+            });
+        }
+        let found = semantic.near_chunks(org_id, &filter.projects, status, chunk_ids, room);
+        let found = match found.await {
+            Ok(found) => found,
+            Err(code) => return Ok(Meaning::fallback(code)),
+        };
+        let ids: Vec<Uuid> = found.chunks.iter().map(|hit| hit.chunk_id).collect();
+        let places = self.store.locate_chunks(org_id, &ids, filter, status);
+        let places: HashMap<Uuid, ChunkLocation> =
+            places.await?.into_iter().map(|p| (p.chunk_id, p)).collect();
+        let mut seen = HashSet::from([source]);
+        let mut sessions: Vec<Ranked> = found
+            .chunks
+            .iter()
+            .filter_map(|hit| Some((places.get(&hit.chunk_id)?, hit.score)))
+            .filter(|(place, _)| seen.insert(place.session_id))
+            .map(|(place, score)| Ranked {
+                session_id: place.session_id,
+                best: (place.turn_id, place.part),
+                score: score.into(),
+                keys: 0,
+            })
+            .collect();
+        sessions.sort_by(|a, b| by_score((a.score, a.session_id), (b.score, b.session_id)));
+        sessions.truncate(limit);
+        Ok(Meaning {
+            sessions,
+            candidates: found.chunks.len(),
+            dropped: found.chunks.len() - places.len(),
+            complete: found.current,
+            ..Meaning::default()
         })
     }
 
@@ -463,11 +693,9 @@ impl Search {
         let mut views = Views::new();
         let words = async {
             if !lists.lexical {
-                return Ok(Default::default());
+                return Ok(Ranking::default());
             }
-            let views = &mut views;
-            self.by_words(scope.org_id, &filter, keys, status, lists.graph, views)
-                .await
+            self.by_words(scope.org_id, &filter, keys).await
         };
         let meaning = async {
             if !lists.semantic {
@@ -479,13 +707,37 @@ impl Search {
             }
             self.by_meaning(scope.org_id, &filter, req, status).await
         };
-        let ((lexical, graph), meaning) = tokio::try_join!(words, meaning)?;
+        // Before the lists: a later write must not label older seeds (AD-H17).
+        let revision = match lists.graph {
+            true => Some(self.store.revision(scope.org_id).await?),
+            false => None,
+        };
+        let (mut lexical, meaning) = tokio::try_join!(words, meaning)?;
         if !lists.lexical
             && let Some(code) = meaning.fallback
         {
             // Words would answer something else than was asked for (AD-H4).
             return Err(QueryError::SemanticUnavailable(code));
         }
+        // After both direct lists, so that meaning seeds it too (AD-H14).
+        let (graph, graph_cache) = match revision {
+            Some(revision) => {
+                let (lexical, meaning) = (&lexical, &meaning);
+                self.graph(
+                    scope.org_id,
+                    &filter,
+                    keys,
+                    lexical,
+                    meaning,
+                    status,
+                    revision,
+                    &mut views,
+                )
+                .await?
+            }
+            None => (Ranking::default(), "none"),
+        };
+        lexical.keep_status(status);
 
         let weight = match &self.semantic {
             // Alone, the list keeps its order whatever its weight.
@@ -538,6 +790,7 @@ impl Search {
             },
             lexical: lexical.sessions.len(),
             graph: graph.sessions.len(),
+            graph_cache,
             meaning,
         })
     }
@@ -576,6 +829,8 @@ struct Found {
     page: SearchPage,
     lexical: usize,
     graph: usize,
+    /// hit, miss, off (no cache), or none (no graph run).
+    graph_cache: &'static str,
     meaning: Meaning,
 }
 
@@ -618,6 +873,7 @@ fn log(
                 input.lists = req.lists.name(),
                 output.lexical = found.lexical,
                 output.graph = found.graph,
+                output.graph_cache = found.graph_cache,
                 output.semantic = found.meaning.sessions.len(),
                 output.candidates = found.meaning.candidates,
                 output.dropped = found.meaning.dropped,
@@ -676,24 +932,55 @@ impl SessionQuery for Search {
             .visible_session(scope.org_id, req.session_id, &scope.token_projects)
             .await?;
         let turns = newest_first(&source);
-        let chunks = turns.iter().flat_map(|t| t.chunks());
-        let seeds: Vec<&str> = chunks.take(SEED_CHUNKS).map(|c| c.text.as_str()).collect();
+        let chunks: Vec<_> = turns
+            .iter()
+            .flat_map(|t| t.chunks())
+            .take(SEED_CHUNKS)
+            .collect();
+        let seeds: Vec<&str> = chunks.iter().map(|c| c.text.as_str()).collect();
+        let chunk_ids: Vec<Uuid> = chunks.iter().map(|c| c.id).collect();
+        let source_chunks: usize = turns.iter().map(|t| t.chunks().len()).sum();
 
         let filter = self.filter(&scope.projects);
-        let mut graph = self
-            .follow(scope.org_id, &filter, &seeds, &[], Some(req.session_id))
-            .await?;
-        graph.sessions.retain(|s| s.session_id != req.session_id);
-        graph.keep_status(req.status.as_deref());
-        graph.sessions.truncate(usize::from(req.limit));
-        let fused = fuse(self.rrf_k, &[(&graph.sessions, graph_weight(self.rrf_k))]);
+        let status = req.status.as_deref();
+        let limit = usize::from(req.limit);
+        let words = async {
+            let mut graph = self
+                .follow(scope.org_id, &filter, &seeds, &[], Some(req.session_id))
+                .await?;
+            graph.sessions.retain(|s| s.session_id != req.session_id);
+            graph.keep_status(status);
+            graph.sessions.truncate(limit);
+            Ok(graph)
+        };
+        // Its own chunks are the nearest: room for them, as the source is dropped.
+        let room = limit + source_chunks.div_ceil(semantic::CHUNKS_PER_SESSION as usize);
+        let meaning = self.near(
+            scope.org_id,
+            &filter,
+            status,
+            &chunk_ids,
+            req.session_id,
+            (limit, room),
+        );
+        let (graph, meaning) = tokio::try_join!(words, meaning)?;
+        let weight = self.semantic.as_ref().map_or(0.0, |s| s.settings.weight);
+        let mut fused = fuse(
+            self.rrf_k,
+            &[
+                (&graph.sessions, graph_weight(self.rrf_k)),
+                (&meaning.sessions, graph_weight(self.rrf_k) * weight),
+            ],
+        );
+        fused.truncate(limit);
         let mut views = Views::new();
         let ids = fused.iter().map(|(id, _)| *id);
         self.load(scope.org_id, &filter, ids, &mut views).await?;
-        keep_status(&mut views, req.status.as_deref());
+        keep_status(&mut views, status);
         Ok(RelatedPage {
             source_session_id: req.session_id,
-            hits: hits(&fused, &[&graph], &[], &views),
+            hits: hits(&fused, &[&graph], &meaning.sessions, &views),
+            complete: meaning.complete,
         })
     }
 
@@ -794,6 +1081,7 @@ fn chunk_ref(mention: &ChunkMention) -> ChunkRef {
     (mention.turn_id, mention.part)
 }
 
+#[derive(Clone)]
 struct Ranked {
     session_id: Uuid,
     /// The chunk that decides the rank.
@@ -804,10 +1092,12 @@ struct Ranked {
 }
 
 /// The sessions of a lookup, best first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Ranking {
     lookup: KeywordLookup,
     sessions: Vec<Ranked>,
+    /// Chunks per key before [`prune`](Self::prune), which rarity is from.
+    counts: HashMap<String, usize>,
 }
 
 impl Ranking {
@@ -852,7 +1142,23 @@ impl Ranking {
             .collect();
         sessions
             .sort_unstable_by(|a, b| by_score((a.score, a.session_id), (b.score, b.session_id)));
-        Self { lookup, sessions }
+        Self {
+            lookup,
+            sessions,
+            counts: HashMap::new(),
+        }
+    }
+
+    /// Keeps only what its sessions need, for the cache.
+    fn prune(&mut self) {
+        let keep: HashSet<Uuid> = self.sessions.iter().map(|s| s.session_id).collect();
+        for keyword in &mut self.lookup.keywords {
+            self.counts
+                .insert(keyword.key.clone(), keyword.chunks.len());
+            keyword.chunks.retain(|c| keep.contains(&c.session_id));
+        }
+        self.lookup.keywords.retain(|k| !k.chunks.is_empty());
+        self.lookup.sessions.retain(|id, _| keep.contains(id));
     }
 
     fn keep_status(&mut self, wanted: Option<&[SessionStatus]>) {
@@ -867,7 +1173,12 @@ impl Ranking {
     /// the session's best chunk if possible.
     fn keys_of(&self, wanted: &HashMap<Uuid, ChunkRef>) -> HashMap<Uuid, Vec<(&str, ChunkRef)>> {
         let mut keywords: Vec<_> = self.lookup.keywords.iter().collect();
-        keywords.sort_unstable_by_key(|k| (k.chunks.len(), &k.key));
+        keywords.sort_unstable_by_key(|k| {
+            (
+                self.counts.get(&k.key).copied().unwrap_or(k.chunks.len()),
+                &k.key,
+            )
+        });
         let mut found: HashMap<Uuid, Vec<(&str, ChunkRef)>> = HashMap::new();
         for keyword in keywords {
             let mut places: HashMap<Uuid, ChunkRef> = HashMap::new();
@@ -1091,6 +1402,14 @@ impl From<RecordStoreError> for QueryError {
             RecordStoreError::Full => Self::Internal(anyhow::anyhow!("record store full")),
         }
     }
+}
+
+fn graph_lists(graph: GraphSettings) -> Expiring<GraphKey, Arc<Ranking>> {
+    Expiring::new(graph.cache_ttl, graph.cache_entries)
+}
+
+fn chunk_counts() -> Expiring<(Uuid, ProjectsKey), u64> {
+    Expiring::new(Duration::from_secs(60), 1000)
 }
 
 #[cfg(test)]

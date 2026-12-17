@@ -291,6 +291,9 @@ pub struct SearchPage {
 pub struct RelatedPage {
     pub source_session_id: Uuid,
     pub hits: Vec<SearchHit>,
+    /// As in [`SearchPage::complete`]: false when the semantic list is missing
+    /// or may be.
+    pub complete: bool,
 }
 
 #[derive(Debug, Clone)]

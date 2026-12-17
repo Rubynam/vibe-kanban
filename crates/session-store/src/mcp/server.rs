@@ -102,7 +102,7 @@ impl SessionStoreMcp {
         let args = args.unwrap_or_default();
         Ok(match tool {
             SEARCH => map::ok_result(&session_api::search(query, auth, args).await?.0),
-            RELATED => map::ok_result(&session_api::related(query, auth, args).await?),
+            RELATED => map::ok_result(&session_api::related(query, auth, args).await?.0),
             GET => map::ok_result(&session_api::get(query, auth, args).await?),
             LIST => map::ok_result(&session_api::list(query, auth, args).await?),
             _ => {

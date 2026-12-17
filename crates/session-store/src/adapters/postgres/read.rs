@@ -476,6 +476,28 @@ impl RecordStore for PostgresRecordStore {
         revision(&mut conn, org_id).await
     }
 
+    async fn visible_chunks(&self, org_id: Uuid, filter: &SessionFilter) -> Result<u64> {
+        let projects = project_ids(&filter.projects);
+        let mut snapshot = self.snapshot().await?;
+        let hidden = hidden(&mut snapshot, org_id, filter, projects.as_deref()).await?;
+        // Not checked at build time: the query cache holds no new queries yet.
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM chunk c
+             JOIN turn t ON t.org_id = c.org_id AND t.id = c.turn_id
+             JOIN session s ON s.org_id = t.org_id AND s.id = t.session_id
+             WHERE c.org_id = $1
+                 AND ($2::uuid[] IS NULL OR s.project_id = ANY($2))
+                 AND NOT (s.id = ANY($3))",
+        )
+        .bind(org_id)
+        .bind(projects.as_deref())
+        .bind(&hidden)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(store_error)?;
+        Ok(count as u64)
+    }
+
     async fn memory_bytes(&self) -> Result<Option<u64>> {
         Ok(None)
     }

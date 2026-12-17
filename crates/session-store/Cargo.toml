@@ -30,6 +30,7 @@ chrono = { version = "0.4.44", features = ["serde"] }
 futures = "0.3"
 http = "1"
 jsonwebtoken = { version = "10.2.0", default-features = false, features = ["rust_crypto"] }
+lru = "0.16"
 qdrant-client = { version = "1.20.0", default-features = false }
 rand = "0.9"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "rustls"] }

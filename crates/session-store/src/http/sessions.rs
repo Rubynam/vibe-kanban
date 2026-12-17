@@ -77,10 +77,10 @@ async fn related(
     Authed(ctx, _): Authed<SessionsRead>,
     path: Result<Path<SessionPath>, PathRejection>,
     RawQuery(query): RawQuery,
-) -> Reply<RelatedSessionsOutput> {
+) -> Result<(Option<Extension<Incomplete>>, Json<RelatedSessionsOutput>), ApiError> {
     let args = url_args(query, path_args(path)?)?;
-    let found = session_api::related(state.query.as_ref(), &ctx, args).await?;
-    Ok(Json(found))
+    let (found, complete) = session_api::related(state.query.as_ref(), &ctx, args).await?;
+    Ok(((!complete).then_some(Extension(Incomplete)), Json(found)))
 }
 
 #[derive(Deserialize)]

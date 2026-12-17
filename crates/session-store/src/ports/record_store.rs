@@ -334,6 +334,10 @@ pub trait RecordStore: Send + Sync {
     /// The number of commits in the org since the store was created.
     async fn revision(&self, org_id: Uuid) -> Result<u64>;
 
+    /// How many chunks there are in the sessions `filter` admits: those
+    /// [`lookup_keywords`](Self::lookup_keywords) looks at.
+    async fn visible_chunks(&self, org_id: Uuid, filter: &SessionFilter) -> Result<u64>;
+
     /// Estimated bytes held for all orgs. A store with a memory cap keeps it
     /// at or below the cap after every commit. `None` for a store that does
     /// not keep the data in memory.

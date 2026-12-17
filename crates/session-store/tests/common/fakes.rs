@@ -33,6 +33,8 @@ pub struct Suggests {
     down: bool,
     /// The limit and the minimum score of each query.
     pub asked: Mutex<Vec<(u64, Option<f32>)>>,
+    /// The ids whose vectors were asked for.
+    pub asked_vectors: Mutex<Vec<Uuid>>,
 }
 
 /// Names `chunks`, best first. Its indexer is in standby, so no search is
@@ -132,6 +134,14 @@ impl VectorIndex for Suggests {
             return Err(VectorIndexError::Unavailable("down".into()));
         }
         Ok(self.hits.clone())
+    }
+
+    async fn vectors(&self, _: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>> {
+        self.asked_vectors.lock().unwrap().extend(ids);
+        if self.down {
+            return Err(VectorIndexError::Unavailable("down".into()));
+        }
+        Ok(ids.iter().map(|id| (*id, vec![1.0; 1024])).collect())
     }
 
     fn collection_name(&self, _: u32) -> String {

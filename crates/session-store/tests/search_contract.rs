@@ -21,7 +21,7 @@ use http_body_util::BodyExt;
 use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use session_store::{
-    auth::{Clock, provider::ProviderRegistry, sst},
+    auth::{Clock, ProjectScope, provider::ProviderRegistry, sst},
     config::SessionStoreConfig,
     domain::{KeepAll, SessionStatus},
     http, in_memory_auth,
@@ -36,7 +36,7 @@ use session_store::{
             GetRequest, ListPage, ListRequest, QueryError, QueryScope, RelatedPage, RelatedRequest,
             SearchPage, SearchRequest, SessionDetail, SessionQuery,
         },
-        search::Search,
+        search::{GraphSettings, Search},
         semantic::{SemanticSearch, SemanticSettings},
     },
     state::AppState,
@@ -151,6 +151,9 @@ impl RecordStore for WriteAfterRead {
             self.commit(org, &self.1).await;
         }
         found
+    }
+    async fn visible_chunks(&self, org: Uuid, filter: &SessionFilter) -> StoreResult<u64> {
+        self.0.visible_chunks(org, filter).await
     }
     async fn revision(&self, org: Uuid) -> StoreResult<u64> {
         self.0.revision(org).await
@@ -867,8 +870,16 @@ impl SessionQuery for Nothing {
             clarification: None,
         })
     }
-    async fn related(&self, _: &QueryScope, _: RelatedRequest) -> Result<RelatedPage, QueryError> {
-        unreachable!()
+    async fn related(
+        &self,
+        _: &QueryScope,
+        req: RelatedRequest,
+    ) -> Result<RelatedPage, QueryError> {
+        Ok(RelatedPage {
+            source_session_id: req.session_id,
+            hits: Vec::new(),
+            complete: self.complete,
+        })
     }
     async fn get(&self, _: &QueryScope, _: GetRequest) -> Result<SessionDetail, QueryError> {
         unreachable!()
@@ -892,6 +903,10 @@ async fn only_a_complete_search_has_a_revision() {
         let page = json!({"size": 10, "number": 1, "has_more": false, "next_cursor": null});
         assert_eq!(reply.body["items"], json!([]));
         assert_eq!(reply.body["page"], page);
+        // G2: related too.
+        let related = server.get(&format!("{}/related", path(1))).await;
+        assert_eq!(related.status, 200);
+        assert_eq!(related.headers.contains_key("x-store-revision"), complete);
     }
 }
 
@@ -1574,4 +1589,331 @@ async fn near_misses_are_offered_not_returned() {
     let c = clarify(&server, json!({"query": "zebra giraffe"})).await;
     assert_eq!(c["reason"], "semantic_degraded");
     assert_eq!(c["ask_for"], json!(["exact_terms", "error_message"]));
+}
+
+// ------------------------------------------------------------ graph (G1–G4)
+
+/// Passes everything on, and notes the chunk cap of each graph lookup.
+struct Counted(Arc<dyn Records>, Mutex<Vec<usize>>);
+
+#[async_trait]
+impl RecordStore for Counted {
+    async fn begin(&self, org: Uuid) -> StoreResult<Box<dyn RecordTx>> {
+        self.0.begin(org).await
+    }
+    async fn check(&self) -> StoreResult<()> {
+        self.0.check().await
+    }
+    async fn sessions(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+    ) -> StoreResult<HashMap<Uuid, Arc<SessionView>>> {
+        self.0.sessions(org, ids, filter).await
+    }
+    async fn locate_chunks(
+        &self,
+        org: Uuid,
+        ids: &[Uuid],
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+    ) -> StoreResult<Vec<ChunkLocation>> {
+        self.0.locate_chunks(org, ids, filter, status).await
+    }
+    async fn aliases(&self, org: Uuid, key: &str) -> StoreResult<Vec<String>> {
+        self.0.aliases(org, key).await
+    }
+    async fn session(&self, org: Uuid, id: Uuid) -> StoreResult<Option<Arc<SessionView>>> {
+        self.0.session(org, id).await
+    }
+    async fn project(&self, org: Uuid, id: Uuid) -> StoreResult<Option<ProjectRecord>> {
+        self.0.project(org, id).await
+    }
+    async fn list_sessions(
+        &self,
+        org: Uuid,
+        filter: &SessionFilter,
+        status: Option<&[SessionStatus]>,
+        after: Option<(DateTime<Utc>, Uuid)>,
+        limit: usize,
+    ) -> StoreResult<Vec<Arc<SessionView>>> {
+        self.0
+            .list_sessions(org, filter, status, after, limit)
+            .await
+    }
+    async fn lookup_keywords(
+        &self,
+        org: Uuid,
+        keys: &[String],
+        filter: &SessionFilter,
+        max_chunks: Option<usize>,
+    ) -> StoreResult<KeywordLookup> {
+        self.1.lock().unwrap().extend(max_chunks);
+        self.0.lookup_keywords(org, keys, filter, max_chunks).await
+    }
+    async fn visible_chunks(&self, org: Uuid, filter: &SessionFilter) -> StoreResult<u64> {
+        self.0.visible_chunks(org, filter).await
+    }
+    async fn revision(&self, org: Uuid) -> StoreResult<u64> {
+        self.0.revision(org).await
+    }
+    async fn memory_bytes(&self) -> StoreResult<Option<u64>> {
+        self.0.memory_bytes().await
+    }
+    async fn stats(&self) -> StoreResult<StoreStats> {
+        self.0.stats().await
+    }
+}
+
+/// A server whose search reads through a [`Counted`] store.
+fn counted(
+    records: Arc<dyn Records>,
+    graph: GraphSettings,
+    semantic: Option<SemanticSearch>,
+) -> (Server, Arc<Counted>) {
+    let store = Arc::new(Counted(records.clone(), Mutex::default()));
+    let search = Search::new(store.clone(), Arc::new(KeepAll))
+        .with_graph(graph)
+        .with_semantic(semantic);
+    (Server::asking(records, Arc::new(search)), store)
+}
+
+/// G1: a query with no keyword hit still links sessions, through meaning.
+#[tokio::test]
+async fn meaning_seeds_the_graph_too() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain.add(1, None, "pelican heron gull", "").await;
+    // Shares two words with 1, but nothing with the query.
+    plain.add(2, None, "pelican heron", "").await;
+    plain.add(3, None, "puffin", "").await;
+    let scored = [(chunks(&records, 1).await[0], 0.8)];
+    let (semantic, _) = common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+
+    let mcp = server
+        .tool("search_sessions", &json!({"query": "seabirds"}))
+        .await;
+    assert_eq!(ids(&mcp), [id(1), id(2)], "{mcp}");
+    // REST runs no graph.
+    let rest = server.search(json!({"query": "seabirds"})).await.ok();
+    assert_eq!(ids(&rest), [id(1)]);
+
+    // Without semantic seeds, nothing is linked.
+    let no_seeds = GraphSettings {
+        semantic_seeds: 0,
+        ..GraphSettings::default()
+    };
+    let scored = [(chunks(&records, 1).await[0], 0.8)];
+    let (semantic, _) = common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let (server, _) = counted(records, no_seeds, Some(semantic));
+    let mcp = server
+        .tool("search_sessions", &json!({"query": "seabirds"}))
+        .await;
+    assert_eq!(ids(&mcp), [id(1)]);
+}
+
+/// G1: a session both lists found is direct, never also linked.
+#[tokio::test]
+async fn a_linked_session_is_never_also_direct() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain.add(1, None, "walrus pelican heron", "").await;
+    plain.add(2, None, "pelican heron", "").await;
+    plain.add(3, None, "pelican heron gull", "").await;
+    // 2 is found by meaning too: it may not get graph points on top.
+    let scored = [(chunks(&records, 2).await[0], 0.8)];
+    let (semantic, _) = common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records, Some(semantic));
+    let mcp = server
+        .tool("search_sessions", &json!({"query": "walrus"}))
+        .await;
+    let items = mcp["items"].as_array().unwrap();
+    assert_eq!(ids(&mcp), [id(1), id(2), id(3)], "{mcp}");
+    // 2 has only its similarity, so no matched keyword; 3 only words.
+    assert_eq!(items[1]["matched_keywords"], json!([]));
+    assert!(!items[2]["matched_keywords"].as_array().unwrap().is_empty());
+}
+
+/// G2: related sessions say the same thing, also in other words.
+#[tokio::test]
+async fn related_finds_by_meaning_too() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain
+        .add(1, None, "login fails in the oauth callback", "")
+        .await;
+    plain
+        .add(2, None, "refresh tokens for the oauth callback", "")
+        .await;
+    // No shared words with 1.
+    plain
+        .add(3, None, "sign-in breaks after redirect", "")
+        .await;
+    let source = chunks(&records, 1).await;
+    let scored = [
+        // The source is never related to itself.
+        (source[0], 0.99),
+        (chunks(&records, 3).await[0], 0.8),
+    ];
+    let (semantic, index) =
+        common::fakes::suggest_scored(scored, SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(semantic));
+    let related = server.get(&format!("{}/related", path(1))).await;
+    assert!(
+        !related.headers.contains_key("x-store-revision"),
+        "standby index"
+    );
+    let related = related.ok();
+    let found = ids(&related);
+    assert!(
+        found.contains(&id(2)) && found.contains(&id(3)),
+        "{related}"
+    );
+    assert!(!found.contains(&id(1)));
+    assert_eq!(*index.asked_vectors.lock().unwrap(), source);
+
+    // Index down: the graph alone, and not complete.
+    let down = common::fakes::index_down(SemanticSettings::default()).await;
+    let server = meaning(records.clone(), Some(down));
+    let related = server.get(&format!("{}/related", path(1))).await;
+    assert!(!related.headers.contains_key("x-store-revision"));
+    assert_eq!(ids(&related.ok()), [id(2)]);
+
+    // Without search by meaning: the graph alone, and complete.
+    let server = meaning(records, None);
+    let related = server.get(&format!("{}/related", path(1))).await;
+    assert!(related.headers.contains_key("x-store-revision"));
+    assert_eq!(ids(&related.ok()), [id(2)]);
+    // MCP keeps its shape.
+    let mcp = server
+        .tool("related_sessions", &json!({"session_id": id(1)}))
+        .await;
+    assert_eq!(ids(&mcp), [id(2)]);
+}
+
+/// G3: the key cap grows with the visible chunks, from 200.
+#[tokio::test]
+async fn the_key_cap_grows_with_the_org() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain.add(1, None, "walrus commonword rareword", "").await;
+    // Shares `rareword` and `commonword` with 1, but no pair of words.
+    plain.add(2, None, "rareword kiwi commonword", "").await;
+    for n in 3..=252 {
+        plain
+            .add(n, None, &format!("commonword filler{n}"), "")
+            .await;
+    }
+    let search = |server: Server| async move {
+        server
+            .tool("search_sessions", &json!({"query": "walrus"}))
+            .await
+    };
+    // 252 visible chunks: 1% is below the floor of 200, so `commonword`,
+    // in 252 chunks, is too common, and 2 shares one word only.
+    let (server, store) = counted(records.clone(), GraphSettings::default(), None);
+    assert_eq!(ids(&search(server).await), [id(1)]);
+    assert_eq!(*store.1.lock().unwrap(), [200]);
+
+    // The same org at a larger share: 252 chunks, so `commonword` counts.
+    let all = GraphSettings {
+        max_share: 1.0,
+        ..GraphSettings::default()
+    };
+    let (server, store) = counted(records.clone(), all, None);
+    assert_eq!(ids(&search(server).await), [id(1), id(2)]);
+    assert_eq!(*store.1.lock().unwrap(), [252]);
+
+    // ... but never past the ceiling.
+    let low_ceiling = GraphSettings {
+        max_share: 1.0,
+        max_chunks_ceil: 200,
+        ..GraphSettings::default()
+    };
+    let (server, store) = counted(records.clone(), low_ceiling, None);
+    assert_eq!(ids(&search(server).await), [id(1)]);
+    assert_eq!(*store.1.lock().unwrap(), [200]);
+
+    // Rounded up: 0.9 × 252 = 226.8.
+    let most = GraphSettings {
+        max_share: 0.9,
+        ..GraphSettings::default()
+    };
+    let (server, store) = counted(records.clone(), most, None);
+    search(server).await;
+    assert_eq!(*store.1.lock().unwrap(), [227]);
+
+    // The count is of what the scope sees.
+    let ours = plain.project(ORG_A, 1).await;
+    plain.add(300, Some(ours), "walrus", "").await;
+    let only = |p: Uuid| SessionFilter {
+        projects: ProjectScope::Only([p].into()),
+        retention: Arc::new(KeepAll),
+    };
+    assert_eq!(records.visible_chunks(ORG_A, &only(ours)).await.unwrap(), 1);
+    assert_eq!(records.visible_chunks(ORG_A, &only(X)).await.unwrap(), 0);
+}
+
+/// G4: the graph list is cached per revision; a miss gives the same list.
+#[tokio::test]
+async fn the_graph_list_is_cached_until_a_change() {
+    let records = common::records().await;
+    let plain = Server::reading(records.clone(), records.clone());
+    plain.add(1, None, "walrus pelican heron", "").await;
+    plain.add(2, None, "walrus", "").await;
+    for n in 3..=6 {
+        plain.add(n, None, &format!("pelican heron n{n}"), "").await;
+    }
+    let (server, store) = counted(records.clone(), GraphSettings::default(), None);
+    let graph_lookups = || store.1.lock().unwrap().len();
+    let first = server
+        .tool("search_sessions", &json!({"query": "walrus", "limit": 2}))
+        .await;
+    assert_eq!(graph_lookups(), 1);
+    assert!(first["next_cursor"].is_string(), "{first}");
+    let args = json!({"query": "walrus", "limit": 2, "cursor": first["next_cursor"]});
+    let second = server.tool("search_sessions", &args).await;
+    assert_eq!(graph_lookups(), 1, "page 2 recomputed the graph");
+    let all: Vec<Uuid> = [ids(&first), ids(&second)].concat();
+    assert_eq!(
+        all,
+        [1, 2, 3, 4].map(id),
+        "pages 1 and 2 hold different sessions"
+    );
+
+    // A change elsewhere is a new revision: computed again, the same list.
+    plain.add(99, None, "unrelated", "").await;
+    let again = server
+        .tool("search_sessions", &json!({"query": "walrus", "limit": 2}))
+        .await;
+    assert_eq!(graph_lookups(), 2);
+    assert_eq!(ids(&again), ids(&first));
+
+    // No cache: every page computes it, with the same pages.
+    let off = GraphSettings {
+        cache_entries: 0,
+        ..GraphSettings::default()
+    };
+    let (uncached, store) = counted(records, off, None);
+    let first = uncached
+        .tool("search_sessions", &json!({"query": "walrus", "limit": 2}))
+        .await;
+    let args = json!({"query": "walrus", "limit": 2, "cursor": first["next_cursor"]});
+    let second = uncached.tool("search_sessions", &args).await;
+    assert_eq!(store.1.lock().unwrap().len(), 2);
+    assert_eq!([ids(&first), ids(&second)].concat(), all);
+
+    // Another scope is another key: a narrower one never sees the broad list.
+    let ours = plain.project(ORG_A, 1).await;
+    plain.add(7, Some(ours), "walrus pelican heron", "").await;
+    let broad = server
+        .tool("search_sessions", &json!({"query": "walrus"}))
+        .await;
+    assert!(ids(&broad).contains(&id(3)), "{broad}");
+    let cached = server;
+    let narrow = json!({"query": "walrus", "project_id": ours});
+    let narrow = cached.tool("search_sessions", &narrow).await;
+    assert_eq!(ids(&narrow), [id(7)], "{narrow}");
 }

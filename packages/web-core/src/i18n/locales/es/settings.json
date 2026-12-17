@@ -28,7 +28,9 @@
         "remote-projects": "Proyectos",
         "remote-projectsDesc": "Gestionar proyectos",
         "machineSettings": "Machine Settings",
-        "accountSettings": "Account Settings"
+        "accountSettings": "Account Settings",
+        "session-store": "Session-store",
+        "session-storeDesc": "Inicia sesión en el almacén de sesiones"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "Inicia sesión en session-store para buscar y leer tus sesiones de programación.",
+      "loading": "Comprobando el inicio de sesión…",
+      "statusError": "No se pudo comprobar el inicio de sesión en session-store.",
+      "retry": "Reintentar",
+      "off": {
+        "title": "Session-store no está configurado.",
+        "description": "Define estas variables para el servidor local y reinícialo:"
+      },
+      "signedOut": {
+        "description": "No has iniciado sesión en session-store."
+      },
+      "signedIn": {
+        "email": "Correo electrónico",
+        "orgId": "ID de la organización"
+      },
+      "signIn": "Iniciar sesión",
+      "signOut": "Cerrar sesión",
+      "dialog": {
+        "title": "Iniciar sesión en session-store",
+        "description": "Inicia sesión con una cuenta que pertenezca a la organización configurada.",
+        "waitingTitle": "Completa el inicio de sesión",
+        "waitingDescription": "Se ha abierto una ventana emergente para iniciar sesión.",
+        "waiting": "Esperando el inicio de sesión…",
+        "popupInstructions": "Si la ventana emergente no se abrió, revisa el bloqueador de ventanas emergentes.",
+        "back": "Atrás",
+        "successTitle": "Sesión iniciada",
+        "signedInAs": "Sesión iniciada como {{email}}",
+        "errorTitle": "Error al iniciar sesión",
+        "tryAgain": "Intentar de nuevo",
+        "closedEarly": "La ventana de inicio de sesión se cerró antes de completarlo. Si indicaba que tu cuenta no pertenece a la organización, inicia sesión con una que sí pertenezca.",
+        "initFailed": "No se pudo iniciar el inicio de sesión.",
+        "statusFailed": "No se pudo comprobar el estado del inicio de sesión.",
+        "popupBlocked": "Se bloqueó la ventana emergente de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo."
       }
     }
   },

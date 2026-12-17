@@ -184,6 +184,7 @@ async fn the_proxy_forwards_store_headers_and_sets_no_store() {
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(res.headers()["cache-control"], "no-store");
+    assert_eq!(code(res).await, "route_not_proxied");
     let res = call(
         app.clone(),
         "POST",

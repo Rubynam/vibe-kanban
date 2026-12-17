@@ -28,7 +28,9 @@
         "remote-projects": "Projets",
         "remote-projectsDesc": "Gérer les projets",
         "machineSettings": "Machine Settings",
-        "accountSettings": "Account Settings"
+        "accountSettings": "Account Settings",
+        "session-store": "Session-store",
+        "session-storeDesc": "Connexion au magasin de sessions"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "Connectez-vous à session-store pour rechercher et lire vos sessions de code.",
+      "loading": "Vérification de la connexion…",
+      "statusError": "Impossible de vérifier la connexion à session-store.",
+      "retry": "Réessayer",
+      "off": {
+        "title": "Session-store n'est pas configuré.",
+        "description": "Définissez ces variables pour le serveur local, puis redémarrez-le :"
+      },
+      "signedOut": {
+        "description": "Vous n'êtes pas connecté à session-store."
+      },
+      "signedIn": {
+        "email": "E-mail",
+        "orgId": "ID de l'organisation"
+      },
+      "signIn": "Se connecter",
+      "signOut": "Se déconnecter",
+      "dialog": {
+        "title": "Se connecter à session-store",
+        "description": "Connectez-vous avec un compte membre de l'organisation configurée.",
+        "waitingTitle": "Terminer la connexion",
+        "waitingDescription": "Une fenêtre contextuelle a été ouverte pour la connexion.",
+        "waiting": "En attente de la connexion…",
+        "popupInstructions": "Si la fenêtre contextuelle ne s'est pas ouverte, vérifiez votre bloqueur de fenêtres contextuelles.",
+        "back": "Retour",
+        "successTitle": "Connecté",
+        "signedInAs": "Connecté en tant que {{email}}",
+        "errorTitle": "Échec de la connexion",
+        "tryAgain": "Réessayer",
+        "closedEarly": "La fenêtre de connexion s'est fermée avant la fin. Si elle indiquait que votre compte n'appartient pas à l'organisation, connectez-vous avec un compte qui en fait partie.",
+        "initFailed": "Impossible de démarrer la connexion.",
+        "statusFailed": "Impossible de vérifier l'état de la connexion.",
+        "popupBlocked": "La fenêtre de connexion a été bloquée. Autorisez les fenêtres contextuelles pour ce site et réessayez."
       }
     }
   },

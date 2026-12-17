@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use ts_rs::TS;
 use utils::jwt::extract_expiration;
 use uuid::Uuid;
 
@@ -81,7 +82,7 @@ impl SessionStoreAuthError {
             Self::HandoffExpired => "handoff_expired",
             Self::OrgMismatch => "org_mismatch",
             Self::Rejected { code, .. } => code,
-            Self::RouteNotAllowed => "not_found",
+            Self::RouteNotAllowed => "route_not_proxied",
             Self::ForbiddenScope => "forbidden_scope",
             Self::BadResponse => "bad_response",
             Self::Storage(_) => "internal",
@@ -146,7 +147,8 @@ impl PendingHandoffs {
 // ----------------------------------------------------------- wire types ---
 
 /// Answer of `POST /api/session-store/auth/init`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(rename = "SessionStoreInitResponse")]
 pub struct InitResponse {
     pub handoff_id: Uuid,
     pub authorize_url: String,
@@ -192,7 +194,8 @@ pub struct Profile {
 }
 
 /// Answer of `GET /api/session-store/auth/status`. Never holds a token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(rename = "SessionStoreAuthStatus")]
 pub struct AuthStatus {
     pub configured: bool,
     pub signed_in: bool,

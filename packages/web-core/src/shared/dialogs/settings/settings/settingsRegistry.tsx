@@ -5,6 +5,7 @@ import {
   CloudIcon,
   CpuIcon,
   PlugIcon,
+  DatabaseIcon,
 } from '@phosphor-icons/react';
 import type { Icon } from '@phosphor-icons/react';
 import { GeneralSettingsSection } from './GeneralSettingsSection';
@@ -13,9 +14,16 @@ import { OrganizationsSettingsSection } from './OrganizationsSettingsSection';
 import { RemoteProjectsSettingsSection } from './RemoteProjectsSettingsSection';
 import { AgentsSettingsSection } from './AgentsSettingsSection';
 import { McpSettingsSection } from './McpSettingsSection';
+import { SessionStoreSettingsSection } from './SessionStoreSettingsSection';
 
 export type SettingsSectionType =
-  'general' | 'repos' | 'organizations' | 'remote-projects' | 'agents' | 'mcp';
+  | 'general'
+  | 'repos'
+  | 'organizations'
+  | 'remote-projects'
+  | 'agents'
+  | 'mcp'
+  | 'session-store';
 
 export type SettingsSectionGroup = 'host' | 'universal';
 
@@ -27,6 +35,7 @@ export type SettingsSectionInitialState = {
     { organizationId?: string; projectId?: string } | undefined;
   agents: { executor?: string; variant?: string } | undefined;
   mcp: undefined;
+  'session-store': undefined;
 };
 
 export interface SettingsSectionDefinition {
@@ -40,6 +49,7 @@ export const SETTINGS_SECTION_DEFINITIONS: SettingsSectionDefinition[] = [
   { id: 'repos', icon: GitBranchIcon, group: 'host' },
   { id: 'agents', icon: CpuIcon, group: 'host' },
   { id: 'mcp', icon: PlugIcon, group: 'host' },
+  { id: 'session-store', icon: DatabaseIcon, group: 'host' },
   { id: 'organizations', icon: BuildingsIcon, group: 'universal' },
   { id: 'remote-projects', icon: CloudIcon, group: 'universal' },
 ];
@@ -80,6 +90,8 @@ export function renderSettingsSection(
       return <AgentsSettingsSection />;
     case 'mcp':
       return <McpSettingsSection />;
+    case 'session-store':
+      return <SessionStoreSettingsSection />;
     default:
       return <GeneralSettingsSection />;
   }

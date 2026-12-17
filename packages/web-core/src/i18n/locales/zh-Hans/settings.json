@@ -28,7 +28,9 @@
         "remote-projects": "项目",
         "remote-projectsDesc": "管理项目",
         "machineSettings": "Machine Settings",
-        "accountSettings": "Account Settings"
+        "accountSettings": "Account Settings",
+        "session-store": "Session-store",
+        "session-storeDesc": "登录会话存储"
       }
     },
     "general": {
@@ -583,6 +585,43 @@
         "title": "Sign in required",
         "description": "Sign in to manage your remote projects.",
         "action": "Sign in"
+      }
+    },
+    "sessionStore": {
+      "title": "Session-store",
+      "description": "登录 session-store 以搜索和阅读你的编码会话。",
+      "loading": "正在检查登录状态…",
+      "statusError": "无法检查 session-store 登录状态。",
+      "retry": "重试",
+      "off": {
+        "title": "session-store 未配置。",
+        "description": "请为本地服务器设置以下变量，然后重启："
+      },
+      "signedOut": {
+        "description": "你尚未登录 session-store。"
+      },
+      "signedIn": {
+        "email": "邮箱",
+        "orgId": "组织 ID"
+      },
+      "signIn": "登录",
+      "signOut": "退出登录",
+      "dialog": {
+        "title": "登录 session-store",
+        "description": "请使用属于已配置组织的账号登录。",
+        "waitingTitle": "完成登录",
+        "waitingDescription": "已打开一个弹出窗口用于登录。",
+        "waiting": "正在等待登录…",
+        "popupInstructions": "如果弹出窗口没有打开，请检查弹窗拦截设置。",
+        "back": "返回",
+        "successTitle": "已登录",
+        "signedInAs": "已以 {{email}} 登录",
+        "errorTitle": "登录失败",
+        "tryAgain": "重试",
+        "closedEarly": "登录窗口在完成前已关闭。如果它提示你的账号不属于该组织，请使用属于该组织的账号登录。",
+        "initFailed": "无法开始登录。",
+        "statusFailed": "无法检查登录状态。",
+        "popupBlocked": "登录弹出窗口被拦截。请允许此网站的弹出窗口后重试。"
       }
     }
   },

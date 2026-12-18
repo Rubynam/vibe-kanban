@@ -2,8 +2,12 @@
 // that can be told to fail, and canned session-store bodies.
 
 import type {
+  ClarificationDto,
   GetSessionOutput,
+  SearchMode,
+  SearchTicketsOutput,
   SessionHitDto,
+  TicketDto,
 } from 'shared/session-store-types';
 
 /** An in-memory stand-in for `sessionStorage`; pass `.asStorage()`. */
@@ -79,6 +83,49 @@ export function hit(id: string, snippet = 'a snippet'): SessionHitDto {
     score: 0.5,
     matched_keywords: ['cache'],
     snippet,
+  };
+}
+
+export function ticket(id: string, text = 'a snippet'): TicketDto {
+  return {
+    ticket_id: id,
+    title: `session ${id}`,
+    content: { source: 'prompt', text },
+    status: 'idle',
+    created_at: '2026-12-11T10:00:00Z',
+    updated_at: '2026-12-11T10:05:00Z',
+    match: { by: ['keyword'], matched_keywords: ['cache'], similarity: null },
+  };
+}
+
+/** A REST search answer: page `number` of 10 tickets. */
+export function tickets(
+  ids: string[],
+  options: {
+    text?: string;
+    next?: string | null;
+    number?: number;
+    mode?: SearchMode;
+    clarification?: ClarificationDto | null;
+  } = {}
+): SearchTicketsOutput {
+  const next = options.next === undefined ? null : options.next;
+  const mode = options.mode ?? 'hybrid';
+  return {
+    items: ids.map((id) => ticket(id, options.text)),
+    page: {
+      size: 10,
+      number: options.number ?? 1,
+      has_more: next !== null,
+      next_cursor: next,
+    },
+    meta: {
+      mode,
+      effective_mode: mode,
+      degraded_reason: null,
+      paraphrase_threshold: 0.5,
+    },
+    clarification: options.clarification ?? null,
   };
 }
 

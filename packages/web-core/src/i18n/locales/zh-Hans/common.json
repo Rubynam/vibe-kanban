@@ -575,5 +575,75 @@
     "submitting": "正在提交回答...",
     "answeredCount": "已回答{{count}}个问题",
     "answeredCount_other": "已回答{{count}}个问题"
+  },
+  "sessionSearch": {
+    "title": "搜索过去的会话",
+    "description": "按关键词、含义或两者查找过去编码会话中的工单。",
+    "placeholder": "描述你要找的内容",
+    "search": "搜索",
+    "modeLabel": "搜索模式",
+    "modes": {
+      "hybrid": "两者",
+      "keyword": "关键词",
+      "paraphrase": "含义"
+    },
+    "loading": "搜索中…",
+    "loadMore": "加载更多",
+    "empty": "未找到工单。",
+    "failed": "搜索失败，请重试。",
+    "semanticUnavailable": "目前无法按含义搜索。请尝试“两者”或“关键词”。",
+    "keywordOnly": "目前无法按含义搜索：这些结果仅按关键词匹配。",
+    "untitled": "无标题",
+    "similarity": "相似度 {{value}}%",
+    "matchedBy": {
+      "keyword": "关键词",
+      "paraphrase": "含义"
+    },
+    "signIn": {
+      "description": "请在设置中登录 session-store 以搜索过去的会话。",
+      "openSettings": "打开设置"
+    },
+    "detail": {
+      "back": "返回结果",
+      "readOnly": "此会话不在本机上。只读。",
+      "loadFailed": "无法加载此会话。",
+      "openFailed": "无法打开此会话。"
+    },
+    "clarify": {
+      "answerPlaceholder": "补充一个细节",
+      "answer": "重新搜索",
+      "candidates": "相近结果",
+      "reason": {
+        "filtered_out": "有匹配结果，但被状态筛选隐藏了。要放宽状态筛选吗？",
+        "near_miss": "没有足够接近的结果。是其中之一吗？或者可以补充细节吗？",
+        "semantic_degraded": "无法按含义搜索，且没有匹配的关键词。可以补充确切的词吗？",
+        "no_keywords": "查询中没有可搜索的词。可以补充一些吗？",
+        "too_short": "查询太短，无法搜索。可以再多说一些吗？",
+        "no_match": "没有匹配结果。可以补充细节吗？",
+        "give_up": "仍然没有结果。请换个说法或换一种搜索模式。"
+      },
+      "askFor": {
+        "error_message": "错误信息",
+        "feature_or_screen": "功能或界面",
+        "file_or_component": "文件或组件",
+        "time_range": "发生时间",
+        "project": "项目",
+        "status": "会话状态",
+        "expected_vs_actual": "预期结果和实际结果",
+        "exact_terms": "使用过的确切词语",
+        "confirm_candidate": "是否为某个相近结果",
+        "widen_status": "更多状态"
+      }
+    },
+    "unavailable": "目前无法连接 session-store，请稍后再试。",
+    "statusCount": "{{status}}：{{count}}",
+    "status": {
+      "todo": "待办",
+      "pending": "等待中",
+      "running": "运行中",
+      "idle": "空闲",
+      "failed": "失败",
+      "done": "完成"
+    }
   }
 }

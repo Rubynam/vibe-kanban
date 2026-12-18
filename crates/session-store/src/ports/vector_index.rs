@@ -97,4 +97,8 @@ pub trait VectorIndex: Send + Sync {
 
     /// Best first. No projects means no hits.
     async fn search(&self, org_id: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>>;
+
+    /// The vectors of those of the points `ids` of the org that the active
+    /// collection has, in no particular order.
+    async fn vectors(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>>;
 }

@@ -15,7 +15,10 @@ use crate::{
     auth::jwt::MAX_AGENT_TTL_SECS,
     domain::EmbedderType,
     mcp::DEFAULT_MAX_LEGACY_SESSIONS,
-    services::{search::DEFAULT_RRF_K, semantic::SemanticSettings},
+    services::{
+        search::{DEFAULT_RRF_K, GraphSettings},
+        semantic::SemanticSettings,
+    },
 };
 
 pub const ENV_PREFIX: &str = "SESSION_STORE_";
@@ -35,6 +38,13 @@ pub const VAR_SEMANTIC_WEIGHT: &str = "SESSION_STORE_SEMANTIC_WEIGHT";
 pub const VAR_SEMANTIC_MIN_SCORE: &str = "SESSION_STORE_SEMANTIC_MIN_SCORE";
 pub const VAR_SEMANTIC_MAX_SESSIONS: &str = "SESSION_STORE_SEMANTIC_MAX_SESSIONS";
 pub const VAR_SEMANTIC_DEADLINE: &str = "SESSION_STORE_SEMANTIC_DEADLINE_MS";
+pub const VAR_GRAPH_SEMANTIC_SEEDS: &str = "SESSION_STORE_GRAPH_SEMANTIC_SEEDS";
+pub const VAR_GRAPH_MAX_SHARE: &str = "SESSION_STORE_GRAPH_MAX_SHARE";
+pub const VAR_GRAPH_MAX_CHUNKS_CEIL: &str = "SESSION_STORE_GRAPH_MAX_CHUNKS_CEIL";
+pub const VAR_GRAPH_CACHE_TTL: &str = "SESSION_STORE_GRAPH_CACHE_TTL_SECS";
+pub const VAR_GRAPH_CACHE_ENTRIES: &str = "SESSION_STORE_GRAPH_CACHE_ENTRIES";
+pub const VAR_CLARIFY_FLOOR: &str = "SESSION_STORE_CLARIFY_FLOOR";
+pub const VAR_CLARIFY_MAX_CANDIDATES: &str = "SESSION_STORE_CLARIFY_MAX_CANDIDATES";
 pub const VAR_MAX_BYTES: &str = "SESSION_STORE_MAX_BYTES";
 pub const VAR_MAX_SESSIONS: &str = "SESSION_STORE_MAX_SESSIONS";
 pub const VAR_MCP_LEGACY_SESSIONS: &str = "SESSION_STORE_MCP_LEGACY_SESSIONS";
@@ -133,6 +143,8 @@ pub struct SessionStoreConfig {
     pub index: Option<IndexConfig>,
     /// The `k` that search fuses its ranked lists with.
     pub rrf_k: u16,
+    /// With or without an index.
+    pub graph: GraphSettings,
     /// The cap on the sessions kept in memory.
     pub max_bytes: u64,
     pub max_sessions: Option<u64>,
@@ -185,6 +197,7 @@ impl SessionStoreConfig {
         let index = IndexConfig::from_vars(&vars, database_url.is_some())?;
 
         let rrf_k = vars.integer(VAR_RRF_K, DEFAULT_RRF_K.into(), 1..=1000)? as u16;
+        let graph = graph_settings(&vars)?;
 
         let max_bytes = match vars.get(VAR_MAX_BYTES) {
             None => DEFAULT_MAX_BYTES,
@@ -213,6 +226,7 @@ impl SessionStoreConfig {
             database_url,
             index,
             rrf_k,
+            graph,
             max_bytes,
             max_sessions,
             mcp_legacy_sessions,
@@ -280,13 +294,55 @@ impl IndexConfig {
     }
 }
 
+fn graph_settings(vars: &Vars) -> Result<GraphSettings, ConfigError> {
+    let default = GraphSettings::default();
+    Ok(GraphSettings {
+        semantic_seeds: vars.integer(
+            VAR_GRAPH_SEMANTIC_SEEDS,
+            default.semantic_seeds as i64,
+            0..=10,
+        )? as usize,
+        max_share: vars.decimal(VAR_GRAPH_MAX_SHARE, default.max_share, 0.0..=0.1)?,
+        max_chunks_ceil: vars.integer(
+            VAR_GRAPH_MAX_CHUNKS_CEIL,
+            default.max_chunks_ceil as i64,
+            200..=20_000,
+        )? as usize,
+        cache_ttl: Duration::from_secs(vars.integer(
+            VAR_GRAPH_CACHE_TTL,
+            default.cache_ttl.as_secs() as i64,
+            0..=3600,
+        )? as u64),
+        cache_entries: vars.integer(
+            VAR_GRAPH_CACHE_ENTRIES,
+            default.cache_entries as i64,
+            0..=1_000_000,
+        )? as usize,
+    })
+}
+
 fn semantic_settings(vars: &Vars) -> Result<SemanticSettings, ConfigError> {
     let default = SemanticSettings::default();
     let max_sessions = default.max_sessions as i64;
     let deadline = default.deadline.as_millis() as i64;
+    let candidates = default.clarify_candidates as i64;
+    let min_score = vars.decimal(VAR_SEMANTIC_MIN_SCORE, default.min_score, 0.0..=1.0)?;
+    // A low threshold leaves no room below it: no near misses then, unless set.
+    let floor = default.clarify_floor.min(min_score);
+    let clarify_floor = vars.decimal(VAR_CLARIFY_FLOOR, floor, 0.0..=1.0)?;
+    if vars.get(VAR_CLARIFY_FLOOR).is_some() && clarify_floor >= min_score {
+        return Err(ConfigError::InvalidVar {
+            var: VAR_CLARIFY_FLOOR,
+            reason: format!(
+                "must be below {VAR_SEMANTIC_MIN_SCORE} ({min_score}), got {clarify_floor}"
+            ),
+        });
+    }
     Ok(SemanticSettings {
         weight: vars.decimal(VAR_SEMANTIC_WEIGHT, default.weight, 0.01..=10.0)?,
-        min_score: vars.decimal(VAR_SEMANTIC_MIN_SCORE, default.min_score, 0.0..=1.0)?,
+        min_score,
+        clarify_floor,
+        clarify_candidates: vars.integer(VAR_CLARIFY_MAX_CANDIDATES, candidates, 0..=5)? as usize,
         max_sessions: vars.integer(VAR_SEMANTIC_MAX_SESSIONS, max_sessions, 1..=100)? as usize,
         deadline: Duration::from_millis(vars.integer(
             VAR_SEMANTIC_DEADLINE,
@@ -743,6 +799,39 @@ mod tests {
     }
 
     #[test]
+    fn graph_settings_apply_without_an_index_and_are_bounded() {
+        let graph =
+            |extra: &[(&str, &str)]| SessionStoreConfig::from_vars(with(extra)).unwrap().graph;
+        assert_eq!(graph(&[]), GraphSettings::default());
+        let other = graph(&[
+            (VAR_GRAPH_SEMANTIC_SEEDS, "0"),
+            (VAR_GRAPH_MAX_SHARE, "0.1"),
+            (VAR_GRAPH_MAX_CHUNKS_CEIL, "200"),
+            (VAR_GRAPH_CACHE_TTL, "0"),
+            (VAR_GRAPH_CACHE_ENTRIES, "1000000"),
+        ]);
+        let want = GraphSettings {
+            semantic_seeds: 0,
+            max_share: 0.1,
+            max_chunks_ceil: 200,
+            cache_ttl: Duration::ZERO,
+            cache_entries: 1_000_000,
+        };
+        assert_eq!(other, want);
+        for (var, bad) in [
+            (VAR_GRAPH_SEMANTIC_SEEDS, ["-1", "11", "1.5", "x"]),
+            (VAR_GRAPH_MAX_SHARE, ["-0.1", "0.11", "x", "NaN"]),
+            (VAR_GRAPH_MAX_CHUNKS_CEIL, ["199", "20001", "1.5", "x"]),
+            (VAR_GRAPH_CACHE_TTL, ["-1", "3601", "1s", "x"]),
+            (VAR_GRAPH_CACHE_ENTRIES, ["-1", "1000001", "1.5", "x"]),
+        ] {
+            for bad in bad {
+                assert_eq!(invalid(&[(var, bad)]), var, "{var}={bad}");
+            }
+        }
+    }
+
+    #[test]
     fn rrf_k_applies_without_an_index_and_is_bounded() {
         let k = |extra: &[(&str, &str)]| SessionStoreConfig::from_vars(with(extra)).unwrap().rrf_k;
         assert_eq!(k(&[]), 60);
@@ -761,19 +850,28 @@ mod tests {
             min_score: 0.5,
             max_sessions: 10,
             deadline: Duration::from_millis(500),
+            clarify_floor: 0.35,
+            clarify_candidates: 3,
         };
         assert_eq!(settings(&[]), default);
+        // A threshold at or below the default floor lowers the floor with it.
+        let low = settings(&[(VAR_SEMANTIC_MIN_SCORE, "0.2")]);
+        assert_eq!((low.min_score, low.clarify_floor), (0.2, 0.2));
         let other = settings(&[
             (VAR_SEMANTIC_WEIGHT, "0.99"),
             (VAR_SEMANTIC_MIN_SCORE, "0.4"),
             (VAR_SEMANTIC_MAX_SESSIONS, "20"),
             (VAR_SEMANTIC_DEADLINE, "1000"),
+            (VAR_CLARIFY_FLOOR, "0.3"),
+            (VAR_CLARIFY_MAX_CANDIDATES, "0"),
         ]);
         let want = SemanticSettings {
             weight: 0.99,
             min_score: 0.4,
             max_sessions: 20,
             deadline: Duration::from_secs(1),
+            clarify_floor: 0.3,
+            clarify_candidates: 0,
         };
         assert_eq!(other, want);
         for (var, bad) in [
@@ -781,6 +879,8 @@ mod tests {
             (VAR_SEMANTIC_MIN_SCORE, ["-0.1", "1.1", "0,5", "inf"]),
             (VAR_SEMANTIC_MAX_SESSIONS, ["0", "101", "1.5", "x"]),
             (VAR_SEMANTIC_DEADLINE, ["9", "30001", "1s", "-1"]),
+            (VAR_CLARIFY_FLOOR, ["-0.1", "0.5", "x", "NaN"]),
+            (VAR_CLARIFY_MAX_CANDIDATES, ["-1", "6", "1.5", "x"]),
         ] {
             for bad in bad {
                 let err = index_with(&[(var, bad)]).unwrap_err();

@@ -94,7 +94,9 @@ Counts come from the filtered lookup, so hidden sessions cannot move visible one
 follow(seed_chunks, skip_keys, org, filter) -> sessions, best first:
     keys   = distinct keys of mentions(chunk.text) for each seed chunk, minus skip_keys   # existing mentions()
              and minus pairs of one word, such as "test test"
-    lookup = store.lookup_keywords(org, keys, filter, GRAPH_MAX_CHUNKS)
+    cap    = clamp(ceil(GRAPH_MAX_SHARE × store.visible_chunks(org, filter)), 200, GRAPH_MAX_CHUNKS_CEIL)
+                                                              # AD-H16; count cached per (org, projects) for 60 s
+    lookup = store.lookup_keywords(org, keys, filter, cap)
     drop keys that only one visible session has               # for related: that only the source has
     return rank(lookup), keeping sessions that match at least 2 keys
 ```
@@ -112,12 +114,15 @@ search(scope, request):
     # With no keys, lexical and graph are empty: only stopwords or punctuation.
 
     at the same time: semantic = by_meaning(scope.org, filter, request)
-
-    lexical = rank(store.lookup_keywords(org, keys, filter, no limit))
-    seeds   = best chunk of each of the first SEED_CHUNKS sessions in lexical
-    graph   = follow(seeds, skip_keys = keys, org, filter)
-
-    drop every session of lexical from graph
+                      lexical  = rank(store.lookup_keywords(org, keys, filter, no limit))
+    if request.lists.graph (MCP only):                       # AD-H14, after both lists
+        seeds = best chunk of the first SEED_CHUNKS sessions of lexical (any status)
+                + of the first GRAPH_SEMANTIC_SEEDS sessions of semantic (status filter applied)
+        key   = (org, projects, keys, those semantic sessions and best chunks,
+                 store revision read before the lists)                          # AD-H17
+        cached: the first 500 graph sessions; status is applied after the cache
+        graph = cached[key] or follow(seeds, skip_keys = keys, org, filter), kept for GRAPH_CACHE_TTL
+        drop every session of lexical or semantic from graph
     if request.status is set:                                # after seeding, before ranks are given
         drop sessions with another live status from lexical and graph
     graph = first GRAPH_MAX_HITS of graph
@@ -184,9 +189,15 @@ related(scope, request):
        or not SessionFilter(scope.token_projects, retention).admits(source): NotFound
 
     seeds = the SEED_CHUNKS newest chunks of source
-    graph = follow(seeds, skip_keys = none, org, SessionFilter(scope.projects, retention))
+    at the same time:
+        graph    = follow(seeds, skip_keys = none, org, SessionFilter(scope.projects, retention))
+        semantic = index.search near the vectors of the seeds (index.vectors), min score,
+                   one entry per session, within the deadline                  # AD-H15
     drop source, and sessions with another status than asked
-    return fuse([], graph, []), first `limit`
+    return fuse(graph, semantic × SEMANTIC_WEIGHT), first `limit`
+    # index down, or a seed chunk without a vector yet: not complete (no X-Store-Revision)
+    # the index is asked for room for the source's own chunks, which are dropped
+    # MCP related_sessions keeps its shape; items may have no matched keyword now
 ```
 
 `project_id` limits the results, not the source (decided 2026-12-07).

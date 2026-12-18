@@ -576,5 +576,75 @@
     "submitting": "Envoi des réponses...",
     "answeredCount": "Répondu à {{count}} question",
     "answeredCount_other": "Répondu à {{count}} questions"
+  },
+  "sessionSearch": {
+    "title": "Rechercher des sessions passées",
+    "description": "Retrouvez des tickets de vos sessions de code passées par mot-clé, par sens, ou les deux.",
+    "placeholder": "Décrivez ce que vous cherchez",
+    "search": "Rechercher",
+    "modeLabel": "Mode de recherche",
+    "modes": {
+      "hybrid": "Les deux",
+      "keyword": "Mot-clé",
+      "paraphrase": "Sens"
+    },
+    "loading": "Recherche…",
+    "loadMore": "Charger plus",
+    "empty": "Aucun ticket trouvé.",
+    "failed": "La recherche a échoué. Réessayez.",
+    "semanticUnavailable": "La recherche par sens n'est pas disponible pour le moment. Essayez Les deux ou Mot-clé.",
+    "keywordOnly": "La recherche par sens n'est pas disponible pour le moment : ces résultats correspondent uniquement par mot-clé.",
+    "untitled": "Sans titre",
+    "similarity": "{{value}} % similaire",
+    "matchedBy": {
+      "keyword": "Mot-clé",
+      "paraphrase": "Sens"
+    },
+    "signIn": {
+      "description": "Connectez-vous à session-store dans les Paramètres pour rechercher des sessions passées.",
+      "openSettings": "Ouvrir les Paramètres"
+    },
+    "detail": {
+      "back": "Retour aux résultats",
+      "readOnly": "Cette session n'est pas sur cette machine. Lecture seule.",
+      "loadFailed": "Impossible de charger cette session.",
+      "openFailed": "Impossible d'ouvrir cette session."
+    },
+    "clarify": {
+      "answerPlaceholder": "Ajoutez un détail",
+      "answer": "Rechercher à nouveau",
+      "candidates": "Résultats proches",
+      "reason": {
+        "filtered_out": "Des résultats existent, mais le filtre de statut les masque. Élargir le filtre de statut ?",
+        "near_miss": "Rien ne correspond de près. Est-ce l'un de ceux-ci, ou pouvez-vous ajouter un détail ?",
+        "semantic_degraded": "La recherche par sens n'est pas disponible et aucun mot-clé ne correspond. Pouvez-vous ajouter des mots exacts ?",
+        "no_keywords": "La requête ne contient aucun mot recherchable. Pouvez-vous en ajouter ?",
+        "too_short": "La requête est trop courte. Pouvez-vous en dire plus ?",
+        "no_match": "Rien ne correspond. Pouvez-vous ajouter un détail ?",
+        "give_up": "Toujours rien. Essayez d'autres mots ou un autre mode de recherche."
+      },
+      "askFor": {
+        "error_message": "Un message d'erreur",
+        "feature_or_screen": "Une fonctionnalité ou un écran",
+        "file_or_component": "Un fichier ou un composant",
+        "time_range": "Quand cela s'est produit",
+        "project": "Le projet",
+        "status": "Le statut de la session",
+        "expected_vs_actual": "Ce que vous attendiez et ce qui s'est passé",
+        "exact_terms": "Les mots exacts",
+        "confirm_candidate": "Si c'est l'un des résultats proches",
+        "widen_status": "Plus de statuts"
+      }
+    },
+    "unavailable": "Session-store est injoignable pour le moment. Réessayez plus tard.",
+    "statusCount": "{{status}} : {{count}}",
+    "status": {
+      "todo": "À faire",
+      "pending": "En attente",
+      "running": "En cours",
+      "idle": "Inactive",
+      "failed": "Échouée",
+      "done": "Terminée"
+    }
   }
 }

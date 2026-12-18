@@ -13,7 +13,7 @@ use session_store::{
     services::{
         ingest::Ingest,
         query::{
-            GetRequest, ListRequest, Page, Position, QueryError, QueryScope, RelatedRequest,
+            GetRequest, ListRequest, Lists, Page, Position, QueryError, QueryScope, RelatedRequest,
             SearchHit, SearchRequest, SessionQuery,
         },
         search::Search,
@@ -161,6 +161,9 @@ fn request(query: &str, status: Option<Vec<SessionStatus>>) -> SearchRequest {
         query: query.into(),
         status,
         page: page(20, None),
+        lists: Lists::ALL,
+        semantic_depth: None,
+        clarify_round: None,
     }
 }
 

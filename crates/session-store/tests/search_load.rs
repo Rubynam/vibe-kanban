@@ -31,7 +31,7 @@ use session_store::{
     },
     services::{
         ingest::{Ingest, Ingested},
-        query::{ListRequest, Page, QueryScope, SearchRequest, SessionQuery},
+        query::{ListRequest, Lists, Page, QueryScope, SearchRequest, SessionQuery},
         search::Search,
     },
 };
@@ -119,6 +119,9 @@ impl RecordStore for Timed {
         let found = found.await;
         self.lookups.lock().unwrap().push(start.elapsed());
         found
+    }
+    async fn visible_chunks(&self, org: Uuid, filter: &SessionFilter) -> Result<u64> {
+        self.inner.visible_chunks(org, filter).await
     }
     async fn revision(&self, org: Uuid) -> Result<u64> {
         self.inner.revision(org).await
@@ -278,6 +281,9 @@ async fn search_is_fast_on_a_large_store_during_ingest() {
                                 limit: 20,
                                 cursor: None,
                             },
+                            lists: Lists::ALL,
+                            semantic_depth: None,
+                            clarify_round: None,
                         };
                         let start = Instant::now();
                         search.search(&scope, req).await.unwrap();

@@ -218,6 +218,7 @@ pub fn state_over<R: RecordStore + SessionLocator + 'static>(
     let search = Search::new(records.clone(), Arc::new(KeepAll))
         .with_latency(latency.clone())
         .with_rrf_k(cfg.rrf_k)
+        .with_graph(cfg.graph)
         .with_semantic(semantic);
     AppState::new(
         auth,

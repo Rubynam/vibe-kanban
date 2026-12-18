@@ -6,6 +6,7 @@
 //! search goes on with keywords.
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -23,7 +24,7 @@ use crate::{
 
 /// One long session can have many similar chunks, and the record store may not
 /// admit some.
-const CHUNKS_PER_SESSION: u64 = 10;
+pub const CHUNKS_PER_SESSION: u64 = 10;
 
 /// Measured with the one supported model; another one needs other values.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +37,10 @@ pub struct SemanticSettings {
     pub max_sessions: usize,
     /// For the embedder and the index together.
     pub deadline: Duration,
+    /// Lowest similarity of a near miss, below `min_score` (AD-H8).
+    pub clarify_floor: f64,
+    /// Near-miss candidates a clarification names, at most.
+    pub clarify_candidates: usize,
 }
 
 impl Default for SemanticSettings {
@@ -45,6 +50,8 @@ impl Default for SemanticSettings {
             min_score: 0.5,
             max_sessions: 10,
             deadline: Duration::from_millis(500),
+            clarify_floor: 0.35,
+            clarify_candidates: 3,
         }
     }
 }
@@ -94,19 +101,23 @@ impl SemanticSearch {
         }
     }
 
-    /// The most similar chunks. Answers within the deadline.
+    /// The most similar chunks, enough for `max_sessions` sessions: those at
+    /// or above `min_score`, or the best whatever their score without one.
+    /// Answers within the deadline.
     pub async fn find(
         &self,
         org_id: Uuid,
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
+        max_sessions: usize,
+        min_score: Option<f64>,
     ) -> Result<Similar, Fallback> {
         let found = match self.known_problem() {
             Some(code) => Err(code),
             None => {
                 let started = Instant::now();
-                let found = self.ask(org_id, projects, statuses, query);
+                let found = self.ask(org_id, projects, statuses, query, max_sessions, min_score);
                 let found = tokio::time::timeout(self.settings.deadline, found).await;
                 self.status.search_time.observe(started.elapsed());
                 found.unwrap_or(Err(DEADLINE))
@@ -114,6 +125,81 @@ impl SemanticSearch {
         };
         self.note(org_id, found.as_ref().err().copied());
         found
+    }
+
+    /// The chunks most like those of `chunk_ids`, at or above `min_score`,
+    /// best first and each once, at most enough for `max_sessions` sessions.
+    /// Answers within the deadline, like [`find`](Self::find).
+    pub async fn near_chunks(
+        &self,
+        org_id: Uuid,
+        projects: &ProjectScope,
+        statuses: Option<&[SessionStatus]>,
+        chunk_ids: &[Uuid],
+        max_sessions: usize,
+    ) -> Result<Similar, Fallback> {
+        let found = match self.known_problem() {
+            Some(code) => Err(code),
+            None => {
+                let started = Instant::now();
+                let found = self.ask_near(org_id, projects, statuses, chunk_ids, max_sessions);
+                let found = tokio::time::timeout(self.settings.deadline, found).await;
+                self.status.search_time.observe(started.elapsed());
+                found.unwrap_or(Err(DEADLINE))
+            }
+        };
+        self.note(org_id, found.as_ref().err().copied());
+        found
+    }
+
+    async fn ask_near(
+        &self,
+        org_id: Uuid,
+        projects: &ProjectScope,
+        statuses: Option<&[SessionStatus]>,
+        chunk_ids: &[Uuid],
+        max_sessions: usize,
+    ) -> Result<Similar, Fallback> {
+        let index_code = |err| match err {
+            VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
+            VectorIndexError::NotFound => COLLECTION_MISSING,
+            VectorIndexError::Other(_) => INDEX_FAILED,
+        };
+        let current = tokio::time::timeout(self.settings.deadline / 2, self.status.has_all(org_id));
+        let (vectors, current) = tokio::join!(self.index.vectors(org_id, chunk_ids), current);
+        let vectors = vectors.map_err(index_code)?;
+        // A chunk without a vector yet would have added to the list.
+        let current = current.unwrap_or(false) && vectors.len() == chunk_ids.len();
+        let searches = vectors.into_iter().map(|(_, vector)| {
+            self.index.search(
+                org_id,
+                VectorQuery {
+                    projects,
+                    statuses,
+                    vector,
+                    limit: max_sessions as u64 * CHUNKS_PER_SESSION,
+                    min_score: Some(self.settings.min_score as f32),
+                },
+            )
+        });
+        let mut best: HashMap<Uuid, f32> = HashMap::new();
+        for found in futures::future::join_all(searches).await {
+            for hit in found.map_err(index_code)? {
+                let score = best.entry(hit.chunk_id).or_insert(hit.score);
+                *score = score.max(hit.score);
+            }
+        }
+        let mut chunks: Vec<VectorHit> = best
+            .into_iter()
+            .filter(|(id, _)| !chunk_ids.contains(id))
+            .map(|(chunk_id, score)| VectorHit { chunk_id, score })
+            .collect();
+        chunks.sort_by(|a, b| {
+            b.score
+                .total_cmp(&a.score)
+                .then(a.chunk_id.cmp(&b.chunk_id))
+        });
+        Ok(Similar { chunks, current })
     }
 
     /// What the health check and the indexer found out, so that a search need
@@ -136,6 +222,8 @@ impl SemanticSearch {
         projects: &ProjectScope,
         statuses: Option<&[SessionStatus]>,
         query: &str,
+        max_sessions: usize,
+        min_score: Option<f64>,
     ) -> Result<Similar, Fallback> {
         let mode = EmbedMode::Query {
             instruction: self.embedder.spec().query_instruction.into(),
@@ -157,8 +245,8 @@ impl SemanticSearch {
             projects,
             statuses,
             vector: vectors.into_iter().next().ok_or(EMBEDDER_UNSUPPORTED)?,
-            limit: self.settings.max_sessions as u64 * CHUNKS_PER_SESSION,
-            min_score: Some(self.settings.min_score as f32),
+            limit: max_sessions as u64 * CHUNKS_PER_SESSION,
+            min_score: min_score.map(|s| s as f32),
         };
         let found = self.index.search(org_id, query).await;
         let chunks = found.map_err(|err| match err {

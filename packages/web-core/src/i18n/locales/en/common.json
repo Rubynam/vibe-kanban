@@ -576,5 +576,75 @@
     "submitting": "Submitting answers...",
     "answeredCount": "Answered {{count}} question",
     "answeredCount_other": "Answered {{count}} questions"
+  },
+  "sessionSearch": {
+    "title": "Search past sessions",
+    "description": "Find tickets from your past coding sessions by keyword, by meaning, or both.",
+    "placeholder": "Describe what you are looking for",
+    "search": "Search",
+    "modeLabel": "Search mode",
+    "modes": {
+      "hybrid": "Both",
+      "keyword": "Keyword",
+      "paraphrase": "Meaning"
+    },
+    "loading": "Searching…",
+    "loadMore": "Load more",
+    "empty": "No tickets found.",
+    "failed": "The search failed. Try again.",
+    "semanticUnavailable": "Search by meaning is not available right now. Try Both or Keyword.",
+    "keywordOnly": "Search by meaning is not available right now: these results match by keyword only.",
+    "untitled": "Untitled",
+    "similarity": "{{value}}% similar",
+    "matchedBy": {
+      "keyword": "Keyword",
+      "paraphrase": "Meaning"
+    },
+    "signIn": {
+      "description": "Sign in to session-store in Settings to search past sessions.",
+      "openSettings": "Open Settings"
+    },
+    "detail": {
+      "back": "Back to results",
+      "readOnly": "This session is not on this machine. Read-only.",
+      "loadFailed": "Could not load this session.",
+      "openFailed": "Could not open this session."
+    },
+    "clarify": {
+      "answerPlaceholder": "Add a detail",
+      "answer": "Search again",
+      "candidates": "Close matches",
+      "reason": {
+        "filtered_out": "Matches were found, but the status filter hides them. Widen the status filter?",
+        "near_miss": "Nothing matched closely. Is it one of these, or can you add a detail?",
+        "semantic_degraded": "Search by meaning is not available, and no keyword matched. Can you add exact words?",
+        "no_keywords": "The query has no searchable words. Can you add some?",
+        "too_short": "The query is too short to search. Can you say more?",
+        "no_match": "Nothing matched. Can you add a detail?",
+        "give_up": "Still nothing. Try other words or another search mode."
+      },
+      "askFor": {
+        "error_message": "An error message",
+        "feature_or_screen": "A feature or screen",
+        "file_or_component": "A file or component",
+        "time_range": "When it happened",
+        "project": "The project",
+        "status": "The session status",
+        "expected_vs_actual": "What you expected and what happened",
+        "exact_terms": "Exact words used",
+        "confirm_candidate": "Whether one of the close matches is it",
+        "widen_status": "More statuses"
+      }
+    },
+    "unavailable": "Session-store cannot be reached right now. Try again later.",
+    "statusCount": "{{status}}: {{count}}",
+    "status": {
+      "todo": "To do",
+      "pending": "Pending",
+      "running": "Running",
+      "idle": "Idle",
+      "failed": "Failed",
+      "done": "Done"
+    }
   }
 }

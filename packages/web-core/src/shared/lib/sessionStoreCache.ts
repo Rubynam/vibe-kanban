@@ -4,11 +4,15 @@
 
 import type {
   GetSessionOutput,
-  SessionHitDto,
+  SearchMode,
+  SearchTicketsOutput,
   SessionStatus,
 } from 'shared/session-store-types';
 
-export const CACHE_PREFIX = 'ss:v1:';
+/** v2: search pages hold tickets (story 6-1). */
+export const CACHE_PREFIX = 'ss:v2:';
+/** Older versions: never read, removed on load and on purge. */
+export const LEGACY_PREFIXES = ['ss:v1:'];
 export const META_KEY = `${CACHE_PREFIX}meta`;
 export const LRU_KEY = `${CACHE_PREFIX}lru`;
 /** 2 MiB, measured as the UTF-16 length × 2 of the stored values. */
@@ -25,8 +29,7 @@ export interface CacheMeta {
 export interface CachedSearchPage {
   revision: number;
   fetched_at: number;
-  hits: SessionHitDto[];
-  next_cursor: string | null;
+  output: SearchTicketsOutput;
 }
 
 export interface CachedSession {
@@ -42,6 +45,7 @@ export interface SearchFilters {
 
 export interface SearchState {
   query: string;
+  mode?: SearchMode;
   filters: SearchFilters;
   cursor: string | null;
   scroll: number;
@@ -87,12 +91,55 @@ function isEntryHeader(v: unknown): v is Record<string, unknown> {
   return isObject(v) && isNumber(v.revision) && isNumber(v.fetched_at);
 }
 
-function isSearchPage(v: unknown): v is CachedSearchPage {
+const isStringArray = (v: unknown) => Array.isArray(v) && v.every(isString);
+
+/** The fields the dialog reads: a page short of them would break it. */
+function isTicket(v: unknown): boolean {
   return (
-    isEntryHeader(v) &&
-    Array.isArray(v.hits) &&
-    v.hits.every((h) => isObject(h) && isString(h.session_id)) &&
-    isNullableString(v.next_cursor)
+    isObject(v) &&
+    isString(v.ticket_id) &&
+    isString(v.title) &&
+    isString(v.status) &&
+    isObject(v.content) &&
+    isString(v.content.text) &&
+    isObject(v.match) &&
+    isStringArray(v.match.by) &&
+    isStringArray(v.match.matched_keywords) &&
+    (v.match.similarity === null || isNumber(v.match.similarity))
+  );
+}
+
+function isClarification(v: unknown): boolean {
+  return (
+    isObject(v) &&
+    isString(v.reason) &&
+    isStringArray(v.ask_for) &&
+    Array.isArray(v.candidates) &&
+    v.candidates.every(
+      (c) =>
+        isObject(c) &&
+        isString(c.ticket_id) &&
+        isString(c.title) &&
+        isNumber(c.similarity) &&
+        isString(c.snippet)
+    ) &&
+    (v.status_counts === null || isObject(v.status_counts))
+  );
+}
+
+function isSearchPage(v: unknown): v is CachedSearchPage {
+  if (!isEntryHeader(v) || !isObject(v.output)) return false;
+  const o = v.output;
+  return (
+    Array.isArray(o.items) &&
+    o.items.every(isTicket) &&
+    isObject(o.page) &&
+    typeof o.page.has_more === 'boolean' &&
+    isNullableString(o.page.next_cursor) &&
+    isObject(o.meta) &&
+    isString(o.meta.mode) &&
+    isString(o.meta.effective_mode) &&
+    (o.clarification === null || isClarification(o.clarification))
   );
 }
 
@@ -117,10 +164,13 @@ function isSearchFilters(v: unknown): v is SearchFilters {
   );
 }
 
+const MODES: readonly unknown[] = ['hybrid', 'keyword', 'paraphrase'];
+
 function isSearchState(v: unknown): v is SearchState {
   return (
     isObject(v) &&
     isString(v.query) &&
+    (v.mode === undefined || MODES.includes(v.mode)) &&
     isSearchFilters(v.filters) &&
     isNullableString(v.cursor) &&
     isNumber(v.scroll)
@@ -141,18 +191,34 @@ export function defaultSessionStorage(): Storage | null {
   }
 }
 
-function cacheKeys(storage: Storage): string[] {
+function keysWith(storage: Storage, prefixes: string[]): string[] {
   const keys: string[] = [];
   for (let i = 0; i < storage.length; i++) {
     const key = storage.key(i);
-    if (key !== null && key.startsWith(CACHE_PREFIX)) keys.push(key);
+    if (key !== null && prefixes.some((p) => key.startsWith(p))) {
+      keys.push(key);
+    }
   }
   return keys;
 }
 
-/** Removes every `ss:v1:*` key. For logout; never throws. */
+const cacheKeys = (storage: Storage) => keysWith(storage, [CACHE_PREFIX]);
+
+/** Removes the keys of older cache versions; never throws. */
+function dropLegacy(storage: Storage) {
+  try {
+    for (const key of keysWith(storage, LEGACY_PREFIXES)) {
+      storage.removeItem(key);
+    }
+  } catch {
+    // Left for the next load.
+  }
+}
+
+/** Removes every `ss:v2:*` key, and older versions'. For logout; never throws. */
 export function purge(storage: Storage | null = defaultSessionStorage()) {
   if (!storage) return;
+  dropLegacy(storage);
   try {
     for (const key of cacheKeys(storage)) storage.removeItem(key);
   } catch {
@@ -180,6 +246,7 @@ export class SessionStoreCache {
     this.storage = storage;
     this.capBytes = capBytes;
     this.on = storage !== null;
+    if (storage) dropLegacy(storage);
     this.guard(() => this.load(), undefined);
   }
 
@@ -293,9 +360,10 @@ export class SessionStoreCache {
         if (!key.startsWith(prefix)) continue;
         const page = this.parse(storage.getItem(key), isSearchPage);
         if (!page) continue;
-        const hits = page.hits.filter((h) => h.session_id !== sessionId);
-        if (hits.length !== page.hits.length) {
-          this.write(key, { ...page, hits }, false);
+        const { output } = page;
+        const items = output.items.filter((t) => t.ticket_id !== sessionId);
+        if (items.length !== output.items.length) {
+          this.write(key, { ...page, output: { ...output, items } }, false);
         }
       }
     }, undefined);
@@ -311,9 +379,10 @@ export class SessionStoreCache {
   }
 
   saveSearchState(orgId: string, state: SearchState): void {
-    const { query, filters, cursor, scroll } = state;
+    const { query, mode, filters, cursor, scroll } = state;
     const clean: SearchState = {
       query,
+      ...(mode ? { mode } : {}),
       filters: {
         ...(filters.status ? { status: [...filters.status] } : {}),
         ...(filters.project_id !== undefined
@@ -327,7 +396,7 @@ export class SessionStoreCache {
     this.write(searchStateKey(orgId), clean);
   }
 
-  /** Removes every `ss:v1:*` key and forgets the latest revision. */
+  /** Removes every `ss:v2:*` key and forgets the latest revision. */
   purge(): void {
     purge(this.storage);
     this.latest = 0;

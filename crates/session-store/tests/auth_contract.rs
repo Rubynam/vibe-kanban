@@ -155,6 +155,8 @@ impl SessionQuery for FakeRecords {
             active_subagent: None,
             status_since: t0(),
             last_summary: None,
+            created_at: t0(),
+            updated_at: t0(),
         });
         Ok(ListPage {
             sessions: sessions.collect(),

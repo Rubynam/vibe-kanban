@@ -98,40 +98,40 @@
     "body": {
       "items": [
         {
-          "session_id": "00000000-0000-4000-8000-000000000051",
-          "project_id": "{{project}}",
-          "name": "Đăng nhập",
+          "ticket_id": "00000000-0000-4000-8000-000000000051",
+          "title": "Đăng nhập",
+          "content": {
+            "source": "prompt",
+            "text": "Lỗi đăng nhập OAuth callback"
+          },
           "status": "todo",
-          "executor": "CLAUDE_CODE",
-          "active_subagent": null,
-          "status_since": "2026-01-05T10:00:00Z",
-          "duration_bucket": ">4h",
-          "score": 0.016393441706895828,
-          "matched_keywords": [
-            "lỗi",
-            "nhập"
-          ],
-          "snippet": "Lỗi đăng nhập OAuth callback Đã sửa redirect"
-        },
-        {
-          "session_id": "00000000-0000-4000-8000-000000000052",
-          "project_id": "{{project}}",
-          "name": "Token",
-          "status": "todo",
-          "executor": "CLAUDE_CODE",
-          "active_subagent": null,
-          "status_since": "2026-01-05T11:00:00Z",
-          "duration_bucket": ">4h",
-          "score": 0.005464480724185705,
-          "matched_keywords": [
-            "callback",
-            "oauth",
-            "oauth callback"
-          ],
-          "snippet": "Refresh token cho OAuth callback"
+          "created_at": "2026-01-05T10:00:00Z",
+          "updated_at": "2026-01-05T10:00:00Z",
+          "match": {
+            "by": [
+              "keyword"
+            ],
+            "matched_keywords": [
+              "lỗi",
+              "nhập"
+            ],
+            "similarity": null
+          }
         }
       ],
-      "next_cursor": null
+      "page": {
+        "size": 10,
+        "number": 1,
+        "has_more": false,
+        "next_cursor": null
+      },
+      "meta": {
+        "mode": "hybrid",
+        "effective_mode": "keyword",
+        "degraded_reason": "off",
+        "paraphrase_threshold": 0.5
+      },
+      "clarification": null
     }
   },
   {

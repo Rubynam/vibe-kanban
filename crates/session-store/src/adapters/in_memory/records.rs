@@ -282,6 +282,17 @@ impl RecordStore for InMemoryRecordStore {
         Ok(data.orgs.get(&org_id).map_or(0, |o| o.revision))
     }
 
+    async fn visible_chunks(&self, org_id: Uuid, filter: &SessionFilter) -> Result<u64> {
+        let data = read(&self.data);
+        let sessions = data.orgs.get(&org_id).into_iter();
+        let sessions = sessions.flat_map(|o| o.sessions.values());
+        let visible = sessions.filter(|s| filter.admits(&s.record));
+        let chunks = visible
+            .flat_map(|s| s.turns.values())
+            .map(|t| t.chunks().len());
+        Ok(chunks.sum::<usize>() as u64)
+    }
+
     async fn memory_bytes(&self) -> Result<Option<u64>> {
         Ok(Some(read(&self.data).bytes()))
     }

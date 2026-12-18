@@ -13,6 +13,100 @@ score: number, matched_keywords: Array<string>, snippet: string, };
 
 export type SearchSessionsOutput = { items: Array<SessionHitDto>, next_cursor: string | null, };
 
+export type SearchMode = "hybrid" | "keyword" | "paraphrase";
+
+export type ContentSource = "prompt" | "answer";
+
+export type MatchedBy = "keyword" | "paraphrase";
+
+export type TicketContentDto = { source: ContentSource, 
+/**
+ * 1–2000 chars, never blank.
+ */
+text: string, };
+
+export type TicketMatchDto = { by: Array<MatchedBy>, 
+/**
+ * Query words as the ticket writes them; empty when found by meaning only.
+ */
+matched_keywords: Array<string>, 
+/**
+ * Cosine similarity, when found by meaning.
+ */
+similarity: number | null, };
+
+export type TicketDto = { ticket_id: string, 
+/**
+ * The session name; `"_"` when it has none or it is blank.
+ */
+title: string, content: TicketContentDto, status: SessionStatus, created_at: string, updated_at: string, match: TicketMatchDto, };
+
+export type TicketPageDto = { 
+/**
+ * Always 10.
+ */
+size: number, 
+/**
+ * 1–10.
+ */
+number: number, has_more: boolean, next_cursor: string | null, };
+
+export type SearchMetaDto = { 
+/**
+ * The mode asked for.
+ */
+mode: SearchMode, 
+/**
+ * The mode that ran: `hybrid` becomes `keyword` without the semantic branch.
+ */
+effective_mode: SearchMode, 
+/**
+ * Why the semantic branch did not run, or `no_keywords`.
+ */
+degraded_reason: string | null, 
+/**
+ * `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+ */
+paraphrase_threshold: number, };
+
+export type ClarifyReason = "filtered_out" | "near_miss" | "semantic_degraded" | "no_keywords" | "too_short" | "no_match" | "give_up";
+
+export type AskFor = "error_message" | "feature_or_screen" | "file_or_component" | "time_range" | "project" | "status" | "expected_vs_actual" | "exact_terms" | "confirm_candidate" | "widen_status";
+
+export type NearMissDto = { ticket_id: string, 
+/**
+ * As `TicketDto.title`.
+ */
+title: string, similarity: number, 
+/**
+ * At most 160 chars.
+ */
+snippet: string, };
+
+export type ClarificationDto = { reason: ClarifyReason, 
+/**
+ * The best similarity seen, even below the threshold.
+ */
+best_similarity: number | null, 
+/**
+ * `SESSION_STORE_SEMANTIC_MIN_SCORE`.
+ */
+threshold: number, 
+/**
+ * Most useful first.
+ */
+ask_for: Array<AskFor>, 
+/**
+ * Near misses, best first; not results.
+ */
+candidates: Array<NearMissDto>, 
+/**
+ * For `filtered_out`: matches per status that the `status` filter removed.
+ */
+status_counts: { [key in SessionStatus]?: number } | null, };
+
+export type SearchTicketsOutput = { items: Array<TicketDto>, page: TicketPageDto, meta: SearchMetaDto, clarification: ClarificationDto | null, };
+
 export type RelatedSessionsOutput = { source_session_id: string, items: Array<SessionHitDto>, };
 
 export type SessionDetailDto = { session_id: string, project_id: string, project_name: string, name: string | null, status: SessionStatus, executor: string, active_subagent: string | null, status_since: string, duration_bucket: DurationBucket, created_at: string, updated_at: string, last_summary: string | null, };

@@ -1,4 +1,4 @@
-# REST read routes (story 5b)
+# REST read routes (story 5b; search changed by ticket-search story 1)
 
 Pseudocode. Names marked *existing* are already in the crate.
 
@@ -8,7 +8,7 @@ All are under `/v1/orgs/{org_id}` and need `sessions:read`.
 
 | Route | Arguments | Calls |
 | --- | --- | --- |
-| `POST /sessions/search` | JSON body: `query`, `status`, `project_id`, `limit`, `cursor` | `SessionQuery::search` |
+| `POST /sessions/search` | JSON body: `query`, `mode`, `status`, `project_id`, `cursor`, `clarify_round` | `SessionQuery::search` |
 | `GET /sessions` | `status=idle,failed`, `project_id`, `limit`, `cursor` | `SessionQuery::list` |
 | `GET /sessions/{session_id}` | `turns_limit`, `turns_cursor` | `SessionQuery::get` |
 | `GET /sessions/{session_id}/related` | `status`, `project_id`, `limit` | `SessionQuery::related` |
@@ -17,7 +17,7 @@ Responses are `Cache-Control: no-store`. Search is a POST so that the query text
 
 ## Shared module: session_api
 
-Both `mcp/` and `http/` call it. Response fields are those of `mcp/tools.schema.json`.
+Both `mcp/` and `http/` call it. Response fields are those of `mcp/tools.schema.json`, except REST search, which answers tickets (`search_tickets` below; contract in the hybrid-search architecture's `API-CONTRACT.md`).
 
 ```text
 search(query_service, auth, args: JSON object) -> SearchOutput or QueryError:
@@ -32,6 +32,38 @@ search(query_service, auth, args: JSON object) -> SearchOutput or QueryError:
 
     return items       = page.hits, each with a snippet of at most 300 characters
            next_cursor = encode(page.next, key)
+
+search_tickets(query_service, auth, args) -> SearchTicketsOutput or QueryError:   # REST only
+    parse args                        # also mode (default hybrid) and clarify_round 0..=2; `limit` is now rejected as unknown (400)
+    key    = fingerprint("sessions_search", query, mode, status, project_id)  # MCP cursors do not fit;
+                                      # clarify_round is not in it: a new round sends a new query anyway
+    request.lists = keyword: lexical | paraphrase: semantic | hybrid: lexical + semantic
+                                      # never graph (AD-H1): a person wants the matching ticket, and a
+                                      # linked one shows no reason; MCP search_sessions keeps the graph
+    request.semantic_depth = 100 in paraphrase, else SEMANTIC_MAX_SESSIONS
+    page  = query_service.search(scope, request with limit 10)
+                                      # paraphrase without the semantic branch: SemanticUnavailable(code)
+    return items = tickets (title or "_", content {source, text}, status, dates, match)
+           page  = {size 10, number offset/10 + 1, has_more, next_cursor}
+           meta  = {mode, effective_mode (hybrid -> keyword when degraded), degraded_reason, paraphrase_threshold}
+           clarification = page.clarification (codes only; null unless page 1 is empty)
+
+Search::clarify (request.clarify_round set, page 1, nothing fused):     # AD-H7..H9
+    page 1's semantic branch asks the index without min_score and splits its sessions:
+        >= SEMANTIC_MIN_SCORE: results | [CLARIFY_FLOOR, MIN_SCORE): near misses | below: best_similarity only
+    reason = first that applies:
+        give_up            clarify_round == 2
+        filtered_out       status set, and sessions with a query word (lexical lookup, every status; not paraphrase)
+                           or past the threshold (one more semantic query, no status) have another
+                           status; status_counts per status
+        near_miss          a near miss in scope with text: up to CLARIFY_MAX_CANDIDATES (0: never)
+        semantic_degraded  hybrid, semantic branch fell back (not when turned off)
+        no_match           paraphrase: its keys say nothing
+        no_keywords        no query key
+        too_short          one key
+        no_match
+    CLARIFY_FLOOR unset: min(0.35, SEMANTIC_MIN_SCORE); set at or above the threshold: no start.
+    ask_for = per reason, API-CONTRACT 2.1. Keyword mode never asks the index, so best_similarity is null.
 
 list, get and related follow the same steps with their own arguments.
 ```
@@ -73,6 +105,7 @@ After `args_from`, REST and MCP arguments have the same form, so the same checks
 | `ForbiddenScope` | 403 | `forbidden_scope` |
 | `NotFound` | 404 | `not_found`, always "session not found" |
 | `Unavailable` | 503 | `unavailable` |
+| `SemanticUnavailable(code)` | 503 | `semantic_unavailable`, with `reason` = code |
 | `Internal` | 500 | `internal` |
 
 Authentication errors come from the existing middleware: 401 for an agent JWT, 403 for a local-server token or another org's token.

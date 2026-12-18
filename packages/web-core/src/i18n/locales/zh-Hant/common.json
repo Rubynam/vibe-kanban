@@ -575,5 +575,75 @@
     "submitting": "正在提交回答...",
     "answeredCount": "已回答{{count}}個問題",
     "answeredCount_other": "已回答{{count}}個問題"
+  },
+  "sessionSearch": {
+    "title": "搜尋過去的工作階段",
+    "description": "依關鍵字、含義或兩者尋找過去程式設計工作階段中的工單。",
+    "placeholder": "描述你要找的內容",
+    "search": "搜尋",
+    "modeLabel": "搜尋模式",
+    "modes": {
+      "hybrid": "兩者",
+      "keyword": "關鍵字",
+      "paraphrase": "含義"
+    },
+    "loading": "搜尋中…",
+    "loadMore": "載入更多",
+    "empty": "找不到工單。",
+    "failed": "搜尋失敗，請再試一次。",
+    "semanticUnavailable": "目前無法依含義搜尋。請試試「兩者」或「關鍵字」。",
+    "keywordOnly": "目前無法依含義搜尋：這些結果僅依關鍵字比對。",
+    "untitled": "未命名",
+    "similarity": "相似度 {{value}}%",
+    "matchedBy": {
+      "keyword": "關鍵字",
+      "paraphrase": "含義"
+    },
+    "signIn": {
+      "description": "請在設定中登入 session-store 以搜尋過去的工作階段。",
+      "openSettings": "開啟設定"
+    },
+    "detail": {
+      "back": "返回結果",
+      "readOnly": "此工作階段不在這台電腦上。唯讀。",
+      "loadFailed": "無法載入此工作階段。",
+      "openFailed": "無法開啟此工作階段。"
+    },
+    "clarify": {
+      "answerPlaceholder": "補充一個細節",
+      "answer": "重新搜尋",
+      "candidates": "相近結果",
+      "reason": {
+        "filtered_out": "有相符結果，但被狀態篩選隱藏了。要放寬狀態篩選嗎？",
+        "near_miss": "沒有足夠接近的結果。是其中之一嗎？或者可以補充細節嗎？",
+        "semantic_degraded": "無法依含義搜尋，且沒有相符的關鍵字。可以補充確切的字詞嗎？",
+        "no_keywords": "查詢中沒有可搜尋的字詞。可以補充一些嗎？",
+        "too_short": "查詢太短，無法搜尋。可以再多說一些嗎？",
+        "no_match": "沒有相符結果。可以補充細節嗎？",
+        "give_up": "仍然沒有結果。請換個說法或換一種搜尋模式。"
+      },
+      "askFor": {
+        "error_message": "錯誤訊息",
+        "feature_or_screen": "功能或畫面",
+        "file_or_component": "檔案或元件",
+        "time_range": "發生時間",
+        "project": "專案",
+        "status": "工作階段狀態",
+        "expected_vs_actual": "預期結果與實際結果",
+        "exact_terms": "使用過的確切字詞",
+        "confirm_candidate": "是否為某個相近結果",
+        "widen_status": "更多狀態"
+      }
+    },
+    "unavailable": "目前無法連線到 session-store，請稍後再試。",
+    "statusCount": "{{status}}：{{count}}",
+    "status": {
+      "todo": "待辦",
+      "pending": "等待中",
+      "running": "執行中",
+      "idle": "閒置",
+      "failed": "失敗",
+      "done": "完成"
+    }
   }
 }

@@ -151,10 +151,15 @@ impl TurnRecord {
         Some(text)
     }
 
+    /// Where the summary starts in the joined chunks, if there is one.
+    pub fn summary_start(&self) -> usize {
+        self.prompt_len.map_or(0, |len| len + SEPARATOR_LEN)
+    }
+
     /// `None` if it was absent or blank.
     pub fn summary(&self) -> Option<String> {
         let text = self.text();
-        let start = self.prompt_len.map_or(0, |len| len + SEPARATOR_LEN);
+        let start = self.summary_start();
         text.get(start..).filter(|s| !s.is_empty()).map(Into::into)
     }
 
@@ -328,6 +333,10 @@ pub trait RecordStore: Send + Sync {
 
     /// The number of commits in the org since the store was created.
     async fn revision(&self, org_id: Uuid) -> Result<u64>;
+
+    /// How many chunks there are in the sessions `filter` admits: those
+    /// [`lookup_keywords`](Self::lookup_keywords) looks at.
+    async fn visible_chunks(&self, org_id: Uuid, filter: &SessionFilter) -> Result<u64>;
 
     /// Estimated bytes held for all orgs. A store with a memory cap keeps it
     /// at or below the cap after every commit. `None` for a store that does

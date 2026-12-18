@@ -164,7 +164,9 @@ impl Reply {
     fn ids(&self) -> Vec<Uuid> {
         let body = self.json();
         let items = body["items"].as_array().unwrap().iter();
-        let ids = items.map(|i| serde_json::from_value(i["session_id"].clone()).unwrap());
+        // REST search names a session `ticket_id`, the other reads `session_id`.
+        let id = |i: &Value| i.get("ticket_id").unwrap_or(&i["session_id"]).clone();
+        let ids = items.map(|i| serde_json::from_value(id(i)).unwrap());
         ids.collect()
     }
 }
@@ -272,7 +274,7 @@ impl Server {
     async fn search(&self, org: Uuid, query: &str) -> Reply {
         let uri = format!("/v1/orgs/{org}/sessions/search");
         let token = &self.personal[Self::org(org)];
-        let body = json!({"query": query, "limit": 20});
+        let body = json!({"query": query});
         self.request("POST", &uri, Some(token), body).await
     }
 

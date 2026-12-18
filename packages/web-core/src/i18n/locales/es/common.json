@@ -576,5 +576,75 @@
     "submitting": "Enviando respuestas...",
     "answeredCount": "Respondió {{count}} pregunta",
     "answeredCount_other": "Respondió {{count}} preguntas"
+  },
+  "sessionSearch": {
+    "title": "Buscar sesiones anteriores",
+    "description": "Encuentra tickets de tus sesiones de programación anteriores por palabra clave, por significado o ambos.",
+    "placeholder": "Describe lo que buscas",
+    "search": "Buscar",
+    "modeLabel": "Modo de búsqueda",
+    "modes": {
+      "hybrid": "Ambos",
+      "keyword": "Palabra clave",
+      "paraphrase": "Significado"
+    },
+    "loading": "Buscando…",
+    "loadMore": "Cargar más",
+    "empty": "No se encontraron tickets.",
+    "failed": "La búsqueda falló. Inténtalo de nuevo.",
+    "semanticUnavailable": "La búsqueda por significado no está disponible ahora. Prueba Ambos o Palabra clave.",
+    "keywordOnly": "La búsqueda por significado no está disponible ahora: estos resultados solo coinciden por palabra clave.",
+    "untitled": "Sin título",
+    "similarity": "{{value}}% similar",
+    "matchedBy": {
+      "keyword": "Palabra clave",
+      "paraphrase": "Significado"
+    },
+    "signIn": {
+      "description": "Inicia sesión en session-store desde Configuración para buscar sesiones anteriores.",
+      "openSettings": "Abrir Configuración"
+    },
+    "detail": {
+      "back": "Volver a los resultados",
+      "readOnly": "Esta sesión no está en esta máquina. Solo lectura.",
+      "loadFailed": "No se pudo cargar esta sesión.",
+      "openFailed": "No se pudo abrir esta sesión."
+    },
+    "clarify": {
+      "answerPlaceholder": "Añade un detalle",
+      "answer": "Buscar de nuevo",
+      "candidates": "Coincidencias cercanas",
+      "reason": {
+        "filtered_out": "Hay coincidencias, pero el filtro de estado las oculta. ¿Ampliar el filtro de estado?",
+        "near_miss": "Nada coincidió de cerca. ¿Es uno de estos, o puedes añadir un detalle?",
+        "semantic_degraded": "La búsqueda por significado no está disponible y ninguna palabra clave coincidió. ¿Puedes añadir palabras exactas?",
+        "no_keywords": "La consulta no tiene palabras que buscar. ¿Puedes añadir algunas?",
+        "too_short": "La consulta es demasiado corta. ¿Puedes decir más?",
+        "no_match": "Nada coincidió. ¿Puedes añadir un detalle?",
+        "give_up": "Sigue sin haber nada. Prueba otras palabras u otro modo de búsqueda."
+      },
+      "askFor": {
+        "error_message": "Un mensaje de error",
+        "feature_or_screen": "Una función o pantalla",
+        "file_or_component": "Un archivo o componente",
+        "time_range": "Cuándo ocurrió",
+        "project": "El proyecto",
+        "status": "El estado de la sesión",
+        "expected_vs_actual": "Lo que esperabas y lo que pasó",
+        "exact_terms": "Las palabras exactas",
+        "confirm_candidate": "Si es una de las coincidencias cercanas",
+        "widen_status": "Más estados"
+      }
+    },
+    "unavailable": "No se puede acceder a session-store ahora. Inténtalo más tarde.",
+    "statusCount": "{{status}}: {{count}}",
+    "status": {
+      "todo": "Por hacer",
+      "pending": "Pendiente",
+      "running": "En ejecución",
+      "idle": "Inactiva",
+      "failed": "Fallida",
+      "done": "Hecha"
+    }
   }
 }

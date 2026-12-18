@@ -67,7 +67,7 @@ function readsOk(path: string): Response {
 }
 
 function cacheKeys(storage: FakeStorage): string[] {
-  return Object.keys(storage.dump()).filter((k) => k.startsWith('ss:v1:'));
+  return Object.keys(storage.dump()).filter((k) => k.startsWith('ss:v2:'));
 }
 
 function setup(answer: (path: string, init?: RequestInit) => Response) {
@@ -146,7 +146,7 @@ describe('session-store session', () => {
     expect(session.readerFor({ kind: 'loading' })).toBe(reader);
   });
 
-  it('Sign out: no ss:v1:* key remains and the reader is null, even if logout fails', async () => {
+  it('Sign out: no ss:v2:* key remains and the reader is null, even if logout fails', async () => {
     const { storage, session, fetch } = setup((path) =>
       path.endsWith('/logout')
         ? json(503, envelope('unavailable'))
@@ -176,7 +176,7 @@ describe('session-store session', () => {
     queryClient.clear();
   });
 
-  it('a read in flight during sign-out leaves no ss:v1:* key', async () => {
+  it('a read in flight during sign-out leaves no ss:v2:* key', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const { storage, session } = setup(readsOk);

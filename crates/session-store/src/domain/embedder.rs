@@ -3,10 +3,25 @@
 
 use thiserror::Error;
 
-/// Models that run on the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnPremModel {
-    Qwen3_0_6B,
+/// Makes an enum of models and its `ALL`, from one list, so a model added to
+/// the enum is in `ALL` too.
+macro_rules! models {
+    ($(#[$meta:meta])* $name:ident { $($model:ident),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name {
+            $($model),+
+        }
+
+        impl $name {
+            pub const ALL: &[Self] = &[$(Self::$model),+];
+        }
+    };
+}
+
+models! {
+    /// Models that run on hardware the deployment operator controls.
+    OnPremModel { Qwen3_0_6B }
 }
 
 /// Only what this build supports, so an unsupported pair cannot be expressed.
@@ -17,7 +32,9 @@ pub enum EmbedderType {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelSpec {
-    /// Stored on every point.
+    /// Stored on every point, and in collection names as [`slug`]. One per
+    /// model as served: the same weights on another runtime or quantization
+    /// embed differently, so they get a `model_id` of their own.
     pub model_id: &'static str,
     pub dim: u16,
     /// What an embedder may call the model in its replies.
@@ -42,6 +59,24 @@ pub struct UnsupportedEmbedder {
     pub model: String,
 }
 
+/// `model_id` as it goes in a collection name: lowercase, with every character
+/// outside `[a-z0-9-]` turned into `-`.
+pub fn slug(model_id: &str) -> String {
+    model_id
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9' | '-') => c,
+            _ => '-',
+        })
+        .collect()
+}
+
+impl ModelSpec {
+    pub fn slug(&self) -> String {
+        slug(self.model_id)
+    }
+}
+
 impl Default for EmbedderType {
     fn default() -> Self {
         Self::OnPremise(OnPremModel::Qwen3_0_6B)
@@ -63,6 +98,15 @@ impl EmbedderType {
         }
     }
 
+    /// Every type this build knows.
+    pub fn all() -> impl Iterator<Item = Self> {
+        // No `_` arm: a new deployment does not compile until it is added below.
+        let _ = |t: Self| match t {
+            Self::OnPremise(_) => (),
+        };
+        OnPremModel::ALL.iter().copied().map(Self::OnPremise)
+    }
+
     pub fn spec(self) -> ModelSpec {
         match self {
             Self::OnPremise(OnPremModel::Qwen3_0_6B) => QWEN3_0_6B,
@@ -72,6 +116,8 @@ impl EmbedderType {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -89,5 +135,32 @@ mod tests {
         ] {
             assert!(EmbedderType::parse(deployment, model).is_err(), "{model}");
         }
+    }
+
+    #[test]
+    fn slug_keeps_only_lowercase_letters_digits_and_dashes() {
+        assert_eq!(slug("qwen3-embedding-0.6b"), "qwen3-embedding-0-6b");
+        assert_eq!(
+            slug("openai/text-embedding-3-small"),
+            "openai-text-embedding-3-small"
+        );
+        assert_eq!(slug("BGE-M3_Q8 GGUF"), "bge-m3-q8-gguf");
+        assert_eq!(slug("é"), "-");
+    }
+
+    #[test]
+    fn every_model_has_its_own_slug() {
+        let mut seen = HashMap::new();
+        for t in EmbedderType::all() {
+            let spec = t.spec();
+            assert_eq!(spec.slug(), slug(spec.model_id));
+            // Qdrant takes names of up to 255 bytes.
+            assert!(spec.slug().trim_matches('-').len() > 1, "{t:?}");
+            assert!(spec.slug().len() <= 128, "{t:?}");
+            if let Some(other) = seen.insert(spec.slug(), t) {
+                panic!("{t:?} and {other:?} share the slug {}", spec.slug());
+            }
+        }
+        assert!(seen.contains_key("qwen3-embedding-0-6b"));
     }
 }

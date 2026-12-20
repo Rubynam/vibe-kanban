@@ -109,10 +109,11 @@ impl VectorIndex for QdrantIndex {
     }
 
     fn collection_name(&self, version: u32) -> String {
-        let model = self.spec.model_id.replace('.', "-");
         format!(
-            "{}chunk__{model}__d{}__v{version}",
-            self.prefix, self.spec.dim
+            "{}chunk__{}__d{}__v{version}",
+            self.prefix,
+            self.spec.slug(),
+            self.spec.dim
         )
     }
 
@@ -384,5 +385,21 @@ fn index_error(err: QdrantError) -> VectorIndexError {
         "Unavailable" | "Internal" | "Unknown" | "Cancelled" | "DeadlineExceeded"
         | "ResourceExhausted" | "Aborted" => VectorIndexError::Unavailable(code),
         _ => VectorIndexError::Other(code),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::EmbedderType;
+
+    #[test]
+    fn the_qwen_collection_keeps_its_name() {
+        let url = Url::parse("http://localhost:6334").unwrap();
+        let index = QdrantIndex::new(&url, EmbedderType::default().spec()).unwrap();
+        assert_eq!(
+            index.collection_name(1),
+            "chunk__qwen3-embedding-0-6b__d1024__v1"
+        );
     }
 }

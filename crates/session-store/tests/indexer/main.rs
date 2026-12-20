@@ -22,7 +22,7 @@ use scenarios::{Log, PATIENCE, fill_in, matches, read, scenarios, until};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use session_store::{
-    adapters::postgres::PostgresRecordStore,
+    adapters::{postgres::PostgresRecordStore, qdrant::QdrantIndex},
     domain::{EmbedderType, ModelSpec},
     ports::{EmbedMode, Embedder, EmbedderError, IndexFeed, RecordStore, Target, VectorIndex},
     services::{
@@ -721,6 +721,30 @@ async fn a_collection_nobody_finished_is_dropped() {
         index.collections().await.unwrap(),
         [index.collection_name(8)]
     );
+}
+
+/// AD-20: an Indexer drops only collections of its own model, even one of the
+/// same dim.
+#[tokio::test]
+async fn another_models_collections_are_left_alone() {
+    let Some(mut world) = World::new("info").await else {
+        return;
+    };
+    let index = common::qdrant(&world.qdrant, &world.prefix);
+    let other_spec = ModelSpec {
+        model_id: "bge-m3",
+        ..EmbedderType::default().spec()
+    };
+    let other = QdrantIndex::with_prefix(&world.qdrant, other_spec, &world.prefix).unwrap();
+    let theirs = other.collection_name(3);
+    other.create(&theirs).await.unwrap();
+    let left = index.collection_name(1);
+    index.create(&left).await.unwrap();
+    world.start_indexer("indexer").await;
+    world.assert_in_sync().await;
+    let mut expected = vec![theirs, index.collection_name(2)];
+    expected.sort_unstable();
+    assert_eq!(index.collections().await.unwrap(), expected);
 }
 
 #[tokio::test]

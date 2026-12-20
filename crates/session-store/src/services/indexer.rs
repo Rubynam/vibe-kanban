@@ -527,18 +527,30 @@ impl Indexer {
         Ok(())
     }
 
+    /// Whether `collection` is a version of the collection for this model:
+    /// the same prefix, slug and dim.
+    fn is_ours(&self, collection: &str) -> bool {
+        is_version_of(collection, |v| self.index.collection_name(v))
+    }
+
+    /// Every version of the collection for this model, in no useful order.
+    async fn own_collections(&self) -> Result<Vec<String>> {
+        let mut all = self.index.collections().await?;
+        all.retain(|name| self.is_ours(name));
+        Ok(all)
+    }
+
     /// Builds the index, or goes on with it, unless the active collection is
     /// the one made from this store for the current model.
     async fn ensure_collection(&mut self, lease: &mut dyn IndexLease) -> Result<()> {
         let ours = lease.collection().await?;
-        let ours = ours
-            .filter(|name| version(name).is_some_and(|v| self.index.collection_name(v) == *name));
+        let ours = ours.filter(|name| self.is_ours(name));
         if ours.is_some() && self.index.active().await? == ours {
             self.status.set_phase(IndexState::Ready);
             return Ok(());
         }
         self.status.set_phase(IndexState::Building);
-        let existing = self.index.collections().await?;
+        let existing = self.own_collections().await?;
         match ours.filter(|name| existing.contains(name)) {
             Some(name) => self.build(lease, &name, true).await,
             None => {
@@ -639,10 +651,25 @@ impl Indexer {
             }
         }
         self.index.activate(collection).await?;
-        for old in self.index.collections().await? {
+        // Another model's collections are not ours to drop (AD-20).
+        let (own, others): (Vec<_>, Vec<_>) = self
+            .index
+            .collections()
+            .await?
+            .into_iter()
+            .partition(|name| self.is_ours(name));
+        for old in own {
             if old != collection {
                 self.index.drop_collection(&old).await?;
             }
+        }
+        if !others.is_empty() {
+            tracing::info!(
+                event = "index_other_models_kept",
+                input.collection = collection,
+                output.collections = others.join(","),
+                "left the collections of other models alone"
+            );
         }
         self.status.set_phase(IndexState::Ready);
         tracing::info!(
@@ -678,6 +705,11 @@ fn version(collection: &str) -> Option<u32> {
     collection.rsplit_once("__v")?.1.parse().ok()
 }
 
+/// Whether `collection` is what `name_of` calls its own version.
+fn is_version_of(collection: &str, name_of: impl Fn(u32) -> String) -> bool {
+    version(collection).is_some_and(|v| name_of(v) == collection)
+}
+
 fn chars(chunk: &IndexChunk) -> usize {
     chunk.text.chars().count()
 }
@@ -705,6 +737,29 @@ mod tests {
         assert_eq!(version("chunk__qwen3-embedding-0-6b__d1024__v12"), Some(12));
         assert_eq!(version("chunk__m__v2__d8__vx"), None);
         assert_eq!(version("chunks"), None);
+    }
+
+    #[test]
+    fn only_versions_of_the_own_model_are_ours() {
+        let ours = |v: u32| format!("p_chunk__qwen3-embedding-0-6b__d1024__v{v}");
+        assert!(is_version_of(
+            "p_chunk__qwen3-embedding-0-6b__d1024__v1",
+            ours
+        ));
+        assert!(is_version_of(
+            "p_chunk__qwen3-embedding-0-6b__d1024__v12",
+            ours
+        ));
+        for other in [
+            "p_chunk__bge-m3__d1024__v1",
+            "p_chunk__openai-text-embedding-3-small__d1536__v1",
+            "p_chunk__qwen3-embedding-0-6b__d768__v1",
+            "q_chunk__qwen3-embedding-0-6b__d1024__v1",
+            "p_chunk__qwen3-embedding-0-6b__d1024__v01",
+            "p_chunk__qwen3-embedding-0-6b__d1024",
+        ] {
+            assert!(!is_version_of(other, ours), "{other}");
+        }
     }
 
     #[test]

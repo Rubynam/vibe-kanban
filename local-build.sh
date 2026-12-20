@@ -84,7 +84,16 @@ mkdir -p npx-cli/dist/$PLATFORM
 echo "🔨 Building web app..."
 (cd packages/local-web && npm run build)
 
-echo "🔨 Building Rust binaries..."
+# The server embeds packages/local-web/dist at compile time and serves it next
+# to /api on one port, so the web build must exist (and not be the placeholder
+# crates/server/build.rs writes when dist is missing) before cargo runs.
+WEB_INDEX="packages/local-web/dist/index.html"
+if [ ! -f "$WEB_INDEX" ] || grep -q "Please build @vibe/local-web first" "$WEB_INDEX"; then
+  echo "❌ $WEB_INDEX is missing or a placeholder: the web build failed."
+  exit 1
+fi
+
+echo "🔨 Building Rust binaries (web app embedded in the server)..."
 cargo build --release --manifest-path Cargo.toml
 cargo build --release --bin vibe-kanban-mcp --manifest-path Cargo.toml
 

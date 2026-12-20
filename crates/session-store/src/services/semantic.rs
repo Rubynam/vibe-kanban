@@ -13,12 +13,16 @@ use std::{
 
 use uuid::Uuid;
 
-use super::index_status::{IndexState, IndexStatus};
+use super::{
+    index_status::{IndexState, IndexStatus},
+    indexer::is_version_of,
+};
 use crate::{
     auth::ProjectScope,
     domain::SessionStatus,
     ports::{
-        EmbedMode, Embedder, EmbedderError, VectorHit, VectorIndex, VectorIndexError, VectorQuery,
+        EmbedMode, Embedder, EmbedderError, Target, VectorHit, VectorIndex, VectorIndexError,
+        VectorQuery,
     },
 };
 
@@ -68,6 +72,18 @@ const EMBEDDER_UNAVAILABLE: Fallback = "embedder_unavailable";
 const EMBEDDER_UNSUPPORTED: Fallback = "embedder_unsupported";
 const QUERY_REFUSED: Fallback = "query_refused";
 const DEADLINE: Fallback = "deadline";
+/// The active collection was built by another model, or for another dim (AD-20).
+const EMBEDDER_MISMATCH: Fallback = "embedder_mismatch";
+/// The record of the active collection could not be read.
+const RECORD_STORE_FAILED: Fallback = "record_store_failed";
+
+fn index_code(err: VectorIndexError) -> Fallback {
+    match err {
+        VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
+        VectorIndexError::NotFound => COLLECTION_MISSING,
+        VectorIndexError::Other(_) => INDEX_FAILED,
+    }
+}
 
 pub struct Similar {
     /// Best first, as far as the index knows their project and status.
@@ -160,20 +176,23 @@ impl SemanticSearch {
         chunk_ids: &[Uuid],
         max_sessions: usize,
     ) -> Result<Similar, Fallback> {
-        let index_code = |err| match err {
-            VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
-            VectorIndexError::NotFound => COLLECTION_MISSING,
-            VectorIndexError::Other(_) => INDEX_FAILED,
-        };
         let current = tokio::time::timeout(self.settings.deadline / 2, self.status.has_all(org_id));
-        let (vectors, current) = tokio::join!(self.index.vectors(org_id, chunk_ids), current);
-        let vectors = vectors.map_err(index_code)?;
+        let looked_up = async {
+            let collection = self.collection().await?;
+            let target = Target::Collection(&collection);
+            let vectors = self.index.vectors(target, org_id, chunk_ids).await;
+            Ok::<_, Fallback>((vectors.map_err(index_code)?, collection))
+        };
+        let (looked_up, current) = tokio::join!(looked_up, current);
+        let (vectors, collection) = looked_up?;
+        let target = Target::Collection(&collection);
         // A chunk without a vector yet would have added to the list.
         let current = current.unwrap_or(false) && vectors.len() == chunk_ids.len();
         let searches = vectors.into_iter().map(|(_, vector)| {
             self.index.search(
                 org_id,
                 VectorQuery {
+                    collection: target,
                     projects,
                     statuses,
                     vector,
@@ -206,13 +225,51 @@ impl SemanticSearch {
     /// not wait for it.
     fn known_problem(&self) -> Option<Fallback> {
         match self.status.state() {
-            // In standby, another server fills the same index.
+            // In standby, another server fills the same index; `collection`
+            // checks that it is one of this model's.
             IndexState::Ready | IndexState::Standby => None,
             IndexState::Off => Some(OFF),
             IndexState::Building => Some(BUILDING),
             IndexState::QdrantUnavailable => Some(INDEX_UNAVAILABLE),
             IndexState::EmbedderUnavailable => Some(EMBEDDER_UNAVAILABLE),
             IndexState::EmbedderUnsupported => Some(EMBEDDER_UNSUPPORTED),
+        }
+    }
+
+    /// The active collection, if it is a version of this model's own: the
+    /// same prefix, slug and dim. A search queries that name, never the
+    /// alias, so what was checked is what is searched.
+    ///
+    /// The indexer has checked it while `Ready`. In standby the record and the
+    /// alias are another process's, so both are read now.
+    async fn collection(&self) -> Result<String, Fallback> {
+        if let Some(name) = self.status.ready_collection() {
+            return Ok(name);
+        }
+        // A slow record store must leave time for the rest, like `has_all`.
+        let recorded = tokio::time::timeout(
+            self.settings.deadline / 2,
+            self.status.recorded_collection(),
+        );
+        let (recorded, active) = tokio::join!(recorded, self.index.active());
+        let recorded = recorded.map_err(|_| ()).and_then(|r| r.map_err(|_| ()));
+        let ours = |name: &Option<String>| {
+            name.as_deref()
+                .is_none_or(|name| is_version_of(name, |v| self.index.collection_name(v)))
+        };
+        // Another model's collection wins over whatever else went wrong.
+        if recorded.as_ref().is_ok_and(|name| !ours(name))
+            || active.as_ref().is_ok_and(|name| !ours(name))
+        {
+            return Err(EMBEDDER_MISMATCH);
+        }
+        let recorded = recorded.map_err(|_| RECORD_STORE_FAILED)?;
+        let active = active.map_err(index_code)?;
+        // The alias, which may be behind a rebuild of the record: it is
+        // complete, and ours too.
+        match (recorded, active) {
+            (Some(_), Some(active)) => Ok(active),
+            _ => Err(COLLECTION_MISSING),
         }
     }
 
@@ -232,16 +289,31 @@ impl SemanticSearch {
         // A slow record store must not cost the hits, so there is time left for
         // the index after this.
         let current = tokio::time::timeout(self.settings.deadline / 2, self.status.has_all(org_id));
-        let (vectors, current) = tokio::join!(self.embedder.embed(&texts, &mode), current);
+        // The collection is checked while the query is embedded. Its code wins
+        // over the embedder's, and a failed check need not wait for a slow
+        // embedder: a query vector is never compared with another model's.
+        let embedded = async {
+            let check = self.collection();
+            let embed = self.embedder.embed(&texts, &mode);
+            tokio::pin!(check, embed);
+            let (collection, vectors) = tokio::select! {
+                collection = &mut check => (collection?, embed.await),
+                vectors = &mut embed => (check.await?, vectors),
+            };
+            let vectors = vectors.map_err(|err| match err {
+                EmbedderError::Unavailable(_) => EMBEDDER_UNAVAILABLE,
+                EmbedderError::Rejected { .. } => QUERY_REFUSED,
+                EmbedderError::WrongModel { .. }
+                | EmbedderError::DimMismatch { .. }
+                | EmbedderError::BadResponse(_) => EMBEDDER_UNSUPPORTED,
+            })?;
+            Ok::<_, Fallback>((vectors, collection))
+        };
+        let (embedded, current) = tokio::join!(embedded, current);
         let current = current.unwrap_or(false);
-        let vectors = vectors.map_err(|err| match err {
-            EmbedderError::Unavailable(_) => EMBEDDER_UNAVAILABLE,
-            EmbedderError::Rejected { .. } => QUERY_REFUSED,
-            EmbedderError::WrongModel { .. }
-            | EmbedderError::DimMismatch { .. }
-            | EmbedderError::BadResponse(_) => EMBEDDER_UNSUPPORTED,
-        })?;
+        let (vectors, collection) = embedded?;
         let query = VectorQuery {
+            collection: Target::Collection(&collection),
             projects,
             statuses,
             vector: vectors.into_iter().next().ok_or(EMBEDDER_UNSUPPORTED)?,
@@ -249,11 +321,7 @@ impl SemanticSearch {
             min_score: min_score.map(|s| s as f32),
         };
         let found = self.index.search(org_id, query).await;
-        let chunks = found.map_err(|err| match err {
-            VectorIndexError::Unavailable(_) => INDEX_UNAVAILABLE,
-            VectorIndexError::NotFound => COLLECTION_MISSING,
-            VectorIndexError::Other(_) => INDEX_FAILED,
-        })?;
+        let chunks = found.map_err(index_code)?;
         Ok(Similar { chunks, current })
     }
 

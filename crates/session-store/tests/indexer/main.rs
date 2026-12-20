@@ -702,6 +702,29 @@ async fn an_index_of_another_store_is_replaced() {
     world.assert_in_sync().await;
 }
 
+/// What a process in standby reads: the collection built from this store,
+/// and none once the store is another one.
+#[tokio::test]
+async fn the_recorded_collection_is_read_without_the_lease() {
+    let Some(mut world) = World::new("info").await else {
+        return;
+    };
+    assert_eq!(world.records.active_collection().await.unwrap(), None);
+    world
+        .send(ORG, json!([session(S1, None), turn(S1, 1, "old")]))
+        .await;
+    world.start_indexer("indexer").await;
+    world.assert_in_sync().await;
+    let own = common::qdrant(&world.qdrant, &world.prefix).collection_name(1);
+    assert_eq!(world.records.active_collection().await.unwrap(), Some(own));
+    world.stop_indexer("indexer").await;
+
+    let mut conn = PgConnection::connect(&world.database).await.unwrap();
+    let new_id = "UPDATE store_meta SET instance_id = new_uuid_v7()";
+    sqlx::query(new_id).execute(&mut conn).await.unwrap();
+    assert_eq!(world.records.active_collection().await.unwrap(), None);
+}
+
 /// The collection is there, but `create` stopped before the alias.
 #[tokio::test]
 async fn a_collection_nobody_finished_is_dropped() {

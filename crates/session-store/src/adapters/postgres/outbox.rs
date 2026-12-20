@@ -98,6 +98,17 @@ impl IndexFeed for PostgresRecordStore {
         .await
         .map_err(store_error)
     }
+
+    async fn active_collection(&self) -> Result<Option<String>> {
+        // The text of `Lease::collection`, so that it needs no other prepared query.
+        let found = sqlx::query_scalar!(
+            "SELECT index_collection FROM store_meta WHERE index_instance_id = instance_id",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(found.flatten())
+    }
 }
 
 /// The connection that has the lock. Every statement runs on it, so none runs

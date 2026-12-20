@@ -12,7 +12,7 @@ pub mod status;
 
 pub use chunk::{CHUNK_CHAR_BUDGET, Chunk, chunk_turn};
 pub use duration::DurationBucket;
-pub use embedder::{EmbedderType, ModelSpec, OnPremModel, UnsupportedEmbedder};
+pub use embedder::{EmbedderType, ModelSpec, OnPremModel, UnsupportedEmbedder, slug};
 pub use keyword::{Mention, mentions};
 pub use normalizer::{NORMALIZER_VERSION, Term, TermKind, key_ranges, normalize, query_keys};
 pub use payload::{Payload, PayloadKind};

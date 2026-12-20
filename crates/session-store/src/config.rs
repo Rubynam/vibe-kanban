@@ -3,7 +3,11 @@
 //! An empty (or whitespace-only) value counts as unset.
 
 use std::{
-    collections::BTreeMap, net::SocketAddr, ops::RangeInclusive, path::PathBuf, time::Duration,
+    collections::BTreeMap,
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    ops::RangeInclusive,
+    path::PathBuf,
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -253,20 +257,8 @@ impl IndexConfig {
         }
         let embedder_base_url = vars
             .get(VAR_EMBEDDER_BASE_URL)
-            .map(|raw| http_url(VAR_EMBEDDER_BASE_URL, raw))
+            .map(|raw| embedder_url(VAR_EMBEDDER_BASE_URL, raw))
             .transpose()?;
-        // Session text must not leave the host.
-        if embedder_base_url
-            .as_ref()
-            .is_some_and(|url| !is_this_host(url))
-        {
-            return Err(ConfigError::EmbedderUnsupported {
-                var: VAR_EMBEDDER_BASE_URL.into(),
-                reason: "the embedder must run on this host: use a loopback address, \
-                         or host.docker.internal from a container"
-                    .into(),
-            });
-        }
         let (qdrant_url, embedder_base_url) = match (qdrant_url, embedder_base_url) {
             (Some(qdrant), Some(embedder)) => (qdrant, embedder),
             (Some(_), None) => return Err(ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL)),
@@ -396,6 +388,60 @@ fn http_url(var: &'static str, raw: &str) -> Result<Url, ConfigError> {
             var,
             reason: "must be an http:// URL without credentials, query or fragment".into(),
         })
+}
+
+/// The embedder's base URL (AD-14). It may be on any host, but session text
+/// travels over plain http only to this host or a private network; every other
+/// host needs https. "Private" is read from an IP literal only, never from DNS,
+/// so a name like `gpu.lan` needs https. Its reason never quotes the value.
+fn embedder_url(var: &'static str, raw: &str) -> Result<Url, ConfigError> {
+    let url = Url::parse(raw)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        .filter(|url| url.query().is_none() && url.fragment().is_none())
+        .filter(|url| url.username().is_empty() && url.password().is_none())
+        .ok_or_else(|| ConfigError::InvalidVar {
+            var,
+            reason: "must be an http:// or https:// URL without credentials, query or fragment"
+                .into(),
+        })?;
+    if url.scheme() == "http" && !may_use_plain_http(&url) {
+        return Err(ConfigError::InvalidVar {
+            var,
+            reason: "must use https:// unless the host is loopback, localhost, \
+                     host.docker.internal or a private IP address"
+                .into(),
+        });
+    }
+    Ok(url)
+}
+
+/// This host, a container's view of it, or an IP literal on a private network.
+fn may_use_plain_http(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => name == "localhost" || name == "host.docker.internal",
+        Some(Host::Ipv4(ip)) => is_private_ip(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => is_private_ip(IpAddr::V6(ip)),
+        None => false,
+    }
+}
+
+/// Loopback, RFC 1918 or IPv6 unique-local. Link-local (169.254/16, fe80::/10)
+/// is not private here: it holds cloud metadata services and is never where a
+/// configured service lives. An IPv4-mapped IPv6 address counts as its IPv4.
+fn is_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_private_ip(IpAddr::V4(v4)),
+            None => ip.is_loopback() || is_unique_local(ip),
+        },
+    }
+}
+
+/// fc00::/7.
+fn is_unique_local(ip: Ipv6Addr) -> bool {
+    ip.segments()[0] & 0xfe00 == 0xfc00
 }
 
 /// The non-empty `SESSION_STORE_*` variables.
@@ -641,11 +687,6 @@ fn is_loopback(url: &Url) -> bool {
         Some(Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     }
-}
-
-/// As seen from this host, or from a container on it.
-fn is_this_host(url: &Url) -> bool {
-    is_loopback(url) || url.host_str() == Some("host.docker.internal")
 }
 
 fn parse_positive(var: &'static str, raw: &str) -> Result<u64, ConfigError> {
@@ -911,23 +952,108 @@ mod tests {
             ("SESSION_STORE_EMBEDDER_API_KEY", "hunter2"),
             ("SESSION_STORE_EMBEDDER_ALLOW_CLOUD", "true"),
             ("SESSION_STORE_EMBEDDER_URL", "http://localhost:8088"),
-            (VAR_EMBEDDER_BASE_URL, "http://api.example.com/v1"),
-            (VAR_EMBEDDER_BASE_URL, "http://192.168.1.5:8088/v1"),
         ] {
             let err = index_with(&[(var, value)]).unwrap_err();
             assert_eq!(err.code(), "embedder_unsupported", "{var}");
             assert!(err.to_string().contains(var), "{err}");
             assert!(!err.to_string().contains("hunter2"), "{err}");
         }
-        for good in [
-            "http://127.0.0.1:9000/v1",
-            "http://[::1]:1",
-            "http://localhost",
+        // Once loopback-only; since AD-14 a public host is fine over https,
+        // and a private IP over http.
+        for (url, ok) in [
+            ("http://api.example.com/v1", false),
+            ("https://api.example.com/v1", true),
+            ("http://192.168.1.5:8088/v1", true),
         ] {
-            assert!(
-                index_with(&[(VAR_EMBEDDER_BASE_URL, good)]).is_ok(),
-                "{good}"
+            assert_eq!(
+                index_with(&[(VAR_EMBEDDER_BASE_URL, url)]).is_ok(),
+                ok,
+                "{url}"
             );
+        }
+    }
+
+    /// AD-14: any host, but plain http only on this host or a private network.
+    #[test]
+    fn embedder_url_rule() {
+        const BOTH: &[&str] = &[
+            "127.0.0.1:9000/v1",
+            "127.8.8.8",
+            "[::1]:1",
+            "localhost",
+            "localhost:8088/v1",
+            "host.docker.internal:8088/v1",
+            "10.0.0.1",
+            "10.255.255.255:8088/v1",
+            "172.16.0.1",
+            "172.31.255.254:8088",
+            "192.168.0.1",
+            "192.168.1.5:8088/v1",
+            "[fc00::1]",
+            "[fd12:3456:789a::1]:8088/v1",
+            "[::ffff:10.0.0.1]",
+            "[::ffff:127.0.0.1]",
+        ];
+        const HTTPS_ONLY: &[&str] = &[
+            "api.example.com/v1",
+            "api.openai.com/v1",
+            "gpu.lan:8088/v1",
+            "my-gpu.internal",
+            "localhost.example.com",
+            "docker.internal",
+            "8.8.8.8",
+            "172.15.255.255",
+            "172.32.0.1",
+            "192.169.0.1",
+            "11.0.0.1",
+            "100.64.0.1",
+            "169.254.169.254",
+            "0.0.0.0",
+            "[fe80::1]",
+            "[2001:db8::1]",
+            "[fe00::1]",
+            "[::ffff:8.8.8.8]",
+            "[::]",
+        ];
+        for host in BOTH {
+            for scheme in ["http", "https"] {
+                let url = format!("{scheme}://{host}");
+                assert!(
+                    index_with(&[(VAR_EMBEDDER_BASE_URL, &url)]).is_ok(),
+                    "{url}"
+                );
+            }
+        }
+        for host in HTTPS_ONLY {
+            let url = format!("https://{host}");
+            assert!(
+                index_with(&[(VAR_EMBEDDER_BASE_URL, &url)]).is_ok(),
+                "{url}"
+            );
+            let url = format!("http://{host}");
+            let err = index_with(&[(VAR_EMBEDDER_BASE_URL, &url)]).unwrap_err();
+            assert_eq!(err.code(), "invalid_config", "{url}");
+            let text = err.to_string();
+            assert!(text.contains(VAR_EMBEDDER_BASE_URL), "{text}");
+            assert!(text.contains("https://"), "{text}");
+            assert!(!text.contains(&url), "{text}");
+        }
+    }
+
+    #[test]
+    fn embedder_url_keeps_its_shape_rules() {
+        for bad in [
+            "localhost:6334",
+            "ftp://localhost",
+            "https://u:hunter2@api.example.com",
+            "https://api.example.com?key=hunter2",
+            "https://api.example.com#hunter2",
+            "http://u:hunter2@10.0.0.1",
+        ] {
+            let err = index_with(&[(VAR_EMBEDDER_BASE_URL, bad)]).unwrap_err();
+            assert_eq!(err.code(), "invalid_config", "{bad}");
+            assert!(err.to_string().contains(VAR_EMBEDDER_BASE_URL), "{err}");
+            assert!(!err.to_string().contains("hunter2"), "{err}");
         }
     }
 
@@ -936,7 +1062,6 @@ mod tests {
         for var in [VAR_QDRANT_URL, VAR_EMBEDDER_BASE_URL] {
             for bad in [
                 "localhost:6334",
-                "https://localhost",
                 "http://u:hunter2@localhost",
                 "http://localhost?key=hunter2",
                 "http://localhost#hunter2",
@@ -948,6 +1073,9 @@ mod tests {
             }
         }
         assert!(index_with(&[(VAR_QDRANT_URL, "http://qdrant:6334/x")]).is_err());
+        // The Qdrant rule is unchanged: plain http only.
+        let err = index_with(&[(VAR_QDRANT_URL, "https://localhost")]).unwrap_err();
+        assert_eq!(err.code(), "invalid_config");
     }
 
     #[test]

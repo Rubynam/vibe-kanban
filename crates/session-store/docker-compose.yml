@@ -18,10 +18,12 @@
 #   SESSION_STORE_CONFIG_FILE=/path/to/config.toml docker compose up --build
 #
 # Qdrant holds vectors and ids, never text, and can be lost: the server builds
-# it again from Postgres. That needs the embedder, which runs on this host, not
-# here. Without it the server works, and indexes later. Set
-# SESSION_STORE_EMBEDDER_BASE_URL if it is not on port 8088. On Linux it must
-# also listen on the Docker bridge, not only on 127.0.0.1. GET /readyz shows
+# it again from Postgres. That needs the embedder, which by default runs on
+# this host, not here. Without it the server works, and indexes later. Set
+# SESSION_STORE_EMBEDDER_BASE_URL if it is not on port 8088, or on another
+# host: plain http is allowed only for this host, host.docker.internal or a
+# private IP address; any other host needs https. On Linux it must also listen
+# on the Docker bridge, not only on 127.0.0.1. GET /readyz shows
 # what the index is doing. An M2 embeds about 5 chunks of 2,000 characters per
 # second, so 50,000 of them take about 3 hours.
 # One Qdrant is for one session-store: it drops the collections of any other.

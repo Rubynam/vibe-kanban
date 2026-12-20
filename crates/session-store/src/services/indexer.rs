@@ -545,8 +545,10 @@ impl Indexer {
     async fn ensure_collection(&mut self, lease: &mut dyn IndexLease) -> Result<()> {
         let ours = lease.collection().await?;
         let ours = ours.filter(|name| self.is_ours(name));
-        if ours.is_some() && self.index.active().await? == ours {
-            self.status.set_phase(IndexState::Ready);
+        if let Some(name) = &ours
+            && self.index.active().await?.as_ref() == Some(name)
+        {
+            self.status.set_ready(name);
             return Ok(());
         }
         self.status.set_phase(IndexState::Building);
@@ -671,7 +673,7 @@ impl Indexer {
                 "left the collections of other models alone"
             );
         }
-        self.status.set_phase(IndexState::Ready);
+        self.status.set_ready(collection);
         tracing::info!(
             event = "index_build_finished",
             input.collection = collection,
@@ -706,7 +708,7 @@ fn version(collection: &str) -> Option<u32> {
 }
 
 /// Whether `collection` is what `name_of` calls its own version.
-fn is_version_of(collection: &str, name_of: impl Fn(u32) -> String) -> bool {
+pub(super) fn is_version_of(collection: &str, name_of: impl Fn(u32) -> String) -> bool {
     version(collection).is_some_and(|v| name_of(v) == collection)
 }
 

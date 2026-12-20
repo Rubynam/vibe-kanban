@@ -80,6 +80,13 @@ impl QdrantIndex {
         format!("{}chunks", self.prefix)
     }
 
+    fn name_of(&self, target: Target<'_>) -> String {
+        match target {
+            Target::Active => self.alias(),
+            Target::Collection(name) => name.into(),
+        }
+    }
+
     async fn count_in(&self, collection: &str, filter: Filter) -> Result<u64> {
         let request = CountPointsBuilder::new(collection)
             .filter(filter)
@@ -192,10 +199,7 @@ impl VectorIndex for QdrantIndex {
         if points.is_empty() {
             return Ok(());
         }
-        let collection = match target {
-            Target::Active => self.alias(),
-            Target::Collection(name) => name.into(),
-        };
+        let collection = self.name_of(target);
         let points: Vec<PointStruct> = points
             .into_iter()
             .map(|p| {
@@ -256,7 +260,7 @@ impl VectorIndex for QdrantIndex {
             let names: Vec<String> = statuses.iter().map(ToString::to_string).collect();
             must.push(Condition::matches("status", names));
         }
-        let mut request = QueryPointsBuilder::new(self.alias())
+        let mut request = QueryPointsBuilder::new(self.name_of(query.collection))
             .query(query.vector)
             .filter(Filter::must(must))
             .limit(query.limit);
@@ -273,18 +277,28 @@ impl VectorIndex for QdrantIndex {
         hits.collect()
     }
 
-    async fn vectors(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>> {
-        self.vectors_of(org_id, ids).await
+    async fn vectors(
+        &self,
+        target: Target<'_>,
+        org_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Vec<f32>)>> {
+        self.vectors_of(target, org_id, ids).await
     }
 }
 
 impl QdrantIndex {
-    async fn vectors_of(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>> {
+    async fn vectors_of(
+        &self,
+        target: Target<'_>,
+        org_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Vec<f32>)>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let ids: Vec<PointId> = ids.iter().map(|id| id.to_string().into()).collect();
-        let request = GetPointsBuilder::new(self.alias(), ids)
+        let request = GetPointsBuilder::new(self.name_of(target), ids)
             .with_payload(true)
             .with_vectors(true);
         let found = self.client.get_points(request).await.map_err(index_error)?;

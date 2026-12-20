@@ -46,8 +46,9 @@ impl IndexState {
 pub struct IndexStatus {
     feed: Arc<dyn IndexFeed>,
     health: Arc<IndexHealth>,
-    /// `Standby`, `Building` or `Ready`.
-    phase: Mutex<IndexState>,
+    /// `Standby`, `Building` or `Ready`, and with `Ready` the active
+    /// collection that the indexer found to be the record's and its model's.
+    phase: Mutex<(IndexState, Option<String>)>,
     /// What is wrong with the embedder, if anything.
     embedder: Mutex<Option<IndexState>>,
     embedded: AtomicU64,
@@ -65,7 +66,7 @@ impl IndexStatus {
         Self {
             feed,
             health,
-            phase: Mutex::new(IndexState::Standby),
+            phase: Mutex::new((IndexState::Standby, None)),
             embedder: Mutex::default(),
             embedded: AtomicU64::default(),
             refused: AtomicU64::default(),
@@ -77,7 +78,7 @@ impl IndexStatus {
     }
 
     pub fn state(&self) -> IndexState {
-        let phase = *self.phase.lock().unwrap();
+        let phase = self.phase.lock().unwrap().0;
         if !self.health.is_up() {
             IndexState::QdrantUnavailable
         } else if phase == IndexState::Standby {
@@ -100,6 +101,18 @@ impl IndexStatus {
             && matches!(self.feed.has_changes(org_id).await, Ok(false))
     }
 
+    /// The active collection, if this process is the indexer and found it to
+    /// be complete and of its model. `None` in every other phase.
+    pub(super) fn ready_collection(&self) -> Option<String> {
+        self.phase.lock().unwrap().1.clone()
+    }
+
+    /// The collection that the record store names, read now. For a process in
+    /// standby, whose indexer cannot know it.
+    pub(super) async fn recorded_collection(&self) -> Result<Option<String>, RecordStoreError> {
+        self.feed.active_collection().await
+    }
+
     /// Chunks embedded and refused since boot.
     pub fn chunks(&self) -> (u64, u64) {
         let load = |n: &AtomicU64| n.load(Ordering::Relaxed);
@@ -115,8 +128,15 @@ impl IndexStatus {
         *self.searches.lock().unwrap().entry(fallback).or_default() += 1;
     }
 
+    /// `Standby` or `Building`; forgets the active collection.
     pub(super) fn set_phase(&self, phase: IndexState) {
-        *self.phase.lock().unwrap() = phase;
+        debug_assert_ne!(phase, IndexState::Ready, "use set_ready");
+        *self.phase.lock().unwrap() = (phase, None);
+    }
+
+    /// `Ready`, with `collection` active: the record's and of this model.
+    pub(super) fn set_ready(&self, collection: &str) {
+        *self.phase.lock().unwrap() = (IndexState::Ready, Some(collection.into()));
     }
 
     pub(super) fn set_embedder(&self, problem: Option<IndexState>) {

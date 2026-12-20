@@ -100,6 +100,9 @@ pub trait IndexFeed: Send + Sync {
     /// Whether changes of this org wait. If not, the index has everything that
     /// was committed before the call.
     async fn has_changes(&self, org_id: Uuid) -> Result<bool>;
+    /// The collection recorded as built, or being built, from this store, as
+    /// [`IndexLease::collection`] says, but without the lease.
+    async fn active_collection(&self) -> Result<Option<String>>;
 }
 
 /// Held until it is dropped. If the store loses the holder, every call fails.

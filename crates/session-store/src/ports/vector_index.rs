@@ -47,6 +47,8 @@ pub enum Target<'a> {
 
 #[derive(Debug, Clone)]
 pub struct VectorQuery<'a> {
+    /// The collection searched. Search pins the one it checked.
+    pub collection: Target<'a>,
     pub projects: &'a ProjectScope,
     /// `None` for any.
     pub statuses: Option<&'a [SessionStatus]>,
@@ -98,7 +100,12 @@ pub trait VectorIndex: Send + Sync {
     /// Best first. No projects means no hits.
     async fn search(&self, org_id: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>>;
 
-    /// The vectors of those of the points `ids` of the org that the active
-    /// collection has, in no particular order.
-    async fn vectors(&self, org_id: Uuid, ids: &[Uuid]) -> Result<Vec<(Uuid, Vec<f32>)>>;
+    /// The vectors of those of the points `ids` of the org that `target`
+    /// has, in no particular order.
+    async fn vectors(
+        &self,
+        target: Target<'_>,
+        org_id: Uuid,
+        ids: &[Uuid],
+    ) -> Result<Vec<(Uuid, Vec<f32>)>>;
 }

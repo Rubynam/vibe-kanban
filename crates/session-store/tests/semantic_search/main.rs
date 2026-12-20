@@ -9,22 +9,28 @@ mod scenarios;
 
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
-use common::{Proxy, Records, fakes::suggest};
+use common::{
+    Proxy, Records,
+    fakes::{
+        Recorded, Searcher, own_collection, suggest, suggest_in_standby, suggest_when_ready,
+        suggest_while_building,
+    },
+};
 use scenarios::{Log, fill_in, matches, read, scenarios, until};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use session_store::{
     auth::ProjectScope,
     domain::{EmbedderType, KeepAll, ModelSpec, Payload, Retention, SessionStatus},
-    ports::{EmbedMode, Embedder, EmbedderError, IndexFeed, VectorIndex},
+    ports::{EmbedMode, Embedder, EmbedderError, IndexFeed, VectorIndex, VectorIndexError},
     services::{
         index_health::IndexHealth,
-        index_status::IndexStatus,
+        index_status::{IndexState, IndexStatus},
         indexer::{Indexer, Timing},
         ingest::{Event, Ingest},
         metrics::Metrics,
@@ -613,4 +619,272 @@ async fn query_and_session_text_stay_out_of_the_log_and_the_metrics() {
         assert!(log.contains(event), "{event}");
     }
     assert!(!log.contains(MARKER) && !metrics.contains(MARKER));
+}
+
+// ---- The model of the active collection (AD-20) ----
+
+const HIT: Uuid = Uuid::from_u128(0x100);
+const ASKED: Uuid = Uuid::from_u128(0x101);
+
+/// A collection of a model of the same dim as the own one.
+const BGE_M3: &str = "chunk__bge-m3__d1024__v1";
+/// The own model's slug with another dim.
+const OWN_SLUG_OTHER_DIM: &str = "chunk__qwen3-embedding-0-6b__d768__v1";
+
+/// The chunks found by `find` and by `near_chunks`, or why not.
+async fn both(searcher: &Searcher) -> [Result<Vec<Uuid>, &'static str>; 2] {
+    let all = ProjectScope::All;
+    let ids = |found: Result<session_store::services::semantic::Similar, _>| {
+        found.map(|f| f.chunks.iter().map(|hit| hit.chunk_id).collect())
+    };
+    let found = searcher.search.find(ORG, &all, None, "đăng nhập", 10, None);
+    let near = searcher.search.near_chunks(ORG, &all, None, &[ASKED], 10);
+    [ids(found.await), ids(near.await)]
+}
+
+fn standby(recorded: Option<&str>, alias: Option<&str>) -> Recorded {
+    Recorded {
+        recorded: Some(recorded.map(Into::into)),
+        alias: Ok(alias.map(Into::into)),
+        ..Recorded::default()
+    }
+}
+
+#[tokio::test]
+async fn when_ready_the_checked_collection_is_searched_without_reads() {
+    let searcher = suggest_when_ready([HIT]).await;
+    // The indexer's own check.
+    let alias_reads = searcher.index.alias_reads.load(Ordering::Relaxed);
+    assert_eq!(both(&searcher).await, [Ok(vec![HIT]), Ok(vec![HIT])]);
+    assert_eq!(
+        searcher.index.alias_reads.load(Ordering::Relaxed),
+        alias_reads
+    );
+    assert_eq!(searcher.feed.recorded_reads.load(Ordering::Relaxed), 0);
+    let v1 = own_collection(1);
+    // A query, then the vectors and a query of `near_chunks`.
+    assert_eq!(*searcher.index.searched.lock().unwrap(), [v1.as_str(); 3]);
+}
+
+#[tokio::test]
+async fn in_standby_our_collection_is_read_and_searched() {
+    let searcher = suggest_in_standby([HIT], Recorded::default()).await;
+    assert_eq!(both(&searcher).await, [Ok(vec![HIT]), Ok(vec![HIT])]);
+    assert_eq!(searcher.index.alias_reads.load(Ordering::Relaxed), 2);
+    assert_eq!(searcher.feed.recorded_reads.load(Ordering::Relaxed), 2);
+    let v1 = own_collection(1);
+    assert_eq!(*searcher.index.searched.lock().unwrap(), [v1.as_str(); 3]);
+}
+
+#[tokio::test]
+async fn in_standby_another_models_collection_is_never_searched() {
+    let v1 = own_collection(1);
+    for other in [BGE_M3, OWN_SLUG_OTHER_DIM] {
+        for records in [
+            standby(Some(other), Some(other)),
+            standby(Some(other), Some(&v1)),
+            standby(Some(&v1), Some(other)),
+            standby(Some(other), None),
+            standby(None, Some(other)),
+            // Whatever else fails.
+            Recorded {
+                recorded: None,
+                ..standby(None, Some(other))
+            },
+            Recorded {
+                alias: Err(VectorIndexError::Unavailable("down".into())),
+                ..standby(Some(other), None)
+            },
+            Recorded {
+                embedder_away: true,
+                ..standby(Some(&v1), Some(other))
+            },
+        ] {
+            let searcher = suggest_in_standby([HIT], records).await;
+            let mismatch = Err("embedder_mismatch");
+            assert_eq!(
+                both(&searcher).await,
+                [mismatch.clone(), mismatch],
+                "{other}"
+            );
+            assert!(searcher.index.searched.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn in_standby_a_rebuild_by_another_process_searches_the_complete_one() {
+    let (v1, v2) = (own_collection(1), own_collection(2));
+    let searcher = suggest_in_standby([HIT], standby(Some(&v2), Some(&v1))).await;
+    assert_eq!(both(&searcher).await, [Ok(vec![HIT]), Ok(vec![HIT])]);
+    assert_eq!(*searcher.index.searched.lock().unwrap(), [v1.as_str(); 3]);
+}
+
+#[tokio::test]
+async fn in_standby_what_cannot_be_read_is_named() {
+    let v1 = own_collection(1);
+    for (records, code) in [
+        (standby(None, Some(&v1)), "collection_missing"),
+        (standby(Some(&v1), None), "collection_missing"),
+        (standby(None, None), "collection_missing"),
+        (
+            Recorded {
+                recorded: None,
+                ..Recorded::default()
+            },
+            "record_store_failed",
+        ),
+        (
+            Recorded {
+                alias: Err(VectorIndexError::Unavailable("down".into())),
+                ..Recorded::default()
+            },
+            "vector_index_unavailable",
+        ),
+        (
+            Recorded {
+                alias: Err(VectorIndexError::Other("refused".into())),
+                ..Recorded::default()
+            },
+            "vector_index_failed",
+        ),
+        (
+            Recorded {
+                embedder_away: true,
+                ..Recorded::default()
+            },
+            "embedder_unavailable",
+        ),
+    ] {
+        let searcher = suggest_in_standby([HIT], records).await;
+        let [found, near] = both(&searcher).await;
+        assert_eq!(found, Err(code));
+        if code == "embedder_unavailable" {
+            // `near_chunks` reads stored vectors and needs no embedder.
+            assert_eq!(near, Ok(vec![HIT]));
+        } else {
+            assert_eq!(near, Err(code));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_process_that_leaves_ready_forgets_the_checked_collection() {
+    let searcher = suggest_when_ready([HIT]).await;
+    assert_eq!(both(&searcher).await, [Ok(vec![HIT]), Ok(vec![HIT])]);
+    searcher.index.searched.lock().unwrap().clear();
+    searcher.feed.lose_lease();
+    for _ in 0..500 {
+        if searcher.status.state() == IndexState::Standby {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(searcher.status.state(), IndexState::Standby);
+    // Another process with another model of the same dim takes over.
+    *searcher.feed.recorded.lock().unwrap() = Some(Some(BGE_M3.into()));
+    *searcher.index.alias.lock().unwrap() = Ok(Some(BGE_M3.into()));
+    let mismatch = Err("embedder_mismatch");
+    assert_eq!(both(&searcher).await, [mismatch.clone(), mismatch]);
+    assert!(searcher.index.searched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn while_building_search_uses_keywords_only() {
+    let searcher = suggest_while_building([HIT]).await;
+    let alias_reads = searcher.index.alias_reads.load(Ordering::Relaxed);
+    assert_eq!(both(&searcher).await, [Err("building"), Err("building")]);
+    assert_eq!(
+        searcher.index.alias_reads.load(Ordering::Relaxed),
+        alias_reads
+    );
+    assert_eq!(searcher.feed.recorded_reads.load(Ordering::Relaxed), 0);
+    assert!(searcher.index.searched.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_mismatch_answers_by_keywords_is_counted_and_logged_once() {
+    let (log, _guard) = Log::start("info");
+    let records = common::records().await;
+    let ingest = Ingest::new(records.clone());
+    send(&ingest, ORG, &session(1, None, "sign-in walrus")).await;
+    let semantic = suggest_in_standby([HIT], standby(Some(BGE_M3), Some(BGE_M3))).await;
+    let status = semantic.status.clone();
+    let search =
+        Search::new(records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic.search));
+    // Other tests reach the same log lines at the same time, without this
+    // test's subscriber, and may have left them off for it.
+    tracing::callsite::rebuild_interest_cache();
+    for _ in 0..2 {
+        let found = search.search(&ALL, request("walrus", 10, None)).await;
+        assert_eq!(sessions(&found.unwrap()), [1]);
+    }
+    let unavailable: Vec<Value> = log
+        .events()
+        .into_iter()
+        .filter(|line| line["event"] == "semantic_search_unavailable")
+        .collect();
+    assert_eq!(unavailable.len(), 1, "{}", log.text());
+    assert_eq!(unavailable[0]["code"], "embedder_mismatch");
+    let finished = log.events().into_iter();
+    let finished = finished.filter(|line| line["event"] == "search_finished");
+    for line in finished {
+        assert_eq!(line["output.mode"], "keywords");
+        assert_eq!(line["code"], "embedder_mismatch");
+    }
+    let metrics = Metrics::new(Arc::new(ingest), 1, Arc::default()).with_index(status);
+    let metrics = metrics.render().await.unwrap();
+    let line = "session_store_search_mode_total{mode=\"keywords\",code=\"embedder_mismatch\"} 2\n";
+    assert!(metrics.contains(line), "{metrics}");
+}
+
+/// NFR3: org B's points share the active collection, and stay out of org A's
+/// lists, with the indexer and in standby.
+#[tokio::test]
+async fn another_orgs_points_stay_out_of_semantic_and_fused_lists() {
+    let Some(mut world) = World::new("info").await else {
+        return;
+    };
+    world.start_indexer().await;
+    send(&world.ingest, ORG, &session(1, None, "sign-in loops")).await;
+    send(&world.ingest, OTHER_ORG, &session(2, None, "sign-in loops")).await;
+    world.reach("ready").await;
+    let ours = chunk(&world.records, ORG, 1).await;
+    let theirs = chunk(&world.records, OTHER_ORG, 2).await;
+
+    let index = Arc::new(common::qdrant(&world.qdrant, &world.prefix));
+    let ready = world.indexer.as_ref().unwrap().status.clone();
+    let shutdown = CancellationToken::new();
+    let health = IndexHealth::watch(
+        index.clone(),
+        None,
+        Duration::from_secs(60),
+        shutdown.clone(),
+    );
+    let standby = Arc::new(IndexStatus::new(world.feed.clone(), health.await));
+    assert_eq!(standby.state().as_str(), "standby");
+    for status in [ready, standby] {
+        let embedder = Arc::new(world.embedder.clone());
+        let settings = SemanticSettings::default();
+        let semantic = SemanticSearch::new(embedder, index.clone(), status, settings);
+        let all = ProjectScope::All;
+        let found = semantic.find(ORG, &all, None, "đăng nhập", 10, None).await;
+        let found: Vec<Uuid> = found.unwrap().chunks.iter().map(|h| h.chunk_id).collect();
+        assert_eq!(found, [ours]);
+        let near = semantic
+            .near_chunks(ORG, &all, None, &[ours, theirs], 10)
+            .await;
+        assert!(near.unwrap().chunks.is_empty());
+        let near = semantic
+            .near_chunks(OTHER_ORG, &all, None, &[theirs], 10)
+            .await;
+        assert!(near.unwrap().chunks.iter().all(|h| h.chunk_id != ours));
+
+        let search =
+            Search::new(world.records.clone(), Arc::new(KeepAll)).with_semantic(Some(semantic));
+        let found = search.search(&ALL, request("đăng nhập", 10, None)).await;
+        assert_eq!(sessions(&found.unwrap()), [1]);
+    }
+    shutdown.cancel();
+    world.stop_indexer().await;
 }

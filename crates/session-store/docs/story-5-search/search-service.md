@@ -153,17 +153,29 @@ fuse(lexical, graph, semantic):            # a session in several lists gets the
 by_meaning(org, filter, request) -> sessions, best first:
     within SESSION_STORE_SEMANTIC_DEADLINE_MS:
         stop if the indexer or the health check knows of a problem
-        vector = embedder.embed(request.query, with the model's instruction)
-        chunks = index.search(org, projects, statuses, vector, min score, 10 per session)
+        # in this order, so the first code that applies is the one given:
+        collection = the active collection:                     # embedder_mismatch, ...
+            ready:   the one the indexer checked, without a read
+            standby: read store_meta.index_collection (within half the deadline)
+                     and the alias target, together;
+                     stop with embedder_mismatch if either names another model or dim,
+                     with record_store_failed / vector_index_* if a read fails,
+                     with collection_missing if either names none;
+                     else the alias target, even when the record names a newer own
+                     version that is still being built
+        vector = embedder.embed(request.query, with the model's instruction)   # embedder_*
+        chunks = index.search(collection, org, projects, statuses, vector, min score, 10 per session)   # vector_index_*
     places = store.locate_chunks(org, chunks, filter, statuses)   # only those it admits
     return each session once, with its best chunk, first SESSION_STORE_SEMANTIC_MAX_SESSIONS
 ```
 
 The response of a search that lacked something has no `X-Store-Revision`; see `rest-routes.md`.
 
+A search never compares the query vector with an index built by another model (AD-20). The active collection must be a version of this process's own: the same prefix, model slug and dim, so two 1024-d models (Qwen3 0.6B and bge-m3) are told apart. Otherwise the code is `embedder_mismatch`, which wins over any embedder error of the same search, in every index state, standby included. In standby the record store's `store_meta.index_collection` is read too: `record_store_failed` if it cannot be, `collection_missing` if it or the alias names none. The query and the vector lookup go to the checked collection by name, not to the alias, so what was checked is what is searched; if a rebuild of the same model drops it meanwhile, that one search says `collection_missing`.
+
 The index only suggests. It can be behind the store, so the store decides what is shown, and the text comes from the store.
 
-Any problem makes the list empty, and search answers from the other two. The log line `search_finished` then has `output.mode` = `keywords` and the reason in `code`: `off`, `building`, `vector_index_unavailable`, `vector_index_failed`, `collection_missing`, `embedder_unavailable`, `embedder_unsupported`, `query_refused` or `deadline`. `session_store_search_mode_total` counts them.
+Any problem makes the list empty, and search answers from the other two. The log line `search_finished` then has `output.mode` = `keywords` and the reason in `code`: `off`, `building`, `vector_index_unavailable`, `vector_index_failed`, `collection_missing`, `embedder_unavailable`, `embedder_unsupported`, `embedder_mismatch`, `record_store_failed`, `query_refused` or `deadline`. `session_store_search_mode_total` counts them.
 
 ## Building a hit
 

@@ -144,6 +144,7 @@ fn point(axis: usize, payload: Payload) -> Point {
 
 fn query(axis: usize) -> VectorQuery<'static> {
     VectorQuery {
+        collection: Target::Active,
         projects: &ProjectScope::All,
         statuses: None,
         vector: vector(axis),
@@ -266,9 +267,47 @@ async fn vectors_are_read_back_for_their_org_only() {
     let theirs = point(1, payload(ORG_B, S1, P1));
     t.add(&[ours.clone(), theirs.clone()]).await;
     let asked = [ours.id, theirs.id, Uuid::now_v7()];
-    let found = t.index.vectors(ORG_A, &asked).await.unwrap();
+    let found = t
+        .index
+        .vectors(Target::Active, ORG_A, &asked)
+        .await
+        .unwrap();
     assert_eq!(found, [(ours.id, ours.vector)]);
-    assert_eq!(t.index.vectors(ORG_A, &[]).await, Ok(Vec::new()));
+    assert_eq!(
+        t.index.vectors(Target::Active, ORG_A, &[]).await,
+        Ok(Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn a_pinned_collection_is_read_whatever_the_alias_says() {
+    let Some(t) = Index::new().await else { return };
+    let v1 = t.index.collection_name(1);
+    let ours = point(0, payload(ORG_A, S1, P1));
+    let theirs = point(0, payload(ORG_B, S1, P1));
+    t.add(&[ours.clone(), theirs.clone()]).await;
+    // The alias moves on to an empty v2; v1 stays readable by name.
+    let v2 = t.index.collection_name(2);
+    t.index.create(&v2).await.unwrap();
+    t.index.activate(&v2).await.unwrap();
+    assert!(t.search(ORG_A, query(0)).await.is_empty());
+    let pinned = VectorQuery {
+        collection: Target::Collection(&v1),
+        ..query(0)
+    };
+    assert_eq!(t.search(ORG_A, pinned.clone()).await, [ours.id]);
+    assert_eq!(t.search(ORG_B, pinned).await, [theirs.id]);
+    let asked = [ours.id, theirs.id];
+    let found = t.index.vectors(Target::Collection(&v1), ORG_A, &asked);
+    assert_eq!(found.await.unwrap(), [(ours.id, ours.vector)]);
+    let gone = VectorQuery {
+        collection: Target::Collection("no_such_collection"),
+        ..query(0)
+    };
+    assert_eq!(
+        t.index.search(ORG_A, gone).await,
+        Err(VectorIndexError::NotFound)
+    );
 }
 
 #[tokio::test]

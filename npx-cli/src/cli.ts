@@ -287,10 +287,22 @@ async function runMain(desktopMode: boolean): Promise<void> {
     }
   }
 
-  // Browser mode (default — headless server + opens browser)
+  // Browser mode (default): one server process that serves both the embedded
+  // web app and the API on the same port, then opens the browser there.
   console.log(`Starting vibe-kanban v${CLI_VERSION}${modeLabel}...`);
   await extractAndRun("vibe-kanban", (bin) => {
-    execSync(`"${bin}"`, { stdio: "inherit" });
+    const proc = spawn(bin, [], { stdio: "inherit" });
+    proc.on("exit", (code, signal) => {
+      process.exit(code ?? (signal ? 1 : 0));
+    });
+    proc.on("error", (e) => {
+      console.error("vibe-kanban server error:", e.message);
+      process.exit(1);
+    });
+    // Forward stop signals; the server shuts down gracefully on the first one
+    // and ignores a repeat (e.g. Ctrl+C reaching both processes).
+    process.on("SIGINT", () => proc.kill("SIGINT"));
+    process.on("SIGTERM", () => proc.kill("SIGTERM"));
   });
 }
 

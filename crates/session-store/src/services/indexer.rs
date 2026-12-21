@@ -712,6 +712,37 @@ pub(super) fn is_version_of(collection: &str, name_of: impl Fn(u32) -> String) -
     version(collection).is_some_and(|v| name_of(v) == collection)
 }
 
+/// What `store_meta` records when it is not a version of this model's own
+/// collection: the index there was built by another model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedModel {
+    /// The known model whose collection it is, if any.
+    pub model_id: Option<&'static str>,
+    pub collection: String,
+}
+
+/// Which model built the `recorded` collection, when it is not this one.
+/// `None` without a record or when the record is a version of `own`. `known`
+/// lists every model this build knows with how it names its collections.
+pub fn recorded_model<F: Fn(u32) -> String>(
+    recorded: Option<&str>,
+    own: impl Fn(u32) -> String,
+    known: impl IntoIterator<Item = (&'static str, F)>,
+) -> Option<RecordedModel> {
+    let recorded = recorded?;
+    if is_version_of(recorded, own) {
+        return None;
+    }
+    let model_id = known
+        .into_iter()
+        .find(|(_, name_of)| is_version_of(recorded, name_of))
+        .map(|(model_id, _)| model_id);
+    Some(RecordedModel {
+        model_id,
+        collection: recorded.to_owned(),
+    })
+}
+
 fn chars(chunk: &IndexChunk) -> usize {
     chunk.text.chars().count()
 }
@@ -733,6 +764,60 @@ fn logged<'a, T: Display + 'a>(ids: impl IntoIterator<Item = &'a T>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(slug: &'static str, dim: u16) -> impl Fn(u32) -> String {
+        move |v| format!("chunk__{slug}__d{dim}__v{v}")
+    }
+
+    /// What startup decides for `recorded`, when this process runs Qwen and
+    /// the build knows Qwen and `other-model`.
+    fn decide(recorded: Option<&str>) -> Option<RecordedModel> {
+        let known = [
+            ("qwen3-embedding-0.6b", named("qwen3-embedding-0-6b", 1024)),
+            ("other-model", named("other-model", 768)),
+        ];
+        recorded_model(recorded, named("qwen3-embedding-0-6b", 1024), known)
+    }
+
+    #[test]
+    fn no_record_is_no_change() {
+        assert_eq!(decide(None), None);
+    }
+
+    #[test]
+    fn a_version_of_the_own_collection_is_no_change() {
+        assert_eq!(decide(Some("chunk__qwen3-embedding-0-6b__d1024__v3")), None);
+    }
+
+    #[test]
+    fn a_known_model_is_named() {
+        let found = decide(Some("chunk__other-model__d768__v2"));
+        assert_eq!(
+            found,
+            Some(RecordedModel {
+                model_id: Some("other-model"),
+                collection: "chunk__other-model__d768__v2".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn an_unknown_model_is_a_change_without_a_name() {
+        for recorded in [
+            "chunk__bge-m3__d1024__v1",
+            "chunk__qwen3-embedding-0-6b__d768__v1",
+        ] {
+            let found = decide(Some(recorded));
+            assert_eq!(
+                found,
+                Some(RecordedModel {
+                    model_id: None,
+                    collection: recorded.into(),
+                }),
+                "{recorded}"
+            );
+        }
+    }
 
     #[test]
     fn versions_come_from_the_end_of_the_name() {

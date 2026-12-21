@@ -1,0 +1,81 @@
+# session-store
+
+session-store keeps the sessions that local servers send it, in Postgres, and
+indexes their text by meaning in Qdrant, with vectors from one embedding model.
+It runs in the remote stack (`crates/remote`, see its README) or on its own
+(`docker-compose.yml` here, whose header says how). Its settings are in
+`.env.example`.
+
+## Changing the embedding model
+
+One deployment has exactly one embedding model, set by
+`SESSION_STORE_EMBEDDER_DEPLOYMENT` and `SESSION_STORE_EMBEDDER_MODEL` (empty is
+the default, `on_premise` and `qwen3-embedding-0.6b`). Changing it is
+stop-the-world, and for now it also wipes session-store's data.
+
+**This applies only while the stored data is test data.** A wipe deletes every
+session in the store. Changing the model of a store that keeps a real org's data
+needs a migration that rebuilds `session_cards` and `keywords` and recomputes
+the edges per `model_id`. That migration is deferred: see the Deferred row
+"Model-change migration" of AD-20 in the architecture spine, which must be
+revisited before a real org's data is stored.
+
+Before you wipe anything, check that the new pair is one this build supports.
+Today that is only the default, `on_premise` and `qwen3-embedding-0.6b`, until
+cloud models land. Any other pair and the server refuses to start
+(`embedder_unsupported`). The variable takes the `model_id`
+(`qwen3-embedding-0.6b`), not the slug seen in collection names
+(`qwen3-embedding-0-6b`).
+
+1. **Stop every session-store process.** None with the old model may run while
+   one with the new model starts.
+2. **Wipe session-store's data, and only it: its Postgres and its Qdrant, both,
+   never one.**
+   - A stack started with `pnpm run remote:dev` or `remote:dev:full` already
+     deletes all data of the stack when it stops, `remote-db` included. Stop
+     it, and go on to step 3.
+   - A remote stack started with `up -d`, from `crates/remote` (the usual way):
+
+     ```bash
+     docker compose --env-file .env.remote rm -sf session-store postgres qdrant
+     docker volume ls --filter name=postgres-data --filter name=qdrant-data
+     docker volume rm remote_postgres-data remote_qdrant-data
+     ```
+
+     `rm -sf` stops and removes only those three; the rest of the stack keeps
+     running, and `remote-db` and its volume stay. The volume names start with
+     the compose project, which is `remote` unless `-p`, `COMPOSE_PROJECT_NAME`
+     or another directory name says otherwise: remove the names
+     `docker volume ls` shows.
+   - session-store on its own, from `crates/session-store`:
+
+     ```bash
+     docker compose down -v
+     ```
+   - session-store run outside compose: drop its database and delete its
+     Qdrant collections (or point it at a fresh database and Qdrant) before
+     starting it with the new model.
+3. **Change the model:** set `SESSION_STORE_EMBEDDER_DEPLOYMENT` and
+   `SESSION_STORE_EMBEDDER_MODEL` (in `crates/session-store/.env` for compose),
+   and point `SESSION_STORE_EMBEDDER_BASE_URL` at an embedder that serves that
+   model.
+4. **Start** the stack again (`docker compose --env-file .env.remote up -d` in
+   `crates/remote`, or `docker compose up -d` here).
+5. **Watch the index:** `GET /readyz` (for example
+   `curl -s http://localhost:8090/readyz`) shows `index.state` going from
+   `building` to `ready`. The rebuild takes time: an M2 embeds about 5 chunks
+   per second (see the header of `docker-compose.yml`). Until `index.state` is
+   `ready`, search finds by keywords only. Local servers notice the new, empty
+   store and send their sessions again.
+
+### What a missed step looks like
+
+When session-store starts with a model other than the one that built the
+recorded index, it logs one warning, `event = "embedding_model_changed"`, with
+its own `model_id`, the `recorded_model_id` (`unknown` when this build does not
+know the model) and the `recorded_collection`. It is logged once, on the first
+start after the change: the indexer then records its own collection. Find it
+with `docker compose logs session-store`. It means Postgres (`store_meta`) was
+not wiped: the indexer builds a new collection, but only the chunks are
+rebuilt. Running the wipe above afterwards still fixes the store; wipe both
+volumes, never one.

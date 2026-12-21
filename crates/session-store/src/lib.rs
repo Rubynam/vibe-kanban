@@ -94,6 +94,8 @@ impl StartupError {
             Self::Embedder(
                 EmbedderError::WrongModel { .. } | EmbedderError::DimMismatch { .. },
             ) => "embedder_unsupported",
+            // A refused API key is a config problem, never a passing outage.
+            Self::Embedder(EmbedderError::Unauthorized { .. }) => "invalid_config",
             Self::Embedder(_) | Self::Index(_) => "invalid_config",
             Self::Provider(_) | Self::Bind { .. } | Self::Serve(_) => "internal",
         }
@@ -274,7 +276,8 @@ async fn index_services(
             "cloud embedder: its vendor receives the session text of every org"
         );
     }
-    let embedder = OpenAiCompatEmbedder::new(&cfg.embedder_base_url, spec);
+    let api_key = cfg.embedder_api_key.as_ref();
+    let embedder = OpenAiCompatEmbedder::new(&cfg.embedder_base_url, spec, api_key);
     let embedder = embedder.map_err(StartupError::Embedder)?;
     check_embedder(&embedder)
         .await

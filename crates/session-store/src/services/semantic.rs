@@ -301,7 +301,8 @@ impl SemanticSearch {
             let vectors = vectors.map_err(|err| match err {
                 EmbedderError::Unavailable(_) => EMBEDDER_UNAVAILABLE,
                 EmbedderError::Rejected { .. } => QUERY_REFUSED,
-                EmbedderError::WrongModel { .. }
+                EmbedderError::Unauthorized { .. }
+                | EmbedderError::WrongModel { .. }
                 | EmbedderError::DimMismatch { .. }
                 | EmbedderError::BadResponse(_) => EMBEDDER_UNSUPPORTED,
             })?;

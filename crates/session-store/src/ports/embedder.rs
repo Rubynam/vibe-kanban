@@ -23,6 +23,10 @@ pub enum EmbedderError {
     /// It does not take one of these texts. Others may still work.
     #[error("the embedder refused the text with status {status}")]
     Rejected { status: u16 },
+    /// 401 or 403: the API key is wrong, revoked or missing, or (403) it may
+    /// not use this model or region. Never carries the key.
+    #[error("the embedder refused access: check the API key (status {status})")]
+    Unauthorized { status: u16 },
     #[error("the embedder does not serve {expected}")]
     WrongModel { expected: &'static str },
     #[error("the embedder returned {actual} dimensions instead of {expected}")]

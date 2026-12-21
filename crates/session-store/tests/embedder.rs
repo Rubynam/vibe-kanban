@@ -9,10 +9,14 @@ use std::{
 use axum::{
     Json, Router,
     extract::State,
-    http::{StatusCode, header::LOCATION},
+    http::{
+        HeaderMap, StatusCode,
+        header::{AUTHORIZATION, LOCATION},
+    },
     response::{IntoResponse, Response},
     routing::post,
 };
+use secrecy::SecretString;
 use serde_json::{Value, json};
 use session_store::{
     adapters::openai_compat::OpenAiCompatEmbedder,
@@ -22,14 +26,20 @@ use session_store::{
 use url::Url;
 
 const MARKER: &str = "walrusmarker";
+/// Not a real key: tests never call a vendor.
+const KEY: &str = "sk-test-not-a-real-key-7f3a";
 const DIM: usize = 1024;
 
 type Answer = Arc<dyn Fn(&Value) -> Response + Send + Sync>;
 
+type Recorded<T> = Arc<Mutex<Vec<T>>>;
+
 #[derive(Clone)]
 struct Fake {
     answer: Answer,
-    requests: Arc<Mutex<Vec<Value>>>,
+    requests: Recorded<Value>,
+    /// The `Authorization` header of each request, if any.
+    authorizations: Recorded<Option<String>>,
 }
 
 /// Serves `answer` at `/v1/embeddings` and keeps the requests.
@@ -44,13 +54,33 @@ async fn serve_model(
     spec: ModelSpec,
     answer: impl Fn(&Value) -> Response + Send + Sync + 'static,
 ) -> (OpenAiCompatEmbedder, Arc<Mutex<Vec<Value>>>) {
+    let (embedder, requests, _) = serve_keyed(spec, None, answer).await;
+    (embedder, requests)
+}
+
+/// [`serve_model`], for an embedder with `key`, and the `Authorization`
+/// headers it sent. Over plain http to loopback: only config insists on https.
+async fn serve_keyed(
+    spec: ModelSpec,
+    key: Option<&str>,
+    answer: impl Fn(&Value) -> Response + Send + Sync + 'static,
+) -> (
+    OpenAiCompatEmbedder,
+    Recorded<Value>,
+    Recorded<Option<String>>,
+) {
     let fake = Fake {
         answer: Arc::new(answer),
         requests: Arc::default(),
+        authorizations: Arc::default(),
     };
     let requests = fake.requests.clone();
-    let handler = async |State(fake): State<Fake>, Json(body): Json<Value>| {
+    let authorizations = fake.authorizations.clone();
+    let handler = async |State(fake): State<Fake>, headers: HeaderMap, Json(body): Json<Value>| {
         let response = (fake.answer)(&body);
+        let authorization = headers.get(AUTHORIZATION);
+        let authorization = authorization.map(|v| v.to_str().unwrap().to_owned());
+        fake.authorizations.lock().unwrap().push(authorization);
         fake.requests.lock().unwrap().push(body);
         response
     };
@@ -61,12 +91,14 @@ async fn serve_model(
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
     let base = Url::parse(&base).unwrap();
-    (OpenAiCompatEmbedder::new(&base, spec).unwrap(), requests)
+    let key = key.map(SecretString::from);
+    let embedder = OpenAiCompatEmbedder::new(&base, spec, key.as_ref()).unwrap();
+    (embedder, requests, authorizations)
 }
 
 fn embedder(base: &str) -> OpenAiCompatEmbedder {
     let base = Url::parse(base).unwrap();
-    OpenAiCompatEmbedder::new(&base, EmbedderType::default().spec()).unwrap()
+    OpenAiCompatEmbedder::new(&base, EmbedderType::default().spec(), None).unwrap()
 }
 
 /// The first number is the length of the text.
@@ -110,8 +142,8 @@ async fn each_text_gets_its_vector() {
             .map(|r| r["input"].as_array().unwrap().len());
         // So that a search does not wait for a batch of the indexer.
         assert_eq!(sizes.collect::<Vec<_>>(), [1, 1, 1]);
-        // llama-server would repeat a name, whatever model it serves.
-        assert!(requests.iter().all(|r| r.get("model").is_none()));
+        // Always sent (AD-13), though llama-server repeats any name.
+        assert!(requests.iter().all(|r| r["model"] == "qwen3-0.6b"));
     }
     let none = embedder.embed(&[], &EmbedMode::Passage).await.unwrap();
     assert!(none.is_empty());
@@ -180,6 +212,86 @@ async fn the_cloud_model_takes_only_its_native_dim() {
     }
 }
 
+/// FR4: a vendor gets the key as a bearer token and the model by name, and
+/// many texts per request.
+#[tokio::test]
+async fn a_keyed_cloud_embedder_sends_its_key_and_model() {
+    let spec = EmbedderType::Cloud(CloudModel::OpenAiSmall).spec();
+    let (embedder, requests, authorizations) = serve_keyed(spec, Some(KEY), |body| {
+        Json(openai(body, 1536)).into_response()
+    })
+    .await;
+    let many: Vec<String> = (0..70).map(|n| format!("text {n}")).collect();
+    // As the startup probe embeds, and the reply names the model as OpenAI does.
+    let vectors = embedder.embed(&many, &EmbedMode::Passage).await.unwrap();
+    assert_eq!(vectors.len(), 70);
+    assert!(vectors.iter().all(|v| v.len() == 1536));
+    let requests = requests.lock().unwrap();
+    let sizes: Vec<usize> = requests
+        .iter()
+        .map(|r| r["input"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, [64, 6]);
+    assert!(
+        requests
+            .iter()
+            .all(|r| r["model"] == "text-embedding-3-small")
+    );
+    let bearer = format!("Bearer {KEY}");
+    let authorizations = authorizations.lock().unwrap();
+    assert_eq!(authorizations.len(), 2);
+    assert!(
+        authorizations
+            .iter()
+            .all(|a| a.as_deref() == Some(&*bearer))
+    );
+}
+
+/// The self-hosted model needs no key, and gets no `Authorization` header.
+#[tokio::test]
+async fn llama_server_works_without_a_key() {
+    let spec = EmbedderType::default().spec();
+    let (embedder, requests, authorizations) =
+        serve_keyed(spec, None, |body| Json(good(body)).into_response()).await;
+    let two = texts(&["a", "b"]);
+    let vectors = embedder.embed(&two, &EmbedMode::Passage).await.unwrap();
+    assert_eq!(vectors, [vector("a"), vector("b")]);
+    assert_eq!(*authorizations.lock().unwrap(), [None, None]);
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| r["model"] == "qwen3-0.6b")
+    );
+}
+
+/// As OpenAI does, the fake quotes the key it refuses: no error may.
+async fn refused(status: u16) -> EmbedderError {
+    let spec = EmbedderType::Cloud(CloudModel::OpenAiSmall).spec();
+    let (embedder, _, _) = serve_keyed(spec, Some(KEY), move |_| {
+        let body = json!({"error": {"message": format!("Incorrect API key provided: {KEY}")}});
+        (StatusCode::from_u16(status).unwrap(), Json(body)).into_response()
+    })
+    .await;
+    let err = embedder
+        .embed(&texts(&[MARKER]), &EmbedMode::Passage)
+        .await
+        .unwrap_err();
+    let shown = format!("{err} {err:?}");
+    assert!(!shown.contains(KEY) && !shown.contains(MARKER), "{shown}");
+    err
+}
+
+#[tokio::test]
+async fn a_refused_key_says_so_without_quoting_it() {
+    for status in [401, 403] {
+        let err = refused(status).await;
+        assert_eq!(err, EmbedderError::Unauthorized { status });
+        assert!(err.to_string().contains("API key"), "{err}");
+    }
+}
+
 #[tokio::test]
 async fn a_wrong_answer_gives_no_vector() {
     type Change = fn(&mut Value);
@@ -233,6 +345,8 @@ async fn statuses_tell_what_may_work_later() {
     for (status, want) in [
         (400, rejected(400)),
         (413, rejected(413)),
+        (401, EmbedderError::Unauthorized { status: 401 }),
+        (403, EmbedderError::Unauthorized { status: 403 }),
         (429, EmbedderError::Unavailable("it is busy")),
         (500, EmbedderError::Unavailable("a server error")),
         (503, EmbedderError::Unavailable("a server error")),
@@ -300,9 +414,18 @@ async fn no_text_is_logged_even_at_trace() {
     embedder.embed(&text, &EmbedMode::Passage).await.unwrap();
     fails(|body| (StatusCode::BAD_REQUEST, body.to_string()).into_response()).await;
     fails(|body| body.to_string().into_response()).await;
+    // NFR2: neither a key that works nor one that is refused is logged.
+    let spec = EmbedderType::Cloud(CloudModel::OpenAiSmall).spec();
+    let (keyed, _, _) = serve_keyed(spec, Some(KEY), |body| {
+        Json(openai(body, 1536)).into_response()
+    })
+    .await;
+    keyed.embed(&text, &EmbedMode::Passage).await.unwrap();
+    refused(401).await;
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("the log works"), "{logs}");
     assert!(!logs.contains(MARKER), "{logs}");
+    assert!(!logs.contains(KEY), "{logs}");
 }
 
 /// The real one: `./embededmodel/embed.sh on`, then

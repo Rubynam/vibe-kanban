@@ -2,12 +2,19 @@
 //! llama-server has it.
 //!
 //! The request body is session text. So it goes straight to the base URL, not
-//! to a proxy or a redirect target, and no error quotes the reply.
+//! to a proxy or a redirect target, and no error quotes the reply. The same
+//! code serves a self-hosted model and a vendor API (AD-13); they differ only
+//! in the [`ModelSpec`], the base URL and the API key.
 
 use std::time::Duration;
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode, redirect};
+use reqwest::{
+    Client, StatusCode,
+    header::{AUTHORIZATION, HeaderValue},
+    redirect,
+};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -16,10 +23,6 @@ use crate::{
     ports::{EmbedMode, Embedder, EmbedderError},
 };
 
-/// llama-server has two slots, and a request with more texts takes both until
-/// it is done: with 8, a search had to wait 1.6 s for its vector, with 1 it
-/// waits 0.1 s. The indexer is about 6% slower for it.
-const TEXTS_PER_REQUEST: usize = 1;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -29,13 +32,18 @@ pub struct OpenAiCompatEmbedder {
     client: Client,
     url: Url,
     spec: ModelSpec,
+    /// `Bearer <key>`, marked sensitive so that no log of the HTTP client
+    /// prints it. `HeaderValue`'s `Debug` would, so this type has no `Debug`.
+    authorization: Option<HeaderValue>,
 }
 
-/// No `model`: llama-server repeats whatever name it is given, and gives its
-/// own only if there is none. No `dimensions` either: every model is used at
-/// its native dim (AD-13).
+/// `model` always (AD-13): a vendor needs it. llama-server repeats whatever
+/// name it is given, so against it [`ModelSpec::served_names`] cannot catch a
+/// wrong model of the same dim. No `dimensions`: every model is used at its
+/// native dim.
 #[derive(Serialize)]
 struct Request<'a> {
+    model: &'static str,
     input: &'a [String],
 }
 
@@ -53,7 +61,17 @@ struct Item {
 }
 
 impl OpenAiCompatEmbedder {
-    pub fn new(base_url: &Url, spec: ModelSpec) -> Result<Self> {
+    /// `api_key`, when set, goes in every request as a bearer token. Config
+    /// lets one through only with an https base URL (AD-14).
+    pub fn new(base_url: &Url, spec: ModelSpec, api_key: Option<&SecretString>) -> Result<Self> {
+        let authorization = api_key
+            .map(|key| {
+                let mut value = HeaderValue::try_from(format!("Bearer {}", key.expose_secret()))
+                    .map_err(|_| EmbedderError::Unavailable("the API key is not a header value"))?;
+                value.set_sensitive(true);
+                Ok(value)
+            })
+            .transpose()?;
         let client = Client::builder()
             .no_proxy()
             .redirect(redirect::Policy::none())
@@ -66,11 +84,21 @@ impl OpenAiCompatEmbedder {
             "{}/embeddings",
             base_url.path().trim_end_matches('/')
         ));
-        Ok(Self { client, url, spec })
+        Ok(Self {
+            client,
+            url,
+            spec,
+            authorization,
+        })
     }
 
     async fn request(&self, input: &[String]) -> Result<Vec<Vec<f32>>> {
-        let request = self.client.post(self.url.clone()).json(&Request { input });
+        let model = self.spec.served_names[0];
+        let mut request = self.client.post(self.url.clone());
+        if let Some(authorization) = &self.authorization {
+            request = request.header(AUTHORIZATION, authorization.clone());
+        }
+        let request = request.json(&Request { model, input });
         let response = request.send().await.map_err(transport_error)?;
         match response.status() {
             StatusCode::OK => {}
@@ -131,7 +159,7 @@ impl Embedder for OpenAiCompatEmbedder {
             }
         };
         let mut vectors = Vec::with_capacity(texts.len());
-        for texts in texts.chunks(TEXTS_PER_REQUEST) {
+        for texts in texts.chunks(self.spec.texts_per_request.max(1)) {
             vectors.extend(self.request(texts).await?);
         }
         Ok(vectors)
@@ -153,6 +181,9 @@ fn status_error(status: StatusCode) -> EmbedderError {
         StatusCode::BAD_REQUEST
         | StatusCode::PAYLOAD_TOO_LARGE
         | StatusCode::UNPROCESSABLE_ENTITY => EmbedderError::Rejected {
+            status: status.as_u16(),
+        },
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => EmbedderError::Unauthorized {
             status: status.as_u16(),
         },
         StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => {

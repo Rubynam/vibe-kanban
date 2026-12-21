@@ -299,11 +299,17 @@ fn a_wrong_embedder_is_fatal() {
         (200, "<html>walrusmarker</html>".into(), "invalid_config"),
         (404, "walrusmarker".into(), "invalid_config"),
         (400, "walrusmarker".into(), "invalid_config"),
+        // A refused key: fatal, never "starting without it".
+        (401, "walrusmarker".into(), "invalid_config"),
+        (403, "walrusmarker".into(), "invalid_config"),
     ] {
         let logs = index_logs(&fake_embedder(status, body), &qdrant);
         assert!(logs.contains(code), "{logs}");
         assert!(!logs.contains("database_unavailable"), "{logs}");
         assert!(!logs.contains("walrusmarker"), "{logs}");
+        if status == 401 || status == 403 {
+            assert!(logs.contains("check the API key"), "{logs}");
+        }
     }
 }
 

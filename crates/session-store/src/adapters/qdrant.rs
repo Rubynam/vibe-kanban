@@ -75,6 +75,17 @@ impl QdrantIndex {
         })
     }
 
+    /// What an index of `spec` with this prefix calls the collection of
+    /// `version`: how another known model's collection is recognised.
+    pub fn collection_name_for(&self, spec: &ModelSpec, version: u32) -> String {
+        format!(
+            "{}chunk__{}__d{}__v{version}",
+            self.prefix,
+            spec.slug(),
+            spec.dim
+        )
+    }
+
     /// The name of the active collection, whichever that is.
     fn alias(&self) -> String {
         format!("{}chunks", self.prefix)
@@ -116,12 +127,7 @@ impl VectorIndex for QdrantIndex {
     }
 
     fn collection_name(&self, version: u32) -> String {
-        format!(
-            "{}chunk__{}__d{}__v{version}",
-            self.prefix,
-            self.spec.slug(),
-            self.spec.dim
-        )
+        self.collection_name_for(&self.spec, version)
     }
 
     async fn active(&self) -> Result<Option<String>> {

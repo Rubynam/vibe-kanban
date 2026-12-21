@@ -47,6 +47,8 @@ SESSION_STORE_PUBLIC_URL=http://localhost:8090
 
 The token in the example config is public, so keep the store on `127.0.0.1` with
 it. Keep the Postgres password: the database is created with it.
+To change session-store's embedding model, follow "Changing the embedding model"
+in [`crates/session-store/README.md`](../session-store/README.md).
 
 ## Run
 

@@ -42,16 +42,16 @@ use crate::{
     },
     config::{AuthConfig, ConfigError, IndexConfig, SessionStoreConfig},
     config_file::{ConfigFileError, TenancyConfig},
-    domain::KeepAll,
+    domain::{EmbedderType, KeepAll, ModelSpec},
     mcp::McpConfig,
     ports::{
-        EmbedMode, Embedder, EmbedderError, IndexFeed, RecordStore, RecordStoreError,
+        EmbedMode, Embedder, EmbedderError, IndexFeed, RecordStore, RecordStoreError, VectorIndex,
         VectorIndexError,
     },
     services::{
         index_health::IndexHealth,
         index_status::IndexState,
-        indexer::{Indexer, Timing},
+        indexer::{Indexer, Timing, recorded_model},
         ingest::Ingest,
         metrics::LatencyHistogram,
         search::Search,
@@ -275,6 +275,50 @@ async fn index_services(
     Ok((Arc::new(embedder), Arc::new(index)))
 }
 
+/// How long startup waits for `store_meta` before it goes on without the
+/// model check: the pool bounds only the wait for a connection.
+const MODEL_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Warns once when `store_meta` records a collection built by another model:
+/// the model was changed without the runbook's wipe (README.md). Logs only
+/// `model_id`s and the collection name, and never stops startup.
+async fn warn_on_model_change(feed: &dyn IndexFeed, index: &QdrantIndex, spec: ModelSpec) {
+    let read = tokio::time::timeout(MODEL_CHECK_TIMEOUT, feed.active_collection()).await;
+    let error = match read {
+        Ok(Ok(recorded)) => Ok(recorded),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("no answer in time".to_owned()),
+    };
+    let recorded = match error {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            tracing::warn!(
+                event = "embedding_model_check_failed",
+                error = %error,
+                "could not read the recorded collection: starting without the model check"
+            );
+            return;
+        }
+    };
+    let known = EmbedderType::all().map(EmbedderType::spec).map(|known| {
+        (known.model_id, move |v| {
+            index.collection_name_for(&known, v)
+        })
+    });
+    let own = |v| index.collection_name(v);
+    if let Some(found) = recorded_model(recorded.as_deref(), own, known) {
+        tracing::warn!(
+            event = "embedding_model_changed",
+            model_id = spec.model_id,
+            recorded_model_id = found.model_id.unwrap_or("unknown"),
+            recorded_collection = %found.collection,
+            "the index was built by another model: it is rebuilt for this one, but only \
+             the chunks are; follow \"Changing the embedding model\" in \
+             crates/session-store/README.md"
+        );
+    }
+}
+
 /// Loads and validates config, then serves until SIGINT/SIGTERM.
 pub async fn run() -> Result<(), StartupError> {
     // A panic payload can quote session content: log where, never what.
@@ -330,6 +374,8 @@ pub async fn run() -> Result<(), StartupError> {
                     shutdown.clone(),
                 );
                 let health = health.await;
+                // Before the indexer can record a collection of its own.
+                warn_on_model_change(feed.as_ref(), &index, embedder.spec()).await;
                 let timing = Timing::default();
                 let indexer = Indexer::new(feed, index.clone(), embedder.clone(), health, timing);
                 let indexer_status = indexer.status();
@@ -423,4 +469,114 @@ async fn shutdown_signal() {
         _ = terminate => {},
     }
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use url::Url;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::ports::{Backlog, IndexLease};
+
+    /// Records only what `active_collection` answers.
+    struct Recorded(Option<Result<Option<String>, ()>>);
+
+    #[async_trait]
+    impl IndexFeed for Recorded {
+        async fn lease(&self) -> Result<Option<Box<dyn IndexLease>>, RecordStoreError> {
+            Ok(None)
+        }
+
+        async fn backlog(&self) -> Result<Backlog, RecordStoreError> {
+            Ok(Backlog::default())
+        }
+
+        async fn has_changes(&self, _: Uuid) -> Result<bool, RecordStoreError> {
+            Ok(false)
+        }
+
+        async fn active_collection(&self) -> Result<Option<String>, RecordStoreError> {
+            match &self.0 {
+                Some(Ok(recorded)) => Ok(recorded.clone()),
+                Some(Err(())) => Err(RecordStoreError::Unavailable(anyhow::anyhow!("down"))),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Logs(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logs {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The log lines of one startup check over `feed`, with the default model.
+    async fn check(feed: Recorded) -> Vec<serde_json::Value> {
+        let spec = EmbedderType::default().spec();
+        // Does not connect: nothing listens there.
+        let url = Url::parse("http://127.0.0.1:1").unwrap();
+        let index = QdrantIndex::new(&url, spec).unwrap();
+        let logs = Logs::default();
+        let writer = logs.clone();
+        let subscriber = log_subscriber(move || writer.clone(), EnvFilter::new("info"));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        warn_on_model_change(&feed, &index, spec).await;
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    fn event(line: &serde_json::Value) -> &str {
+        line["fields"]["event"].as_str().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn another_models_collection_is_warned_about_once() {
+        let recorded = "chunk__bge-m3__d1024__v1".to_owned();
+        let lines = check(Recorded(Some(Ok(Some(recorded.clone()))))).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let fields = &lines[0]["fields"];
+        assert_eq!(event(&lines[0]), "embedding_model_changed");
+        assert_eq!(fields["model_id"], "qwen3-embedding-0.6b");
+        assert_eq!(fields["recorded_model_id"], "unknown");
+        assert_eq!(fields["recorded_collection"], recorded.as_str());
+    }
+
+    #[tokio::test]
+    async fn the_own_collection_and_no_record_are_not_warned_about() {
+        let spec = EmbedderType::default().spec();
+        let url = Url::parse("http://127.0.0.1:1").unwrap();
+        let own = QdrantIndex::new(&url, spec).unwrap().collection_name(3);
+        for recorded in [Some(own), None] {
+            let lines = check(Recorded(Some(Ok(recorded.clone())))).await;
+            assert!(lines.is_empty(), "{recorded:?}: {lines:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_warned_about_and_startup_goes_on() {
+        let lines = check(Recorded(Some(Err(())))).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(event(&lines[0]), "embedding_model_check_failed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_without_an_answer_times_out() {
+        let lines = check(Recorded(None)).await;
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(event(&lines[0]), "embedding_model_check_failed");
+    }
 }

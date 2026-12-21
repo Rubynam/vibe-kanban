@@ -9,8 +9,9 @@ use crate::domain::ModelSpec;
 pub enum EmbedMode {
     /// Text that is stored and searched in.
     Passage,
-    /// What someone asks. The instruction tells the model what to look for.
-    Query { instruction: String },
+    /// What someone asks. The instruction, for a model that takes one, tells
+    /// it what to look for.
+    Query { instruction: Option<String> },
 }
 
 /// Carries nothing the embedder sent, which could quote session text.

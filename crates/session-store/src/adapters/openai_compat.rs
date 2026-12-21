@@ -32,7 +32,8 @@ pub struct OpenAiCompatEmbedder {
 }
 
 /// No `model`: llama-server repeats whatever name it is given, and gives its
-/// own only if there is none.
+/// own only if there is none. No `dimensions` either: every model is used at
+/// its native dim (AD-13).
 #[derive(Serialize)]
 struct Request<'a> {
     input: &'a [String],
@@ -120,8 +121,10 @@ impl Embedder for OpenAiCompatEmbedder {
     async fn embed(&self, texts: &[String], mode: &EmbedMode) -> Result<Vec<Vec<f32>>> {
         let queries: Vec<String>;
         let texts = match mode {
-            EmbedMode::Passage => texts,
-            EmbedMode::Query { instruction } => {
+            EmbedMode::Passage | EmbedMode::Query { instruction: None } => texts,
+            EmbedMode::Query {
+                instruction: Some(instruction),
+            } => {
                 let query = |text| format!("Instruct: {instruction}\nQuery: {text}");
                 queries = texts.iter().map(query).collect();
                 &queries

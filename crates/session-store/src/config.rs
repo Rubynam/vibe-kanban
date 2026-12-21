@@ -37,6 +37,7 @@ pub const VAR_QDRANT_HEALTH_INTERVAL: &str = "SESSION_STORE_QDRANT_HEALTH_INTERV
 pub const VAR_EMBEDDER_BASE_URL: &str = "SESSION_STORE_EMBEDDER_BASE_URL";
 pub const VAR_EMBEDDER_DEPLOYMENT: &str = "SESSION_STORE_EMBEDDER_DEPLOYMENT";
 pub const VAR_EMBEDDER_MODEL: &str = "SESSION_STORE_EMBEDDER_MODEL";
+pub const VAR_EMBEDDER_ALLOW_CLOUD: &str = "SESSION_STORE_EMBEDDER_ALLOW_CLOUD";
 pub const VAR_RRF_K: &str = "SESSION_STORE_SEARCH_RRF_K";
 pub const VAR_SEMANTIC_WEIGHT: &str = "SESSION_STORE_SEMANTIC_WEIGHT";
 pub const VAR_SEMANTIC_MIN_SCORE: &str = "SESSION_STORE_SEMANTIC_MIN_SCORE";
@@ -80,6 +81,12 @@ pub enum ConfigError {
     InvalidVar { var: &'static str, reason: String },
     #[error("embedder_unsupported: {var}: {reason}")]
     EmbedderUnsupported { var: String, reason: String },
+    /// AD-14: a vendor would receive the session text of every org.
+    #[error(
+        "cloud_not_allowed: {model} is a cloud model, whose vendor receives the session text \
+         of every org; set {VAR_EMBEDDER_ALLOW_CLOUD}=true to use it"
+    )]
+    CloudNotAllowed { model: &'static str },
 }
 
 impl ConfigError {
@@ -87,6 +94,7 @@ impl ConfigError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::EmbedderUnsupported { .. } => "embedder_unsupported",
+            Self::CloudNotAllowed { .. } => "cloud_not_allowed",
             Self::MissingVar(_) | Self::InvalidVar { .. } => "invalid_config",
         }
     }
@@ -264,9 +272,13 @@ impl IndexConfig {
             (Some(_), None) => return Err(ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL)),
             (None, Some(_)) => return Err(ConfigError::MissingVar(VAR_QDRANT_URL)),
             (None, None) => {
-                return match [VAR_EMBEDDER_DEPLOYMENT, VAR_EMBEDDER_MODEL]
-                    .iter()
-                    .any(|var| vars.get(var).is_some())
+                return match [
+                    VAR_EMBEDDER_DEPLOYMENT,
+                    VAR_EMBEDDER_MODEL,
+                    VAR_EMBEDDER_ALLOW_CLOUD,
+                ]
+                .iter()
+                .any(|var| vars.get(var).is_some())
                 {
                     true => Err(ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL)),
                     false => Ok(None),
@@ -346,10 +358,11 @@ fn semantic_settings(vars: &Vars) -> Result<SemanticSettings, ConfigError> {
 
 /// AD-14: anything this build does not support is fatal, with no fallback.
 fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
-    const KNOWN: [&str; 3] = [
+    const KNOWN: [&str; 4] = [
         VAR_EMBEDDER_BASE_URL,
         VAR_EMBEDDER_DEPLOYMENT,
         VAR_EMBEDDER_MODEL,
+        VAR_EMBEDDER_ALLOW_CLOUD,
     ];
     let mut names = vars.0.keys();
     if let Some(var) =
@@ -360,9 +373,10 @@ fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
             reason: "this build does not support it".into(),
         });
     }
+    let allow_cloud = vars.boolean(VAR_EMBEDDER_ALLOW_CLOUD, false)?;
     let deployment = vars.get(VAR_EMBEDDER_DEPLOYMENT);
     let model = vars.get(VAR_EMBEDDER_MODEL);
-    EmbedderType::parse(
+    let embedder = EmbedderType::parse(
         deployment.unwrap_or(EmbedderType::DEFAULT_DEPLOYMENT),
         model.unwrap_or(EmbedderType::DEFAULT_MODEL),
     )
@@ -373,7 +387,13 @@ fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
         }
         .into(),
         reason: format!("this build does not support {err}"),
-    })
+    })?;
+    if embedder.is_cloud() && !allow_cloud {
+        return Err(ConfigError::CloudNotAllowed {
+            model: embedder.spec().model_id,
+        });
+    }
+    Ok(embedder)
 }
 
 /// The address of a service on a private network. Its reason never quotes the
@@ -706,6 +726,7 @@ fn parse_positive(var: &'static str, raw: &str) -> Result<u64, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::CloudModel;
 
     fn vars(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
@@ -947,10 +968,11 @@ mod tests {
     fn other_embedders_are_unsupported() {
         for (var, value) in [
             (VAR_EMBEDDER_MODEL, "bge-m3"),
+            // With the default model: a mismatched pair.
             (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
             ("SESSION_STORE_EMBEDDER_DIM", "1024"),
+            // Story 2.3 makes it known.
             ("SESSION_STORE_EMBEDDER_API_KEY", "hunter2"),
-            ("SESSION_STORE_EMBEDDER_ALLOW_CLOUD", "true"),
             ("SESSION_STORE_EMBEDDER_URL", "http://localhost:8088"),
         ] {
             let err = index_with(&[(var, value)]).unwrap_err();
@@ -971,6 +993,82 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    const OPENAI: &str = "openai/text-embedding-3-small";
+    const CLOUD: [(&str, &str); 3] = [
+        (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+        (VAR_EMBEDDER_MODEL, OPENAI),
+        (VAR_EMBEDDER_BASE_URL, "https://api.openai.com/v1"),
+    ];
+
+    /// FR1, FR5: a cloud model is the deployment's only with the gate open.
+    #[test]
+    fn a_cloud_model_needs_allow_cloud() {
+        let mut open = CLOUD.to_vec();
+        open.push((VAR_EMBEDDER_ALLOW_CLOUD, "true"));
+        let index = index_with(&open).unwrap().index.unwrap();
+        assert_eq!(index.embedder, EmbedderType::Cloud(CloudModel::OpenAiSmall));
+        assert_eq!(index.embedder.spec().dim, 1536);
+
+        for gate in [None, Some("false"), Some("FALSE"), Some("")] {
+            let mut closed = CLOUD.to_vec();
+            closed.extend(gate.map(|value| (VAR_EMBEDDER_ALLOW_CLOUD, value)));
+            let err = index_with(&closed).unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::CloudNotAllowed { model: OPENAI },
+                "{gate:?}"
+            );
+            assert_eq!(err.code(), "cloud_not_allowed");
+            assert!(err.to_string().contains(VAR_EMBEDDER_ALLOW_CLOUD), "{err}");
+        }
+
+        // The gate is a boolean, checked whatever the deployment.
+        let mut bad = CLOUD.to_vec();
+        bad.push((VAR_EMBEDDER_ALLOW_CLOUD, "yes"));
+        assert_eq!(invalid(&bad), VAR_EMBEDDER_ALLOW_CLOUD);
+        assert_eq!(
+            invalid(&[(VAR_EMBEDDER_ALLOW_CLOUD, "1")]),
+            VAR_EMBEDDER_ALLOW_CLOUD
+        );
+        // Set alone, it asks for an embedder that is not there.
+        assert_eq!(
+            invalid(&[(VAR_EMBEDDER_ALLOW_CLOUD, "true")]),
+            VAR_EMBEDDER_BASE_URL
+        );
+        // Open, it changes nothing for a model on the operator's hardware.
+        let index = index_with(&[(VAR_EMBEDDER_ALLOW_CLOUD, "true")]);
+        assert_eq!(
+            index.unwrap().index.unwrap().embedder,
+            EmbedderType::default()
+        );
+    }
+
+    /// NFR4: no other cloud model, and no pair across deployments, even with
+    /// the gate open.
+    #[test]
+    fn cloud_pairs_outside_the_list_are_unsupported() {
+        for (deployment, model) in [
+            ("cloud", "openai/text-embedding-3-large"),
+            ("cloud", EmbedderType::DEFAULT_MODEL),
+            ("on_premise", OPENAI),
+        ] {
+            let err = index_with(&[
+                (VAR_EMBEDDER_DEPLOYMENT, deployment),
+                (VAR_EMBEDDER_MODEL, model),
+                (VAR_EMBEDDER_ALLOW_CLOUD, "true"),
+            ])
+            .unwrap_err();
+            assert_eq!(err.code(), "embedder_unsupported", "{deployment} {model}");
+        }
+        // The model unset is the default model, which is not a cloud one.
+        let err = index_with(&[
+            (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+            (VAR_EMBEDDER_ALLOW_CLOUD, "true"),
+        ])
+        .unwrap_err();
+        assert_eq!(err.code(), "embedder_unsupported");
     }
 
     /// AD-14: any host, but plain http only on this host or a private network.

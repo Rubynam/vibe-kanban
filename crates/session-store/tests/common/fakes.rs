@@ -410,7 +410,7 @@ impl Embedder for OneVector {
         texts: &[String],
         mode: &EmbedMode,
     ) -> std::result::Result<Vec<Vec<f32>>, EmbedderError> {
-        assert!(matches!(mode, EmbedMode::Query { instruction } if !instruction.is_empty()));
+        assert!(matches!(mode, EmbedMode::Query { instruction: Some(i) } if !i.is_empty()));
         if self.away {
             return Err(EmbedderError::Unavailable("cannot connect"));
         }

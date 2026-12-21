@@ -16,7 +16,7 @@ use axum::{
 use serde_json::{Value, json};
 use session_store::{
     adapters::openai_compat::OpenAiCompatEmbedder,
-    domain::EmbedderType,
+    domain::{CloudModel, EmbedderType, ModelSpec},
     ports::{EmbedMode, Embedder, EmbedderError},
 };
 use url::Url;
@@ -36,6 +36,14 @@ struct Fake {
 async fn serve(
     answer: impl Fn(&Value) -> Response + Send + Sync + 'static,
 ) -> (OpenAiCompatEmbedder, Arc<Mutex<Vec<Value>>>) {
+    serve_model(EmbedderType::default().spec(), answer).await
+}
+
+/// [`serve`], for an embedder of `spec`.
+async fn serve_model(
+    spec: ModelSpec,
+    answer: impl Fn(&Value) -> Response + Send + Sync + 'static,
+) -> (OpenAiCompatEmbedder, Arc<Mutex<Vec<Value>>>) {
     let fake = Fake {
         answer: Arc::new(answer),
         requests: Arc::default(),
@@ -52,7 +60,8 @@ async fn serve(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    (embedder(&base), requests)
+    let base = Url::parse(&base).unwrap();
+    (OpenAiCompatEmbedder::new(&base, spec).unwrap(), requests)
 }
 
 fn embedder(base: &str) -> OpenAiCompatEmbedder {
@@ -115,7 +124,7 @@ async fn only_queries_get_the_instruction() {
     let text = texts(&["lỗi đăng nhập"]);
     embedder.embed(&text, &EmbedMode::Passage).await.unwrap();
     let query = EmbedMode::Query {
-        instruction: "Find sessions".into(),
+        instruction: Some("Find sessions".into()),
     };
     embedder.embed(&text, &query).await.unwrap();
     let requests = requests.lock().unwrap();
@@ -124,6 +133,51 @@ async fn only_queries_get_the_instruction() {
         requests[1]["input"][0],
         "Instruct: Find sessions\nQuery: lỗi đăng nhập"
     );
+}
+
+/// As OpenAI answers for `text-embedding-3-small`, with `dim` numbers.
+fn openai(body: &Value, dim: usize) -> Value {
+    let texts = body["input"].as_array().unwrap().iter().enumerate();
+    let data = texts
+        .map(|(i, _)| json!({"object": "embedding", "index": i, "embedding": vec![0.01; dim]}));
+    let data: Vec<Value> = data.collect();
+    json!({"object": "list", "model": "text-embedding-3-small", "data": data})
+}
+
+/// FR2: the cloud model is used at its native 1536 dims, never truncated.
+#[tokio::test]
+async fn the_cloud_model_takes_only_its_native_dim() {
+    let spec = EmbedderType::Cloud(CloudModel::OpenAiSmall).spec();
+    let (embedder, requests) =
+        serve_model(spec, |body| Json(openai(body, 1536)).into_response()).await;
+    let text = texts(&["lỗi đăng nhập"]);
+    let vectors = embedder.embed(&text, &EmbedMode::Passage).await.unwrap();
+    assert_eq!(vectors[0].len(), 1536);
+    // It takes no instruction, so a query goes as it is.
+    let query = EmbedMode::Query { instruction: None };
+    embedder.embed(&text, &query).await.unwrap();
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert!(request.get("dimensions").is_none(), "{request}");
+            assert_eq!(request["input"][0], "lỗi đăng nhập");
+        }
+    }
+
+    for dim in [1024, 1535, 3072] {
+        let (embedder, _) =
+            serve_model(spec, move |body| Json(openai(body, dim)).into_response()).await;
+        let err = embedder
+            .embed(&text, &EmbedMode::Passage)
+            .await
+            .unwrap_err();
+        let want = EmbedderError::DimMismatch {
+            expected: 1536,
+            actual: dim,
+        };
+        assert_eq!(err, want);
+    }
 }
 
 #[tokio::test]
@@ -264,7 +318,7 @@ async fn the_real_embedder_finds_by_meaning() {
     ]);
     let stored = embedder.embed(&stored, &EmbedMode::Passage).await.unwrap();
     let mode = EmbedMode::Query {
-        instruction: "Given a question, retrieve coding sessions that answer it".into(),
+        instruction: Some("Given a question, retrieve coding sessions that answer it".into()),
     };
     let query = texts(&["lỗi không đăng nhập được"]);
     let query = &embedder.embed(&query, &mode).await.unwrap()[0];

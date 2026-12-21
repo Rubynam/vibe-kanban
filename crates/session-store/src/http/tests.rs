@@ -124,3 +124,41 @@ async fn each_boot_mints_a_new_instance_id() {
     assert_ne!(ready_a["store_instance_id"], ready_b["store_instance_id"]);
     assert_eq!(uuid::Uuid::parse_str(&id_a).unwrap().get_version_num(), 7);
 }
+
+/// FR9, AD-19: no JSON request body takes a field that would select the
+/// model. Session routes are checked in `session_api::args`; the OAuth query
+/// strings (`StartQuery`, `CallbackQuery`) read only their own fields.
+#[test]
+fn no_request_body_takes_a_model() {
+    fn takes_model<T: serde::de::DeserializeOwned>(mut body: Value) -> bool {
+        assert!(serde_json::from_value::<T>(body.clone()).is_ok(), "{body}");
+        body["model"] = json!("openai/text-embedding-3-small");
+        serde_json::from_value::<T>(body).is_ok()
+    }
+    let id = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+    assert!(!takes_model::<events::IngestRequest>(
+        json!({"events": [], "backfill": true})
+    ));
+    assert!(!takes_model::<crate::services::ingest::Event>(json!({
+        "kind": "project_upserted",
+        "local_project_id": id,
+        "name": "p",
+        "updated_at": "2026-12-21T00:00:00Z",
+    })));
+    assert!(!takes_model::<auth_routes::InitRequest>(json!({
+        "provider": "github",
+        "return_to": "http://localhost/",
+        "app_challenge": "c",
+    })));
+    assert!(!takes_model::<auth_routes::RedeemRequest>(json!({
+        "handoff_id": id,
+        "app_code": "c",
+        "app_verifier": "v",
+    })));
+    assert!(!takes_model::<auth_routes::RefreshRequest>(
+        json!({"refresh_token": "t"})
+    ));
+    assert!(!takes_model::<auth_routes::AgentTokenRequest>(
+        json!({"session_id": id})
+    ));
+}

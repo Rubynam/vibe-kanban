@@ -24,10 +24,17 @@ models! {
     OnPremModel { Qwen3_0_6B }
 }
 
+models! {
+    /// Models behind a third-party vendor's API, which receives the session
+    /// text of every org.
+    CloudModel { OpenAiSmall }
+}
+
 /// Only what this build supports, so an unsupported pair cannot be expressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EmbedderType {
     OnPremise(OnPremModel),
+    Cloud(CloudModel),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,8 +46,9 @@ pub struct ModelSpec {
     pub dim: u16,
     /// What an embedder may call the model in its replies.
     pub served_names: &'static [&'static str],
-    /// What to embed a search with. Stored text gets none.
-    pub query_instruction: &'static str,
+    /// What to embed a search with, if the model takes one. Stored text gets
+    /// none.
+    pub query_instruction: Option<&'static str>,
 }
 
 const QWEN3_0_6B: ModelSpec = ModelSpec {
@@ -49,7 +57,18 @@ const QWEN3_0_6B: ModelSpec = ModelSpec {
     // The first is its name in `embededmodel/models.conf`.
     served_names: &["qwen3-0.6b", "qwen3-embedding-0.6b"],
     // The model's own. It ranked better than one about coding sessions.
-    query_instruction: "Given a web search query, retrieve relevant passages that answer the query",
+    query_instruction: Some(
+        "Given a web search query, retrieve relevant passages that answer the query",
+    ),
+};
+
+/// At its native dim: the adapter never sends `dimensions` to truncate it.
+const OPENAI_SMALL: ModelSpec = ModelSpec {
+    model_id: "openai/text-embedding-3-small",
+    dim: 1536,
+    served_names: &["text-embedding-3-small"],
+    // It embeds queries and stored text alike.
+    query_instruction: None,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -84,32 +103,49 @@ impl Default for EmbedderType {
 }
 
 impl EmbedderType {
-    pub const DEFAULT_DEPLOYMENT: &str = "on_premise";
+    pub const DEFAULT_DEPLOYMENT: &str = Self::ON_PREMISE;
     pub const DEFAULT_MODEL: &str = QWEN3_0_6B.model_id;
+    const ON_PREMISE: &str = "on_premise";
+    const CLOUD: &str = "cloud";
 
-    /// The only way to make one from outside input.
+    /// The only way to make one from outside input. A pair parses only if it
+    /// is one of [`Self::all`].
     pub fn parse(deployment: &str, model: &str) -> Result<Self, UnsupportedEmbedder> {
-        match (deployment, model) {
-            (Self::DEFAULT_DEPLOYMENT, Self::DEFAULT_MODEL) => Ok(Self::default()),
-            _ => Err(UnsupportedEmbedder {
+        Self::all()
+            .find(|t| t.deployment() == deployment && t.spec().model_id == model)
+            .ok_or_else(|| UnsupportedEmbedder {
                 deployment: deployment.into(),
                 model: model.into(),
-            }),
-        }
+            })
     }
 
     /// Every type this build knows.
     pub fn all() -> impl Iterator<Item = Self> {
         // No `_` arm: a new deployment does not compile until it is added below.
         let _ = |t: Self| match t {
-            Self::OnPremise(_) => (),
+            Self::OnPremise(_) | Self::Cloud(_) => (),
         };
-        OnPremModel::ALL.iter().copied().map(Self::OnPremise)
+        let on_premise = OnPremModel::ALL.iter().copied().map(Self::OnPremise);
+        on_premise.chain(CloudModel::ALL.iter().copied().map(Self::Cloud))
+    }
+
+    /// As `SESSION_STORE_EMBEDDER_DEPLOYMENT` names it.
+    pub fn deployment(self) -> &'static str {
+        match self {
+            Self::OnPremise(_) => Self::ON_PREMISE,
+            Self::Cloud(_) => Self::CLOUD,
+        }
+    }
+
+    /// A vendor receives the session text of every org (AD-19).
+    pub fn is_cloud(self) -> bool {
+        matches!(self, Self::Cloud(_))
     }
 
     pub fn spec(self) -> ModelSpec {
         match self {
             Self::OnPremise(OnPremModel::Qwen3_0_6B) => QWEN3_0_6B,
+            Self::Cloud(CloudModel::OpenAiSmall) => OPENAI_SMALL,
         }
     }
 }
@@ -121,19 +157,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_one_model_parses() {
+    fn only_listed_pairs_parse() {
         let parsed = EmbedderType::parse("on_premise", "qwen3-embedding-0.6b").unwrap();
         assert_eq!(parsed, EmbedderType::default());
         assert_eq!(parsed.spec().dim, 1024);
+        assert!(parsed.spec().query_instruction.is_some());
+        assert!(!parsed.is_cloud());
+
+        let parsed = EmbedderType::parse("cloud", "openai/text-embedding-3-small").unwrap();
+        assert_eq!(parsed, EmbedderType::Cloud(CloudModel::OpenAiSmall));
+        assert!(parsed.is_cloud());
+        let spec = parsed.spec();
+        assert_eq!(spec.dim, 1536);
+        assert_eq!(spec.query_instruction, None);
+        assert_eq!(spec.served_names, ["text-embedding-3-small"]);
+
         for (deployment, model) in [
             ("on_premise", "qwen3-embedding-4b"),
             ("on_premise", "bge-m3"),
             ("on_premise", "openai/text-embedding-3-small"),
-            ("cloud", "openai/text-embedding-3-small"),
+            ("cloud", "openai/text-embedding-3-large"),
+            ("cloud", "text-embedding-3-small"),
             ("cloud", "qwen3-embedding-0.6b"),
+            ("Cloud", "openai/text-embedding-3-small"),
             ("hybrid", "qwen3-embedding-0.6b"),
         ] {
-            assert!(EmbedderType::parse(deployment, model).is_err(), "{model}");
+            let err = EmbedderType::parse(deployment, model).unwrap_err();
+            assert_eq!(
+                (err.deployment.as_str(), err.model.as_str()),
+                (deployment, model)
+            );
+        }
+    }
+
+    #[test]
+    fn every_type_parses_from_its_own_names() {
+        for t in EmbedderType::all() {
+            assert_eq!(
+                EmbedderType::parse(t.deployment(), t.spec().model_id),
+                Ok(t)
+            );
         }
     }
 
@@ -162,5 +225,6 @@ mod tests {
             }
         }
         assert!(seen.contains_key("qwen3-embedding-0-6b"));
+        assert!(seen.contains_key("openai-text-embedding-3-small"));
     }
 }

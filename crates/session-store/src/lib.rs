@@ -266,6 +266,14 @@ async fn index_services(
     cfg: &IndexConfig,
 ) -> Result<(Arc<OpenAiCompatEmbedder>, Arc<QdrantIndex>), StartupError> {
     let spec = cfg.embedder.spec();
+    if cfg.embedder.is_cloud() {
+        // Opted into with SESSION_STORE_EMBEDDER_ALLOW_CLOUD (AD-14); logged
+        // so that the data flow can be audited.
+        tracing::warn!(
+            model = spec.model_id,
+            "cloud embedder: its vendor receives the session text of every org"
+        );
+    }
     let embedder = OpenAiCompatEmbedder::new(&cfg.embedder_base_url, spec);
     let embedder = embedder.map_err(StartupError::Embedder)?;
     check_embedder(&embedder)

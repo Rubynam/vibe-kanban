@@ -101,7 +101,7 @@ async fn methods(State(state): State<AppState>) -> Json<Value> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InitRequest {
+pub(super) struct InitRequest {
     provider: String,
     return_to: String,
     app_challenge: String,
@@ -183,7 +183,7 @@ async fn callback(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RedeemRequest {
+pub(super) struct RedeemRequest {
     handoff_id: Uuid,
     app_code: SecretString,
     app_verifier: SecretString,
@@ -222,7 +222,7 @@ async fn redeem(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RefreshRequest {
+pub(super) struct RefreshRequest {
     refresh_token: SecretString,
 }
 
@@ -274,7 +274,7 @@ async fn me(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AgentTokenRequest {
+pub(super) struct AgentTokenRequest {
     session_id: Uuid,
 }
 

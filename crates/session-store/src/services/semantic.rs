@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     auth::ProjectScope,
-    domain::SessionStatus,
+    domain::{ModelSpec, SessionStatus},
     ports::{
         EmbedMode, Embedder, EmbedderError, Target, VectorHit, VectorIndex, VectorIndexError,
         VectorQuery,
@@ -282,9 +282,7 @@ impl SemanticSearch {
         max_sessions: usize,
         min_score: Option<f64>,
     ) -> Result<Similar, Fallback> {
-        let mode = EmbedMode::Query {
-            instruction: self.embedder.spec().query_instruction.into(),
-        };
+        let mode = query_mode(&self.embedder.spec());
         let texts = [query.to_owned()];
         // A slow record store must not cost the hits, so there is time left for
         // the index after this.
@@ -356,5 +354,30 @@ impl SemanticSearch {
                 }
             }
         }
+    }
+}
+
+/// A search is embedded with the model's own instruction, or as it is for a
+/// model that takes none: never with an empty one.
+fn query_mode(spec: &ModelSpec) -> EmbedMode {
+    EmbedMode::Query {
+        instruction: spec.query_instruction.map(Into::into),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{CloudModel, EmbedderType};
+
+    #[test]
+    fn a_query_gets_only_the_models_own_instruction() {
+        let qwen = EmbedderType::default().spec();
+        let want = qwen.query_instruction.map(String::from);
+        assert!(want.as_deref().is_some_and(|i| !i.is_empty()));
+        assert_eq!(query_mode(&qwen), EmbedMode::Query { instruction: want });
+        let openai = EmbedderType::Cloud(CloudModel::OpenAiSmall).spec();
+        let none = EmbedMode::Query { instruction: None };
+        assert_eq!(query_mode(&openai), none);
     }
 }

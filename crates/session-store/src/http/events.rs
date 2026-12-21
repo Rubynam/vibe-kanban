@@ -23,7 +23,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IngestRequest {
+pub(super) struct IngestRequest {
     /// Read one by one, so that an error can say which one is bad.
     events: Vec<Value>,
     /// Set by the local server's backfill job; only `/readyz` reports it.

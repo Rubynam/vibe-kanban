@@ -20,12 +20,22 @@ the edges per `model_id`. That migration is deferred: see the Deferred row
 "Model-change migration" of AD-20 in the architecture spine, which must be
 revisited before a real org's data is stored.
 
-Before you wipe anything, check that the new pair is one this build supports.
-Today that is only the default, `on_premise` and `qwen3-embedding-0.6b`, until
-cloud models land. Any other pair and the server refuses to start
-(`embedder_unsupported`). The variable takes the `model_id`
-(`qwen3-embedding-0.6b`), not the slug seen in collection names
-(`qwen3-embedding-0-6b`).
+Before you wipe anything, check that the new pair is one this build supports:
+
+| `SESSION_STORE_EMBEDDER_DEPLOYMENT` | `SESSION_STORE_EMBEDDER_MODEL` | dim |
+| --- | --- | --- |
+| `on_premise` (the default) | `qwen3-embedding-0.6b` (the default) | 1024 |
+| `cloud` | `openai/text-embedding-3-small` | 1536 |
+
+Any other pair and the server refuses to start (`embedder_unsupported`). A
+`cloud` model also needs `SESSION_STORE_EMBEDDER_ALLOW_CLOUD=true`, or the
+server refuses to start (`cloud_not_allowed`): the vendor receives the session
+text of every org. This build sends the vendor neither an API key nor the
+`model` field yet, so a `cloud` model does not start against OpenAI until it
+does.
+
+The variable takes the `model_id` (`qwen3-embedding-0.6b`), not the slug seen in
+collection names (`qwen3-embedding-0-6b`).
 
 1. **Stop every session-store process.** None with the old model may run while
    one with the new model starts.

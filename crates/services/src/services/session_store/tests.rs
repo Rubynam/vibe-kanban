@@ -19,7 +19,10 @@ use axum::{
 };
 use db::{
     DBService,
-    models::session_store::{SessionStoreOutbox, state_key},
+    models::{
+        project::Project,
+        session_store::{SessionStoreOutbox, state_key},
+    },
 };
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -932,6 +935,110 @@ async fn a_local_restart_against_the_same_store_sends_no_backfill() {
     let after = &store.requests()[start..];
     assert_eq!(after.len(), 1, "only the probe");
     assert!(after[0].events.is_empty());
+}
+
+#[tokio::test]
+async fn a_wiped_store_gets_every_session_back_without_naming_a_project() {
+    let _logs = capture_logs();
+    let (local, store, mut worker) = synced().await;
+
+    // A project with a stale id from an earlier remote, a task in it and a
+    // workspace on that task.
+    let project = Uuid::new_v4();
+    let stale = Uuid::new_v4();
+    local
+        .exec(
+            "INSERT INTO projects (id, name) VALUES (?, 'Kanban')",
+            &[&project],
+        )
+        .await;
+    Project::set_remote_project_id(&local.pool, project, Some(stale))
+        .await
+        .unwrap();
+    let task = Uuid::new_v4();
+    local
+        .exec(
+            "INSERT INTO tasks (id, project_id, title) VALUES (?, ?, 'A task')",
+            &[&task, &project],
+        )
+        .await;
+    let in_task = local.workspace().await;
+    local
+        .exec(
+            "UPDATE workspaces SET task_id = ? WHERE id = ?",
+            &[&task, &in_task],
+        )
+        .await;
+    // And a workspace without a task.
+    let loose = local.workspace().await;
+
+    let mut sessions = Vec::new();
+    for (n, ws) in [in_task, in_task, loose].into_iter().enumerate() {
+        let s = local.session(ws).await;
+        let p = local.process(s).await;
+        local.turn(p, prompt(n), &at(n)).await;
+        sessions.push(s);
+    }
+    drive(&mut worker).await;
+    for s in &sessions {
+        assert!(store.knows(*s));
+    }
+
+    // A model change wipes the store: it comes back as a new instance. The
+    // next write is what meets it (the idle probe is an hour away here).
+    store.restart();
+    let start = store.requests().len();
+    local.rename(sessions[0], "After the wipe").await;
+    drive(&mut worker).await;
+
+    let sent = store.sent_since(start);
+    assert!(sent.iter().any(|r| r.backfill), "a backfill was sent");
+    let expected: HashSet<String> = sessions.iter().map(|s| s.to_string()).collect();
+    let resent: HashSet<String> = sent
+        .iter()
+        .filter(|r| r.backfill)
+        .flat_map(|r| r.sessions())
+        .collect();
+    assert_eq!(resent, expected, "every session is resent");
+    for s in &sessions {
+        assert!(store.knows(*s));
+    }
+
+    let allowed = [
+        "session_upserted",
+        "turn_upserted",
+        "status_snapshot",
+        "session_deleted",
+    ];
+    for request in &sent {
+        for kind in request.kinds() {
+            assert!(allowed.contains(&kind.as_str()), "unexpected kind {kind}");
+        }
+        for event in &request.events {
+            if event["kind"] == "session_upserted" {
+                assert!(event.get("project_id").is_some());
+            }
+            assert!(event["project_id"].is_null(), "no event names a project");
+        }
+    }
+    // No request since the wipe carries the stale id, nor the local one.
+    for request in &store.requests()[start..] {
+        let body = Value::Array(request.events.clone()).to_string();
+        assert!(!body.contains(&stale.to_string()));
+        assert!(!body.contains(&project.to_string()));
+    }
+
+    // The local mapping is not the store's: it is left as it was. This holds
+    // only while no project is sent. The story that sends `project_upserted`
+    // must clear the mapping on instance change and update this assertion
+    // (see the doc on `Worker::backfill_step`).
+    let kept: Option<Uuid> =
+        sqlx::query_scalar("SELECT remote_project_id FROM projects WHERE id = ?")
+            .bind(project)
+            .fetch_one(&local.pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, Some(stale));
 }
 
 #[tokio::test]

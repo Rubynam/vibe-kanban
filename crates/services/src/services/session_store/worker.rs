@@ -380,6 +380,18 @@ impl Worker {
 
     /// Sends every local session to a store instance that has not had them,
     /// a request at a time, then forgets the rows it covered.
+    ///
+    /// The backfill names no project: every `session_upserted` carries
+    /// `project_id: null` and no `project_*` event is sent. By the store's
+    /// contract, a `null` project goes to the org's `unassigned` project,
+    /// which the new instance creates itself (`resolve_project` in
+    /// `crates/session-store/src/services/ingest.rs`, proved by
+    /// `sessions_without_a_task_go_to_the_unassigned_project` in
+    /// `crates/session-store/tests/ingest_contract.rs`; not tested here).
+    /// That is why a wiped store needs no local mapping reset here. Whoever
+    /// starts sending projects must clear their local project mapping when
+    /// the instance key changes, before this backfill runs, or it will name
+    /// projects the new instance has never seen.
     async fn backfill_step(&mut self, target: String) -> sqlx::Result<Step> {
         if self.backfill.as_ref().is_none_or(|b| b.target != target) {
             // The max row first: a row added after it is sent after the backfill.

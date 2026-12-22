@@ -18,7 +18,8 @@
 ## What Runs in Containers
 Anything that can run on the user's machine runs there directly, not in a container. Containers are only for components that can move to the cloud.
 
-- In containers (the remote stack, `crates/remote/docker-compose.yml`): Postgres, Qdrant, the embedding model server, ElectricSQL, and the cloud servers written in Rust (`remote-server`, `session-store`).
+- In containers (the remote stack, `crates/remote/docker-compose.yml`): Postgres, Qdrant, ElectricSQL, and the cloud servers written in Rust (`remote-server`, `session-store`).
+- The embedding model server belongs to the remote stack too, but in dev it runs on the host (`embededmodel/`, llama.cpp `llama-server` on Metal), because Docker on macOS cannot reach the GPU. session-store still reaches it only through `SESSION_STORE_EMBEDDER_BASE_URL`. A remote-stack component may run on the host like this only when a container cannot reach the hardware it needs.
 - On the machine, never in a container: the local server (`crates/server`, although it is Rust), its SQLite database, the web app, the coding agent CLIs (Claude Code, Codex, Gemini, ...), and git worktrees.
 - For a new component, ask: could it move to the cloud unchanged? If it needs the user's files, worktrees, or agent sign-ins, it stays on the machine.
 - Local code reaches containers only over the network, through a configurable URL, so that moving one to the cloud changes settings, not code.

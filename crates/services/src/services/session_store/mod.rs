@@ -5,12 +5,14 @@
 //!
 //! Story 8b-1 adds [`auth`]: the user's sign-in to session-store and the
 //! read proxy of the Web UI, on with the same three variables.
+//! [`readiness`] tells the Web UI which embedder the store runs.
 
 pub mod auth;
 pub mod client;
 pub mod config;
 pub mod events;
 pub mod outbox;
+pub mod readiness;
 pub mod status;
 pub mod worker;
 

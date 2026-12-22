@@ -1,14 +1,18 @@
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, Uri},
+    http::{HeaderMap, Method, Request, StatusCode, Uri},
     response::IntoResponse,
 };
 use base64::Engine;
 use serde_json::{Value, json};
 use services::services::session_store::{PendingHandoffs, SessionStoreAuth, SessionStoreConfig};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 use url::Url;
 use uuid::Uuid;
@@ -139,6 +143,7 @@ async fn every_route_answers_503_when_not_configured() {
         ("POST", "/session-store/auth/logout"),
         ("POST", "/session-store/v1/orgs/x/sessions/search"),
         ("GET", "/session-store/v1/me"),
+        ("GET", "/session-store/status"),
     ] {
         let body = Body::from("not json");
         let res = call(app.clone(), method, uri, body).await;
@@ -339,4 +344,165 @@ async fn the_complete_page_per_outcome() {
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert!(text(res).await.contains(&org().to_string()));
     assert!(!dir.path().join("session_store_credentials.json").exists());
+}
+
+const STATUS: &str = "/session-store/status";
+
+/// The status as the Web UI gets it: always a 200 that is not cached.
+async fn store_status(app: Router) -> Value {
+    let res = call(app, "GET", STATUS, Body::empty()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    serde_json::from_str(&text(res).await).unwrap()
+}
+
+/// Requests to a store, as `(method, path, headers)`.
+type Seen = Arc<Mutex<Vec<(String, String, HeaderMap)>>>;
+
+/// Answers `body` to every request after `delay`, as session-store does.
+async fn readyz_store(status: StatusCode, body: Value, delay: Duration) -> (String, Seen) {
+    let seen = Seen::default();
+    let log = seen.clone();
+    let app = Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
+        let request = (method.to_string(), uri.to_string(), headers);
+        log.lock().unwrap().push(request);
+        let body = body.clone();
+        async move {
+            tokio::time::sleep(delay).await;
+            (status, [("x-store-instance", "inst-1")], axum::Json(body))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, seen)
+}
+
+fn ready_body() -> Value {
+    json!({
+        "status": "ok",
+        "store_instance_id": Uuid::nil(),
+        "backfill_seen": true,
+        "index": {"state": "ready", "waiting": 4, "oldest_secs": 9, "url": "http://qdrant"},
+        "embedder": {
+            "deployment": "cloud",
+            "model_id": "openai/text-embedding-3-small",
+            "base_url": "https://vendor.example",
+            "api_key": "not-a-real-key",
+        },
+        "org_name": "acme",
+    })
+}
+
+#[tokio::test]
+async fn the_status_holds_the_embedder_and_nothing_else_of_the_store() {
+    // A base path is kept; signed in or not makes no difference.
+    for (base_path, signed_in) in [("", false), ("/store/", true)] {
+        let (url, seen) = readyz_store(StatusCode::OK, ready_body(), Duration::ZERO).await;
+        let dir = tempfile::tempdir().unwrap();
+        let auth = auth(&format!("{url}{base_path}"), &dir, signed_in).await;
+
+        assert_eq!(
+            store_status(router(Some(auth))).await,
+            json!({
+                "reachable": true,
+                "index": {"state": "ready"},
+                "embedder": {
+                    "deployment": "cloud",
+                    "model_id": "openai/text-embedding-3-small",
+                },
+            })
+        );
+
+        let seen = seen.lock().unwrap();
+        let [(method, path, headers)] = seen.as_slice() else {
+            panic!("one request, not {seen:?}");
+        };
+        assert_eq!(method, "GET");
+        let base = base_path.trim_end_matches('/');
+        assert_eq!(path, &format!("{base}/readyz"));
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("cookie"));
+    }
+}
+
+/// session-store waits 5 s for a database connection before its 503.
+#[tokio::test]
+async fn a_store_with_a_dead_database_is_reachable_but_not_ready() {
+    let envelope = json!({"error": {"code": "unavailable", "message": "retry later"}});
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    let (url, _) = readyz_store(status, envelope, Duration::from_secs(5)).await;
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        store_status(router(Some(auth(&url, &dir, false).await))).await,
+        json!({"reachable": true, "error": "not_ready"})
+    );
+}
+
+/// Writes `reply` on each connection, then closes it, or holds it open.
+async fn raw_store(reply: &'static str, hold: bool) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            // Closing with the request unread would reset the connection.
+            let _ = socket.read(&mut [0; 4096]).await;
+            let _ = socket.write_all(reply.as_bytes()).await;
+            if hold {
+                held.push(socket);
+            }
+        }
+    });
+    url
+}
+
+/// The store's headers and the start of a body.
+const CUT_REPLY: &str = "HTTP/1.1 200 OK\r\nx-store-instance: inst-1\r\n\
+     content-length: 100\r\n\r\n{\"index\":";
+
+async fn status_of(url: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    store_status(router(Some(auth(url, &dir, false).await))).await
+}
+
+#[tokio::test]
+async fn a_connection_refused_or_cut_off_is_a_network_error() {
+    let network = json!({"reachable": false, "error": "network"});
+    // Nothing listens on port 1.
+    assert_eq!(status_of("http://127.0.0.1:1").await, network);
+    assert_eq!(status_of(&raw_store("", false).await).await, network);
+    assert_eq!(status_of(&raw_store(CUT_REPLY, false).await).await, network);
+}
+
+#[tokio::test]
+async fn a_store_that_does_not_finish_its_answer_is_a_timeout() {
+    let (silent, stalled) = (raw_store("", true).await, raw_store(CUT_REPLY, true).await);
+    let (silent, stalled) = tokio::join!(status_of(&silent), status_of(&stalled));
+    let timeout = json!({"reachable": false, "error": "timeout"});
+    assert_eq!(silent, timeout);
+    assert_eq!(stalled, timeout);
+}
+
+/// AD-19: only the remote stack sets the embedder.
+#[tokio::test]
+async fn no_route_sends_embedder_config() {
+    let (url, seen) = readyz_store(StatusCode::OK, ready_body(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let app: Router = router(Some(auth(&url, &dir, true).await));
+    let config = r#"{"embedder":{"deployment":"cloud","model_id":"m"}}"#;
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        let res = call(app.clone(), method, STATUS, Body::from(config)).await;
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "{method}");
+        for path in [
+            "embedder".to_string(),
+            "readyz".to_string(),
+            format!("orgs/{}/embedder", org()),
+        ] {
+            let uri = format!("/session-store/v1/{path}");
+            let res = call(app.clone(), method, &uri, Body::from(config)).await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "{method} {uri}");
+        }
+    }
+    assert!(seen.lock().unwrap().is_empty());
 }

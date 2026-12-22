@@ -147,14 +147,30 @@ impl RawReply {
     }
 }
 
-/// The store could not be reached, or did not answer in time. Holds no
-/// detail: a `reqwest` error names the URL, query included.
+/// Why no whole answer came. Holds no detail: a `reqwest` error names the
+/// URL, query included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unreachable;
+pub enum Unreachable {
+    /// No whole answer within [`ReadClient::TIMEOUT`].
+    Timeout,
+    /// No connection, or it broke.
+    Network,
+}
+
+impl From<reqwest::Error> for Unreachable {
+    fn from(err: reqwest::Error) -> Self {
+        if err.is_timeout() {
+            Self::Timeout
+        } else {
+            Self::Network
+        }
+    }
+}
 
 /// Client of the user routes of session-store (story 8b-1): sign-in, token
-/// refresh, `/v1/me` and the proxied reads. It never carries the local
-/// server's `sst_` token; a request sends the user's access token, if any.
+/// refresh, `/v1/me` and the proxied reads; and of `/readyz`. It never
+/// carries the local server's `sst_` token; a request sends the user's access
+/// token, if any.
 #[derive(Clone)]
 pub struct ReadClient {
     http: reqwest::Client,
@@ -176,20 +192,27 @@ impl ReadClient {
         })
     }
 
-    /// `base` + `/v1/` + `segments`, each segment percent-encoded.
+    /// `base` + `segments`, each segment percent-encoded.
     fn url(&self, segments: &[&str], query: Option<&str>) -> url::Url {
         let mut url = self.base.clone();
         url.set_query(None);
         url.set_fragment(None);
         {
             let mut path = url.path_segments_mut().expect("an http(s) URL has a path");
-            path.pop_if_empty().push("v1").extend(segments);
+            path.pop_if_empty().extend(segments);
         }
         url.set_query(query.filter(|q| !q.is_empty()));
         url
     }
 
-    /// Sends one request. `body` goes out as JSON when set.
+    /// `GET /readyz`, which is outside `/v1` and needs no token.
+    pub async fn readyz(&self) -> Result<RawReply, Unreachable> {
+        let url = self.url(&["readyz"], None);
+        self.exchange(self.http.get(url)).await
+    }
+
+    /// Sends one request to `/v1/{segments}`. `body` goes out as JSON when
+    /// set.
     pub async fn send(
         &self,
         method: reqwest::Method,
@@ -198,10 +221,8 @@ impl ReadClient {
         bearer: Option<&str>,
         body: Option<Vec<u8>>,
     ) -> Result<RawReply, Unreachable> {
-        let mut req = self
-            .http
-            .request(method, self.url(segments, query))
-            .header(header::ACCEPT, "application/json");
+        let url = self.url(&[&["v1"], segments].concat(), query);
+        let mut req = self.http.request(method, url);
         if let Some(token) = bearer {
             req = req.bearer_auth(token);
         }
@@ -210,7 +231,14 @@ impl ReadClient {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(body);
         }
-        let res = req.send().await.map_err(|_| Unreachable)?;
+        self.exchange(req).await
+    }
+
+    async fn exchange(&self, req: reqwest::RequestBuilder) -> Result<RawReply, Unreachable> {
+        let res = req
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await?;
         let header = |name: &str| {
             res.headers()
                 .get(name)
@@ -219,7 +247,7 @@ impl ReadClient {
         };
         let (instance, revision) = (header(STORE_INSTANCE_HEADER), header(STORE_REVISION_HEADER));
         let status = res.status();
-        let body = res.bytes().await.map_err(|_| Unreachable)?.to_vec();
+        let body = res.bytes().await?.to_vec();
         Ok(RawReply {
             status,
             instance,

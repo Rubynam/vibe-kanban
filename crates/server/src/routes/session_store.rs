@@ -1,4 +1,6 @@
-//! Sign-in to session-store and the Web UI read proxy (spec 02, story 8b-1).
+//! Sign-in to session-store and the Web UI read proxy (spec 02, story 8b-1),
+//! and the store's embedder status. The status is read-only: no route here
+//! sends embedder config, which only the remote stack sets (AD-19).
 //!
 //! Every route answers `503 session_store_not_configured` unless the three
 //! `SESSION_STORE_*` variables are valid. Errors use the session-store
@@ -39,6 +41,7 @@ where
         .route("/session-store/auth/complete", get(complete))
         .route("/session-store/auth/status", get(status))
         .route("/session-store/auth/logout", post(logout))
+        .route("/session-store/status", get(store_status))
         .route("/session-store/v1/{*path}", any(proxy))
         .with_state(auth)
 }
@@ -216,6 +219,16 @@ async fn logout(State(auth): State<AuthState>) -> Response {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(err) => auth_error(&err),
     }
+}
+
+// --------------------------------------------------------------- status ---
+
+/// 200 even when the store is down: that is a state to show, not an error.
+async fn store_status(State(auth): State<AuthState>) -> Response {
+    let Some(auth) = auth else {
+        return not_configured();
+    };
+    json_no_store(&auth.store_status().await)
 }
 
 // ---------------------------------------------------------------- proxy ---

@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::{
     client::{RawReply, ReadClient},
     config::SessionStoreConfig,
+    readiness::{self, StoreStatus},
 };
 use crate::services::oauth_credentials::{Credentials, OAuthCredentials};
 
@@ -387,6 +388,11 @@ impl SessionStoreAuth {
             email: profile.map(|p| p.email),
             org_id: self.org_id,
         }
+    }
+
+    /// The state of the store and its embedder. Needs no sign-in.
+    pub async fn store_status(&self) -> StoreStatus {
+        readiness::read(&self.client).await
     }
 
     /// Signs out on the store when it can, and always locally.

@@ -519,6 +519,32 @@ export type SessionStoreAuthStatus = { configured: boolean, signed_in: boolean, 
 
 export type SessionStoreInitResponse = { handoff_id: string, authorize_url: string, expires_at: string, };
 
+export type SessionStoreStatus = { 
+/**
+ * `true` with an `error`: the store is up, but cannot say more now.
+ */
+reachable: boolean, error?: SessionStoreStatusError, index?: SessionStoreIndex, 
+/**
+ * A store whose `index.state` is `off` names none. Absent beside another
+ * state, the store is too old to name it: it is not known who gets the
+ * text.
+ */
+embedder?: SessionStoreEmbedder, };
+
+export type SessionStoreStatusError = "network" | "timeout" | "no_instance" | "not_ready" | "bad_response";
+
+export type SessionStoreIndex = { state: SessionStoreIndexState, };
+
+export type SessionStoreIndexState = "off" | "standby" | "building" | "ready" | "qdrant_unavailable" | "embedder_unavailable" | "embedder_unsupported" | "unknown";
+
+export type SessionStoreEmbedder = { 
+/**
+ * With `cloud`, a vendor receives the session text of every org.
+ */
+deployment: SessionStoreEmbedderDeployment, model_id: string, };
+
+export type SessionStoreEmbedderDeployment = "on_premise" | "cloud";
+
 export type ConflictOp = "rebase" | "merge" | "cherry_pick" | "revert";
 
 export type ExecutorAction = { typ: ExecutorActionType, next_action: ExecutorAction | null, };

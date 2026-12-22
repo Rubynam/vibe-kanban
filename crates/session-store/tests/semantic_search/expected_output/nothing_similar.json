@@ -25,6 +25,7 @@
         "input.lists": "lexical,graph,semantic",
         "output.lexical": 0,
         "output.graph": 0,
+        "output.graph_cache": "none",
         "output.semantic": 0,
         "output.candidates": 0,
         "output.dropped": 0,

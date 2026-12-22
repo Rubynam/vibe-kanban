@@ -44,4 +44,7 @@ same topics.
 - `answer`: `hits` and whether there are `more`, or `unavailable`.
 - `log`: all lines about search, in order, without `took_ms`.
   `output.complete` is whether the response would have `X-Store-Revision`.
+  `output.graph_cache` is `none` if no session was found to start the graph from,
+  `hit` if the same search ran before at the same revision of the org, else
+  `miss`. Starting the indexer also starts an empty cache.
 - `<number>` stands for a number that is not fixed.

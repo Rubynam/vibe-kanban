@@ -6,6 +6,37 @@ It runs in the remote stack (`crates/remote`, see its README) or on its own
 (`docker-compose.yml` here, whose header says how). Its settings are in
 `.env.example`.
 
+## Using a cloud embedder
+
+By default session-store embeds with `qwen3-embedding-0.6b`, served on the
+operator's own hardware, and needs no key. To use OpenAI's
+`text-embedding-3-small` instead, set these five variables (in
+`crates/session-store/.env` for compose, which passes them to the container in
+both the remote stack and this directory):
+
+```env
+SESSION_STORE_EMBEDDER_DEPLOYMENT=cloud
+SESSION_STORE_EMBEDDER_MODEL=openai/text-embedding-3-small
+SESSION_STORE_EMBEDDER_BASE_URL=https://api.openai.com/v1
+SESSION_STORE_EMBEDDER_API_KEY=sk-...
+SESSION_STORE_EMBEDDER_ALLOW_CLOUD=true
+```
+
+**Warning:** with a cloud model, the vendor receives the session text of every
+org in this store, all of it under one account, the one the key belongs to.
+Turn it on only if every org may have its conversations sent there.
+
+The key is sent only over https, so the base URL must be `https://`; it lives
+only in the stack's env, from your secret store, and is never logged.
+`docker compose config` does print it, so do not share that output. Leaving
+`SESSION_STORE_EMBEDDER_API_KEY` or `SESSION_STORE_EMBEDDER_ALLOW_CLOUD` empty is
+the same as not setting it.
+
+Switching to the cloud model, or back, is a change of model: it is
+stop-the-world and wipes session-store's data. Follow
+[Changing the embedding model](#changing-the-embedding-model), not just these
+settings.
+
 ## Changing the embedding model
 
 One deployment has exactly one embedding model, set by
@@ -30,9 +61,18 @@ Before you wipe anything, check that the new pair is one this build supports:
 Any other pair and the server refuses to start (`embedder_unsupported`). A
 `cloud` model also needs `SESSION_STORE_EMBEDDER_ALLOW_CLOUD=true`, or the
 server refuses to start (`cloud_not_allowed`): the vendor receives the session
-text of every org. This build sends the vendor neither an API key nor the
-`model` field yet, so a `cloud` model does not start against OpenAI until it
-does.
+text of every org. OpenAI also needs `SESSION_STORE_EMBEDDER_API_KEY`, which is
+sent only over https: with a key, `SESSION_STORE_EMBEDDER_BASE_URL` must be an
+`https://` URL (`https://api.openai.com/v1`), or the server refuses to start
+(`invalid_config`). The key lives only in the stack's env; no log, error or
+`/readyz` answer shows it. A refused key fails startup with "the embedder refused
+access: check the API key". The key is read only at startup: to rotate it,
+change it and restart session-store. A key revoked while it runs stops indexing
+(the log says access was refused) until it is replaced and the server restarted.
+
+Every request names the model in its `model` field. llama-server repeats any
+name it is sent, so for a self-hosted model a wrong model behind the URL is
+caught only if its dim differs; make sure the URL serves the model you set.
 
 The variable takes the `model_id` (`qwen3-embedding-0.6b`), not the slug seen in
 collection names (`qwen3-embedding-0-6b`).

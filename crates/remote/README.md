@@ -49,6 +49,9 @@ The token in the example config is public, so keep the store on `127.0.0.1` with
 it. Keep the Postgres password: the database is created with it.
 To change session-store's embedding model, follow "Changing the embedding model"
 in [`crates/session-store/README.md`](../session-store/README.md).
+To embed with a cloud model, which sends every org's session text to its
+vendor, see "Using a cloud embedder" in the same README. Its variables go in
+`crates/session-store/.env`.
 
 ## Run
 

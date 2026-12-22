@@ -26,6 +26,8 @@
 # on the Docker bridge, not only on 127.0.0.1. GET /readyz shows
 # what the index is doing. An M2 embeds about 5 chunks of 2,000 characters per
 # second, so 50,000 of them take about 3 hours.
+# A cloud model instead sends every org's session text to its vendor: see
+# "Using a cloud embedder" in README.md.
 # One Qdrant is for one session-store: it drops the collections of any other.
 #
 # The database holds conversations in plain text. Neither it nor Qdrant has a
@@ -103,9 +105,14 @@ services:
       SESSION_STORE_QDRANT_URL: http://qdrant:6334
       SESSION_STORE_QDRANT_HEALTH_INTERVAL_MS: ${SESSION_STORE_QDRANT_HEALTH_INTERVAL_MS:-500}
       SESSION_STORE_EMBEDDER_BASE_URL: ${SESSION_STORE_EMBEDDER_BASE_URL:-http://host.docker.internal:8088/v1}
-      # Empty is the default model. A change needs the runbook in README.md.
-      SESSION_STORE_EMBEDDER_DEPLOYMENT: ${SESSION_STORE_EMBEDDER_DEPLOYMENT:-}
-      SESSION_STORE_EMBEDDER_MODEL: ${SESSION_STORE_EMBEDDER_MODEL:-}
+      # The model on this host by default. A change needs the runbook in
+      # README.md ("Changing the embedding model").
+      SESSION_STORE_EMBEDDER_DEPLOYMENT: ${SESSION_STORE_EMBEDDER_DEPLOYMENT:-on_premise}
+      SESSION_STORE_EMBEDDER_MODEL: ${SESSION_STORE_EMBEDDER_MODEL:-qwen3-embedding-0.6b}
+      # For a cloud model only ("Using a cloud embedder" in README.md). Empty,
+      # the default, is the same as unset: no key, and no cloud model.
+      SESSION_STORE_EMBEDDER_API_KEY: ${SESSION_STORE_EMBEDDER_API_KEY:-}
+      SESSION_STORE_EMBEDDER_ALLOW_CLOUD: ${SESSION_STORE_EMBEDDER_ALLOW_CLOUD:-}
       # How search ranks, and how it uses the index. See .env.example.
       SESSION_STORE_SEARCH_RRF_K: ${SESSION_STORE_SEARCH_RRF_K:-60}
       SESSION_STORE_GRAPH_SEMANTIC_SEEDS: ${SESSION_STORE_GRAPH_SEMANTIC_SEEDS:-3}

@@ -38,6 +38,8 @@ pub const VAR_EMBEDDER_BASE_URL: &str = "SESSION_STORE_EMBEDDER_BASE_URL";
 pub const VAR_EMBEDDER_DEPLOYMENT: &str = "SESSION_STORE_EMBEDDER_DEPLOYMENT";
 pub const VAR_EMBEDDER_MODEL: &str = "SESSION_STORE_EMBEDDER_MODEL";
 pub const VAR_EMBEDDER_ALLOW_CLOUD: &str = "SESSION_STORE_EMBEDDER_ALLOW_CLOUD";
+/// Sent as a bearer token, only over https (AD-14, AD-19).
+pub const VAR_EMBEDDER_API_KEY: &str = "SESSION_STORE_EMBEDDER_API_KEY";
 pub const VAR_RRF_K: &str = "SESSION_STORE_SEARCH_RRF_K";
 pub const VAR_SEMANTIC_WEIGHT: &str = "SESSION_STORE_SEMANTIC_WEIGHT";
 pub const VAR_SEMANTIC_MIN_SCORE: &str = "SESSION_STORE_SEMANTIC_MIN_SCORE";
@@ -131,15 +133,17 @@ impl AuthConfig {
 }
 
 /// Where the vector index and the embedder that fills it are, and how search
-/// uses them.
-#[derive(Debug, Clone, PartialEq)]
+/// uses them. `Debug` redacts the API key.
+#[derive(Debug, Clone)]
 pub struct IndexConfig {
     /// Qdrant's gRPC address (port 6334).
     pub qdrant_url: Url,
     pub qdrant_health_interval: Duration,
     pub embedder: EmbedderType,
-    /// `/embeddings` is below it.
+    /// `/embeddings` is below it. https whenever there is an API key.
     pub embedder_base_url: Url,
+    /// For a vendor API. Lives only in env, never in a store (AD-19).
+    pub embedder_api_key: Option<SecretString>,
     pub semantic: SemanticSettings,
 }
 
@@ -276,6 +280,7 @@ impl IndexConfig {
                     VAR_EMBEDDER_DEPLOYMENT,
                     VAR_EMBEDDER_MODEL,
                     VAR_EMBEDDER_ALLOW_CLOUD,
+                    VAR_EMBEDDER_API_KEY,
                 ]
                 .iter()
                 .any(|var| vars.get(var).is_some())
@@ -285,6 +290,7 @@ impl IndexConfig {
                 };
             }
         };
+        let embedder_api_key = embedder_api_key(vars, &embedder_base_url)?;
         if !has_database {
             return Err(ConfigError::MissingVar(VAR_DATABASE_URL));
         }
@@ -293,6 +299,7 @@ impl IndexConfig {
             qdrant_health_interval: Duration::from_millis(interval as u64),
             embedder,
             embedder_base_url,
+            embedder_api_key,
             semantic,
         }))
     }
@@ -358,11 +365,12 @@ fn semantic_settings(vars: &Vars) -> Result<SemanticSettings, ConfigError> {
 
 /// AD-14: anything this build does not support is fatal, with no fallback.
 fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
-    const KNOWN: [&str; 4] = [
+    const KNOWN: [&str; 5] = [
         VAR_EMBEDDER_BASE_URL,
         VAR_EMBEDDER_DEPLOYMENT,
         VAR_EMBEDDER_MODEL,
         VAR_EMBEDDER_ALLOW_CLOUD,
+        VAR_EMBEDDER_API_KEY,
     ];
     let mut names = vars.0.keys();
     if let Some(var) =
@@ -394,6 +402,27 @@ fn embedder_type(vars: &Vars) -> Result<EmbedderType, ConfigError> {
         });
     }
     Ok(embedder)
+}
+
+/// The embedder's API key, if set. It travels only over https, whatever the
+/// host (AD-14), and must fit in a header. No reason quotes it.
+fn embedder_api_key(vars: &Vars, base_url: &Url) -> Result<Option<SecretString>, ConfigError> {
+    let Some(key) = vars.get(VAR_EMBEDDER_API_KEY) else {
+        return Ok(None);
+    };
+    let invalid = |reason: &str| ConfigError::InvalidVar {
+        var: VAR_EMBEDDER_API_KEY,
+        reason: reason.into(),
+    };
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(invalid("must be printable ASCII with no spaces"));
+    }
+    if base_url.scheme() != "https" {
+        return Err(invalid(
+            "is sent only over https; SESSION_STORE_EMBEDDER_BASE_URL must be an https:// URL",
+        ));
+    }
+    Ok(Some(key.into()))
 }
 
 /// The address of a service on a private network. Its reason never quotes the
@@ -842,7 +871,12 @@ mod tests {
 
     #[test]
     fn index_settings_apply() {
-        assert_eq!(SessionStoreConfig::from_vars(base()).unwrap().index, None);
+        assert!(
+            SessionStoreConfig::from_vars(base())
+                .unwrap()
+                .index
+                .is_none()
+        );
         let index = index_with(&[]).unwrap().index.unwrap();
         assert_eq!(index.qdrant_url.as_str(), "http://qdrant:6334/");
         assert_eq!(index.qdrant_health_interval, Duration::from_millis(500));
@@ -964,6 +998,62 @@ mod tests {
         );
     }
 
+    /// Not a real key: tests never call a vendor.
+    const KEY: &str = "sk-test-not-a-real-key-7f3a";
+
+    /// FR4, NFR1, NFR2: the key is known, goes only over https, and is never
+    /// shown.
+    #[test]
+    fn an_api_key_needs_https_and_is_never_shown() {
+        let cloud = [
+            (VAR_EMBEDDER_BASE_URL, "https://api.openai.com/v1"),
+            (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+            (VAR_EMBEDDER_MODEL, "openai/text-embedding-3-small"),
+            (VAR_EMBEDDER_ALLOW_CLOUD, "true"),
+            (VAR_EMBEDDER_API_KEY, KEY),
+        ];
+        let cfg = index_with(&cloud).unwrap();
+        let index = cfg.index.as_ref().unwrap();
+        let key = index.embedder_api_key.as_ref().unwrap();
+        assert_eq!(key.expose_secret(), KEY);
+        assert!(!format!("{cfg:?}").contains(KEY));
+        assert!(!format!("{index:?}").contains(KEY));
+        // Without a key, as llama-server runs.
+        assert!(
+            index_with(&[])
+                .unwrap()
+                .index
+                .unwrap()
+                .embedder_api_key
+                .is_none()
+        );
+
+        // Even to this host or a private network (AD-14). A public host over
+        // http fails on the URL alone.
+        for (url, var) in [
+            ("http://127.0.0.1:8088/v1", VAR_EMBEDDER_API_KEY),
+            ("http://localhost:8088/v1", VAR_EMBEDDER_API_KEY),
+            ("http://192.168.1.5:8088/v1", VAR_EMBEDDER_API_KEY),
+            ("http://api.example.com/v1", VAR_EMBEDDER_BASE_URL),
+        ] {
+            let err = index_with(&[(VAR_EMBEDDER_BASE_URL, url), (VAR_EMBEDDER_API_KEY, KEY)])
+                .unwrap_err();
+            assert_eq!(err.code(), "invalid_config", "{url}");
+            assert!(err.to_string().starts_with(var), "{err}");
+            assert!(!err.to_string().contains(KEY), "{err}");
+        }
+        for bad in ["sk test", "sk-test\nX-Other: 1", "sk-tést"] {
+            let https = (VAR_EMBEDDER_BASE_URL, "https://api.example.com/v1");
+            let err = index_with(&[https, (VAR_EMBEDDER_API_KEY, bad)]).unwrap_err();
+            assert_eq!(err.code(), "invalid_config", "{bad:?}");
+            assert!(err.to_string().contains(VAR_EMBEDDER_API_KEY), "{err}");
+            assert!(!err.to_string().contains("sk"), "{err}");
+        }
+        // A key alone asks for the embedder it is for.
+        let err = SessionStoreConfig::from_vars(with(&[(VAR_EMBEDDER_API_KEY, KEY)])).unwrap_err();
+        assert_eq!(err, ConfigError::MissingVar(VAR_EMBEDDER_BASE_URL));
+    }
+
     #[test]
     fn other_embedders_are_unsupported() {
         for (var, value) in [
@@ -971,8 +1061,6 @@ mod tests {
             // With the default model: a mismatched pair.
             (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
             ("SESSION_STORE_EMBEDDER_DIM", "1024"),
-            // Story 2.3 makes it known.
-            ("SESSION_STORE_EMBEDDER_API_KEY", "hunter2"),
             ("SESSION_STORE_EMBEDDER_URL", "http://localhost:8088"),
         ] {
             let err = index_with(&[(var, value)]).unwrap_err();
@@ -1183,6 +1271,38 @@ mod tests {
             ("SESSION_STORE_EMBEDDER_URL", "   "),
         ]));
         assert!(cfg.is_ok());
+    }
+
+    /// Compose passes the cloud variables as `${VAR:-}`, so a dev stack gets
+    /// them empty: empty, or only spaces, is the same as unset.
+    #[test]
+    fn empty_cloud_vars_are_unset() {
+        for empty in ["", "   ", "\t"] {
+            let index = index_with(&[
+                // The pair compose sets by default.
+                (VAR_EMBEDDER_DEPLOYMENT, "on_premise"),
+                (VAR_EMBEDDER_MODEL, "qwen3-embedding-0.6b"),
+                (VAR_EMBEDDER_API_KEY, empty),
+                (VAR_EMBEDDER_ALLOW_CLOUD, empty),
+            ])
+            .unwrap()
+            .index
+            .unwrap();
+            // A key that counts as set is refused with an http URL.
+            assert_eq!(index.embedder_base_url.scheme(), "http", "{empty:?}");
+            assert!(index.embedder_api_key.is_none(), "{empty:?}");
+            assert_eq!(index.embedder, EmbedderType::default(), "{empty:?}");
+
+            // An empty gate stays closed, as when it is unset.
+            let err = index_with(&[
+                (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+                (VAR_EMBEDDER_MODEL, "openai/text-embedding-3-small"),
+                (VAR_EMBEDDER_BASE_URL, "https://api.openai.com/v1"),
+                (VAR_EMBEDDER_ALLOW_CLOUD, empty),
+            ])
+            .unwrap_err();
+            assert_eq!(err.code(), "cloud_not_allowed", "{empty:?}");
+        }
     }
 
     #[test]

@@ -44,11 +44,14 @@ pub struct ModelSpec {
     /// embed differently, so they get a `model_id` of their own.
     pub model_id: &'static str,
     pub dim: u16,
-    /// What an embedder may call the model in its replies.
+    /// What an embedder may call the model in its replies. The first is sent
+    /// as `model` in every request.
     pub served_names: &'static [&'static str],
     /// What to embed a search with, if the model takes one. Stored text gets
     /// none.
     pub query_instruction: Option<&'static str>,
+    /// How many texts the adapter puts in one request; at least 1.
+    pub texts_per_request: usize,
 }
 
 const QWEN3_0_6B: ModelSpec = ModelSpec {
@@ -60,6 +63,10 @@ const QWEN3_0_6B: ModelSpec = ModelSpec {
     query_instruction: Some(
         "Given a web search query, retrieve relevant passages that answer the query",
     ),
+    // llama-server has two slots, and a request with more texts takes both
+    // until it is done: with 8, a search had to wait 1.6 s for its vector, with
+    // 1 it waits 0.1 s. The indexer is about 6% slower for it.
+    texts_per_request: 1,
 };
 
 /// At its native dim: the adapter never sends `dimensions` to truncate it.
@@ -69,6 +76,9 @@ const OPENAI_SMALL: ModelSpec = ModelSpec {
     served_names: &["text-embedding-3-small"],
     // It embeds queries and stored text alike.
     query_instruction: None,
+    // A vendor serves many requests at once, but counts each against its rate
+    // limit: one text per request would make indexing slow and invite 429s.
+    texts_per_request: 64,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -103,6 +113,8 @@ impl Default for EmbedderType {
 }
 
 impl EmbedderType {
+    // docker-compose.yml and .env.example name this default pair too: change
+    // all three together.
     pub const DEFAULT_DEPLOYMENT: &str = Self::ON_PREMISE;
     pub const DEFAULT_MODEL: &str = QWEN3_0_6B.model_id;
     const ON_PREMISE: &str = "on_premise";
@@ -226,5 +238,15 @@ mod tests {
         }
         assert!(seen.contains_key("qwen3-embedding-0-6b"));
         assert!(seen.contains_key("openai-text-embedding-3-small"));
+    }
+
+    #[test]
+    fn every_model_has_a_request_size_and_a_name_to_send() {
+        for t in EmbedderType::all() {
+            assert!(t.spec().texts_per_request >= 1, "{t:?}");
+            // The adapter sends the first as `model`.
+            assert!(!t.spec().served_names.is_empty(), "{t:?}");
+        }
+        assert_eq!(EmbedderType::default().spec().texts_per_request, 1);
     }
 }

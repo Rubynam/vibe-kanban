@@ -17,7 +17,7 @@ path = "src/bin/generate_types.rs"
 required-features = ["ts"]
 
 [features]
-# Derives TypeScript types for the `/v1` response bodies. Off by default, so
+# Derives TypeScript types for the response bodies. Off by default, so
 # the server build does not pull in ts-rs.
 ts = ["dep:ts-rs"]
 

@@ -120,3 +120,38 @@ export type GetSessionOutput = { session: SessionDetailDto, transitions: Array<T
 export type SessionListItemDto = { session_id: string, project_id: string, name: string | null, status: SessionStatus, executor: string, active_subagent: string | null, status_since: string, duration_bucket: DurationBucket, last_summary: string | null, };
 
 export type ListSessionsOutput = { items: Array<SessionListItemDto>, next_cursor: string | null, };
+
+export type IndexState = "off" | "standby" | "building" | "ready" | "qdrant_unavailable" | "embedder_unavailable" | "embedder_unsupported";
+
+export type IndexBody = { state: IndexState, 
+/**
+ * Changes the index does not have yet. Absent when it is off.
+ */
+waiting?: number, 
+/**
+ * How long the oldest of them waits.
+ */
+oldest_secs?: number, };
+
+export type EmbedderDeployment = "on_premise" | "cloud";
+
+export type EmbedderBody = { 
+/**
+ * With `cloud`, a vendor receives the session text of every org.
+ */
+deployment: EmbedderDeployment, model_id: string, };
+
+export type ReadyResponse = { status: string, store_instance_id: string, 
+/**
+ * An estimate of what the stored records and their index take. Absent,
+ * like its cap, when they are in a database.
+ */
+memory_bytes?: number, max_bytes?: number, 
+/**
+ * Since this process started. A store that kept its data needs none.
+ */
+backfill_seen: boolean, index: IndexBody, 
+/**
+ * Absent when the index is off.
+ */
+embedder?: EmbedderBody, };

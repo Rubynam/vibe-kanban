@@ -1,13 +1,17 @@
 //! Writes `shared/session-store-types.ts`, the TypeScript types of the `/v1`
-//! response bodies. `--check` compares instead of writing.
+//! response bodies and of `/readyz`. `--check` compares instead of writing.
 //!
 //! Run with `pnpm run session-store:generate-types` (needs the `ts` feature).
 
 use std::{env, fs, path::Path};
 
 use session_store::{
-    domain::{DurationBucket, SessionStatus},
-    services::query::{AskFor, ClarifyReason, ContentSource, SearchMode},
+    domain::{DurationBucket, EmbedderDeployment, SessionStatus},
+    http::health::{EmbedderBody, IndexBody, ReadyResponse},
+    services::{
+        index_status::IndexState,
+        query::{AskFor, ClarifyReason, ContentSource, SearchMode},
+    },
     session_api::{
         ClarificationDto, GetSessionOutput, ListSessionsOutput, MatchedBy, NearMissDto,
         RelatedSessionsOutput, SearchMetaDto, SearchSessionsOutput, SearchTicketsOutput,
@@ -80,6 +84,11 @@ fn generate() -> String {
         GetSessionOutput::decl(),
         SessionListItemDto::decl(),
         ListSessionsOutput::decl(),
+        IndexState::decl(),
+        IndexBody::decl(),
+        EmbedderDeployment::decl(),
+        EmbedderBody::decl(),
+        ReadyResponse::decl(),
     ];
     for decl in decls {
         let trimmed = decl.trim_start();

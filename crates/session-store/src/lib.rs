@@ -376,7 +376,7 @@ pub async fn run() -> Result<(), StartupError> {
             let records = Arc::new(records.map_err(StartupError::Database)?);
             let id = records.instance_id();
             let feed: Arc<dyn IndexFeed> = records.clone();
-            let (mut semantic, mut status) = (None, None);
+            let (mut semantic, mut shown) = (None, None);
             if let Some(((embedder, index), settings)) = index {
                 let health = IndexHealth::watch(
                     index.clone(),
@@ -390,7 +390,7 @@ pub async fn run() -> Result<(), StartupError> {
                 let timing = Timing::default();
                 let indexer = Indexer::new(feed, index.clone(), embedder.clone(), health, timing);
                 let indexer_status = indexer.status();
-                status = Some(indexer_status.clone());
+                shown = Some((indexer_status.clone(), settings.embedder));
                 let settings = settings.semantic;
                 tracing::info!(
                     weight = settings.weight,
@@ -417,8 +417,8 @@ pub async fn run() -> Result<(), StartupError> {
                 shutdown.clone(),
             )
             .with_store_instance(id);
-            match status {
-                Some(status) => state.with_index(status),
+            match shown {
+                Some((status, embedder)) => state.with_index(status, embedder),
                 None => state,
             }
         }

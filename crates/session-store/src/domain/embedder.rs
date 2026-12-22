@@ -1,6 +1,7 @@
 //! AD-13 embedder types: where a model runs, which one it is, and the facts
 //! about it that the index depends on.
 
+use serde::Serialize;
 use thiserror::Error;
 
 /// Makes an enum of models and its `ALL`, from one list, so a model added to
@@ -35,6 +36,27 @@ models! {
 pub enum EmbedderType {
     OnPremise(OnPremModel),
     Cloud(CloudModel),
+}
+
+/// Who runs the model, as API answers name it: [`EmbedderType::deployment`] as
+/// a type of its own, so that the generated TypeScript lists the names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EmbedderDeployment {
+    /// Hardware that the deployment operator controls.
+    OnPremise,
+    /// A vendor, which receives the session text of every org.
+    Cloud,
+}
+
+impl From<EmbedderType> for EmbedderDeployment {
+    fn from(embedder: EmbedderType) -> Self {
+        match embedder {
+            EmbedderType::OnPremise(_) => Self::OnPremise,
+            EmbedderType::Cloud(_) => Self::Cloud,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +230,16 @@ mod tests {
             assert_eq!(
                 EmbedderType::parse(t.deployment(), t.spec().model_id),
                 Ok(t)
+            );
+        }
+    }
+
+    #[test]
+    fn answers_name_the_deployment_as_the_config_does() {
+        for t in EmbedderType::all() {
+            assert_eq!(
+                serde_json::to_value(EmbedderDeployment::from(t)).unwrap(),
+                t.deployment()
             );
         }
     }

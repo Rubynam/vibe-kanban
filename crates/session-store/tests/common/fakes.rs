@@ -11,12 +11,13 @@ use std::{
 };
 
 use async_trait::async_trait;
+use chrono::DateTime;
 use session_store::{
-    domain::{EmbedderType, ModelSpec, Payload},
+    domain::{EmbedderType, ModelSpec, Payload, SessionStatus},
     ports::{
-        Backlog, Change, ChunkKey, EmbedMode, Embedder, EmbedderError, IndexChunk, IndexFeed,
-        IndexLease, Point, RecordStoreError, Target, VectorHit, VectorIndex, VectorIndexError,
-        VectorQuery,
+        Backlog, Change, ChangeKind, ChunkKey, EmbedMode, Embedder, EmbedderError, IndexChunk,
+        IndexFeed, IndexLease, Point, RecordStoreError, Target, VectorHit, VectorIndex,
+        VectorIndexError, VectorQuery,
     },
     services::{
         index_health::IndexHealth,
@@ -151,21 +152,25 @@ pub async fn suggest_in_standby(
 /// With an indexer that has the lease: it finds the active collection to be
 /// the recorded one, its own version 1, and is `Ready`.
 pub async fn suggest_when_ready(chunks: impl IntoIterator<Item = Uuid>) -> Searcher {
-    with_indexer(chunks, false, IndexState::Ready).await
+    with_indexer(chunks, IndexState::Ready).await
 }
 
 /// With an indexer that has the lease and builds the index, and never ends.
 pub async fn suggest_while_building(chunks: impl IntoIterator<Item = Uuid>) -> Searcher {
-    with_indexer(chunks, true, IndexState::Building).await
+    with_indexer(chunks, IndexState::Building).await
 }
 
-async fn with_indexer(
-    chunks: impl IntoIterator<Item = Uuid>,
-    building: bool,
-    state: IndexState,
-) -> Searcher {
+/// With an indexer that has the lease and a chunk to embed, but no embedder.
+pub async fn suggest_while_embedder_away() -> Searcher {
+    with_indexer([], IndexState::EmbedderUnavailable).await
+}
+
+/// Brings the index to `state`.
+async fn with_indexer(chunks: impl IntoIterator<Item = Uuid>, state: IndexState) -> Searcher {
+    let embedder_away = state == IndexState::EmbedderUnavailable;
     let feed = Arc::new(NoChanges {
-        lease: Some(building),
+        lease: Some(state == IndexState::Building),
+        chunk_waits: embedder_away,
         ..NoChanges::default()
     });
     let index = Arc::new(Suggests {
@@ -186,7 +191,9 @@ async fn with_indexer(
         collection_check: Duration::from_secs(3600),
         ..Timing::default()
     };
-    let embedder = Arc::new(OneVector::default());
+    let embedder = Arc::new(OneVector {
+        away: embedder_away,
+    });
     let indexer = Indexer::new(
         feed.clone(),
         index.clone(),
@@ -286,6 +293,8 @@ async fn with_feed(
 pub struct NoChanges {
     /// Whether it gives a lease, and whether that lease builds.
     lease: Option<bool>,
+    /// Whether its lease has one chunk to embed.
+    chunk_waits: bool,
     /// Once set, the lease fails and no other is given.
     lost: Arc<AtomicBool>,
     /// `store_meta.index_collection`, as read without the lease; `None` if
@@ -299,6 +308,7 @@ impl Default for NoChanges {
     fn default() -> Self {
         Self {
             lease: None,
+            chunk_waits: false,
             lost: Arc::default(),
             recorded: Mutex::new(Some(Some(own_collection(1)))),
             recorded_reads: AtomicUsize::default(),
@@ -314,7 +324,11 @@ impl IndexFeed for NoChanges {
         }
         let lease = self.lease.map(|building| {
             let lost = self.lost.clone();
-            Box::new(IdleLease { building, lost }) as Box<dyn IndexLease>
+            Box::new(IdleLease {
+                building,
+                chunk_waits: self.chunk_waits,
+                lost,
+            }) as Box<dyn IndexLease>
         });
         Ok(lease)
     }
@@ -345,6 +359,8 @@ impl NoChanges {
 /// whose build never gets past counting the chunks.
 struct IdleLease {
     building: bool,
+    /// One chunk is due, and stays so.
+    chunk_waits: bool,
     lost: Arc<AtomicBool>,
 }
 
@@ -357,7 +373,7 @@ impl IndexLease for IdleLease {
         if self.lost.load(Ordering::Relaxed) {
             return Err(RecordStoreError::Unavailable(anyhow::anyhow!("lost")));
         }
-        Ok(false)
+        Ok(self.chunk_waits)
     }
     async fn start_build(&mut self, _: &str) -> StoreResult<()> {
         Ok(())
@@ -366,22 +382,33 @@ impl IndexLease for IdleLease {
         std::future::pending().await
     }
     async fn waiting_chunks(&mut self) -> StoreResult<u64> {
-        unimplemented!()
+        Ok(self.chunk_waits.into())
     }
     async fn page(&mut self, _: ChunkKey, _: u32) -> StoreResult<Vec<ChunkKey>> {
         unimplemented!()
     }
     async fn due(&mut self, _: u32) -> StoreResult<Vec<Change>> {
-        unimplemented!()
+        Ok(Vec::new())
     }
     async fn due_chunks(&mut self, _: u32) -> StoreResult<Vec<Change>> {
-        unimplemented!()
+        Ok(vec![Change {
+            org_id: Uuid::nil(),
+            kind: ChangeKind::ChunkUpsert,
+            id: Uuid::nil(),
+            seq: 1,
+            attempts: 0,
+        }])
     }
     async fn session(&mut self, _: Uuid, _: Uuid) -> StoreResult<Option<Payload>> {
         unimplemented!()
     }
     async fn chunks(&mut self, _: &[ChunkKey]) -> StoreResult<Vec<IndexChunk>> {
-        unimplemented!()
+        let (id, status, at) = (Uuid::nil(), SessionStatus::Done, DateTime::UNIX_EPOCH);
+        Ok(vec![IndexChunk {
+            id,
+            text: "waits".into(),
+            payload: Payload::chunk(id, id, id, status, "CLAUDE_CODE", None, at),
+        }])
     }
     async fn done(&mut self, _: &[Change]) -> StoreResult<()> {
         unimplemented!()
@@ -410,10 +437,10 @@ impl Embedder for OneVector {
         texts: &[String],
         mode: &EmbedMode,
     ) -> std::result::Result<Vec<Vec<f32>>, EmbedderError> {
-        assert!(matches!(mode, EmbedMode::Query { instruction: Some(i) } if !i.is_empty()));
         if self.away {
             return Err(EmbedderError::Unavailable("cannot connect"));
         }
+        assert!(matches!(mode, EmbedMode::Query { instruction: Some(i) } if !i.is_empty()));
         Ok(vec![vec![1.0; 1024]; texts.len()])
     }
 }

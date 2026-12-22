@@ -32,6 +32,13 @@ only in the stack's env, from your secret store, and is never logged.
 `SESSION_STORE_EMBEDDER_API_KEY` or `SESSION_STORE_EMBEDDER_ALLOW_CLOUD` empty is
 the same as not setting it.
 
+`GET /readyz` shows which embedder a running server is configured with, as
+`embedder.deployment` (`on_premise` or `cloud`) and `embedder.model_id`. It needs
+no token, and never shows the base URL or the key. There is no `embedder` when
+`index.state` is `off`, nor in a 503 answer (the database is away), which holds
+only an error. The fields say what is configured; whether it works is in
+`index.state`.
+
 Switching to the cloud model, or back, is a change of model: it is
 stop-the-world and wipes session-store's data. Follow
 [Changing the embedding model](#changing-the-embedding-model), not just these
@@ -112,7 +119,8 @@ collection names (`qwen3-embedding-0-6b`).
 4. **Start** the stack again (`docker compose --env-file .env.remote up -d` in
    `crates/remote`, or `docker compose up -d` here).
 5. **Watch the index:** `GET /readyz` (for example
-   `curl -s http://localhost:8090/readyz`) shows `index.state` going from
+   `curl -s http://localhost:8090/readyz`) shows the new model in
+   `embedder.model_id`, and `index.state` going from
    `building` to `ready`. The rebuild takes time: an M2 embeds about 5 chunks
    per second (see the header of `docker-compose.yml`). Until `index.state` is
    `ready`, search finds by keywords only. Local servers notice the new, empty

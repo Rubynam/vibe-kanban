@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthService, OAuthHandoffService},
+    domain::EmbedderType,
     http::rate_limit::RateLimits,
     mcp::McpConfig,
     services::{
@@ -23,6 +24,14 @@ pub struct Auth {
     pub handoff: Arc<OAuthHandoffService>,
 }
 
+/// The vector index, and the one embedder of the deployment that fills it.
+/// Never its URL or key: `/readyz` shows this without auth (AD-19).
+#[derive(Clone)]
+pub struct AppIndex {
+    pub status: Arc<IndexStatus>,
+    pub embedder: EmbedderType,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     /// Names the stored data, and is stamped on every response as
@@ -35,7 +44,7 @@ pub struct AppState {
     pub query: Arc<dyn SessionQuery>,
     pub metrics: Arc<Metrics>,
     /// `None` without a vector index.
-    pub index: Option<Arc<IndexStatus>>,
+    pub index: Option<AppIndex>,
     pub rate_limits: RateLimits,
     /// How `/mcp` is served.
     pub mcp: McpConfig,
@@ -73,10 +82,11 @@ impl AppState {
         self
     }
 
-    /// Shows the vector index in `/readyz` and `/metrics`.
-    pub fn with_index(mut self, index: Arc<IndexStatus>) -> Self {
-        self.metrics = Arc::new(Metrics::clone(&self.metrics).with_index(index.clone()));
-        self.index = Some(index);
+    /// Shows the vector index in `/readyz` and `/metrics`, and in `/readyz` also
+    /// the `embedder` that is configured for it.
+    pub fn with_index(mut self, status: Arc<IndexStatus>, embedder: EmbedderType) -> Self {
+        self.metrics = Arc::new(Metrics::clone(&self.metrics).with_index(status.clone()));
+        self.index = Some(AppIndex { status, embedder });
         self
     }
 

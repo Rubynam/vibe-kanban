@@ -355,8 +355,51 @@ async fn the_server_serves_without_embedder_and_index() {
         ("SESSION_STORE_EMBEDDER_BASE_URL", &off),
     ]);
     assert_eq!(header, ready["store_instance_id"]);
-    let index = serde_json::json!({"state": "qdrant_unavailable", "waiting": 0, "oldest_secs": 0});
-    assert_eq!(ready["index"], index);
+    assert_index_away(&ready, "on_premise", "qwen3-embedding-0.6b");
+}
+
+/// Checks the whole `/readyz` of a server with a database and no Qdrant, so that
+/// a field only such a server has fails here until someone reviews it (NFR2).
+fn assert_index_away(ready: &serde_json::Value, deployment: &str, model_id: &str) {
+    let expected = serde_json::json!({
+        "status": "ok",
+        "store_instance_id": ready["store_instance_id"],
+        "backfill_seen": false,
+        "index": {"state": "qdrant_unavailable", "waiting": 0, "oldest_secs": 0},
+        "embedder": {"deployment": deployment, "model_id": model_id},
+    });
+    assert_eq!(*ready, expected);
+}
+
+/// NFR2: `/readyz` needs no auth. The vendor is a closed port here, so the key,
+/// which is a fake, goes nowhere.
+#[tokio::test]
+async fn a_cloud_embedder_is_named_without_its_url_or_key() {
+    let Some(url) = common::empty_database().await else {
+        return;
+    };
+    let off = free_addr();
+    let port = off.rsplit(':').next().unwrap();
+    let (_, ready) = ready(&[
+        ("SESSION_STORE_DATABASE_URL", &url),
+        ("SESSION_STORE_QDRANT_URL", &format!("http://{off}")),
+        ("SESSION_STORE_EMBEDDER_DEPLOYMENT", "cloud"),
+        (
+            "SESSION_STORE_EMBEDDER_MODEL",
+            "openai/text-embedding-3-small",
+        ),
+        (
+            "SESSION_STORE_EMBEDDER_BASE_URL",
+            &format!("https://localhost:{port}/walrusurl"),
+        ),
+        ("SESSION_STORE_EMBEDDER_API_KEY", "walruskey"),
+        ("SESSION_STORE_EMBEDDER_ALLOW_CLOUD", "true"),
+    ]);
+    assert_index_away(&ready, "cloud", "openai/text-embedding-3-small");
+    let text = ready.to_string();
+    for secret in ["walrus", "localhost", "http", "postgres"] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
 }
 
 #[test]

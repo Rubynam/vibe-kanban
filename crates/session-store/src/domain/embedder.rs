@@ -113,6 +113,8 @@ impl Default for EmbedderType {
 }
 
 impl EmbedderType {
+    // docker-compose.yml and .env.example name this default pair too: change
+    // all three together.
     pub const DEFAULT_DEPLOYMENT: &str = Self::ON_PREMISE;
     pub const DEFAULT_MODEL: &str = QWEN3_0_6B.model_id;
     const ON_PREMISE: &str = "on_premise";

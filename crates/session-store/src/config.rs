@@ -1273,6 +1273,38 @@ mod tests {
         assert!(cfg.is_ok());
     }
 
+    /// Compose passes the cloud variables as `${VAR:-}`, so a dev stack gets
+    /// them empty: empty, or only spaces, is the same as unset.
+    #[test]
+    fn empty_cloud_vars_are_unset() {
+        for empty in ["", "   ", "\t"] {
+            let index = index_with(&[
+                // The pair compose sets by default.
+                (VAR_EMBEDDER_DEPLOYMENT, "on_premise"),
+                (VAR_EMBEDDER_MODEL, "qwen3-embedding-0.6b"),
+                (VAR_EMBEDDER_API_KEY, empty),
+                (VAR_EMBEDDER_ALLOW_CLOUD, empty),
+            ])
+            .unwrap()
+            .index
+            .unwrap();
+            // A key that counts as set is refused with an http URL.
+            assert_eq!(index.embedder_base_url.scheme(), "http", "{empty:?}");
+            assert!(index.embedder_api_key.is_none(), "{empty:?}");
+            assert_eq!(index.embedder, EmbedderType::default(), "{empty:?}");
+
+            // An empty gate stays closed, as when it is unset.
+            let err = index_with(&[
+                (VAR_EMBEDDER_DEPLOYMENT, "cloud"),
+                (VAR_EMBEDDER_MODEL, "openai/text-embedding-3-small"),
+                (VAR_EMBEDDER_BASE_URL, "https://api.openai.com/v1"),
+                (VAR_EMBEDDER_ALLOW_CLOUD, empty),
+            ])
+            .unwrap_err();
+            assert_eq!(err.code(), "cloud_not_allowed", "{empty:?}");
+        }
+    }
+
     #[test]
     fn config_var_missing_or_empty_is_fatal() {
         let err = SessionStoreConfig::from_vars(Vec::new()).unwrap_err();

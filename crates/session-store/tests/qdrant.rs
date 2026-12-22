@@ -134,6 +134,21 @@ fn vector(axis: usize) -> Vec<f32> {
     vector
 }
 
+/// `found` is the one point `sent`. Collections compare by cosine, for which
+/// Qdrant keeps each vector scaled to length 1: only the direction comes back.
+fn assert_only(found: &[(Uuid, Vec<f32>)], sent: &Point) {
+    let [(id, vector)] = found else {
+        panic!("not one point: {found:?}");
+    };
+    assert_eq!(*id, sent.id);
+    assert_eq!(vector.len(), sent.vector.len());
+    let length = sent.vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    for (found, sent) in vector.iter().zip(&sent.vector) {
+        let want = sent / length;
+        assert!((found - want).abs() < 1e-5, "{found} is not {want}");
+    }
+}
+
 fn point(axis: usize, payload: Payload) -> Point {
     Point {
         id: Uuid::now_v7(),
@@ -272,7 +287,7 @@ async fn vectors_are_read_back_for_their_org_only() {
         .vectors(Target::Active, ORG_A, &asked)
         .await
         .unwrap();
-    assert_eq!(found, [(ours.id, ours.vector)]);
+    assert_only(&found, &ours);
     assert_eq!(
         t.index.vectors(Target::Active, ORG_A, &[]).await,
         Ok(Vec::new())
@@ -299,7 +314,7 @@ async fn a_pinned_collection_is_read_whatever_the_alias_says() {
     assert_eq!(t.search(ORG_B, pinned).await, [theirs.id]);
     let asked = [ours.id, theirs.id];
     let found = t.index.vectors(Target::Collection(&v1), ORG_A, &asked);
-    assert_eq!(found.await.unwrap(), [(ours.id, ours.vector)]);
+    assert_only(&found.await.unwrap(), &ours);
     let gone = VectorQuery {
         collection: Target::Collection("no_such_collection"),
         ..query(0)

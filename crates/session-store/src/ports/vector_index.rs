@@ -101,7 +101,8 @@ pub trait VectorIndex: Send + Sync {
     async fn search(&self, org_id: Uuid, query: VectorQuery<'_>) -> Result<Vec<VectorHit>>;
 
     /// The vectors of those of the points `ids` of the org that `target`
-    /// has, in no particular order.
+    /// has, in no particular order. They point the same way as those that were
+    /// upserted, but may have another length: compare them by cosine only.
     async fn vectors(
         &self,
         target: Target<'_>,
